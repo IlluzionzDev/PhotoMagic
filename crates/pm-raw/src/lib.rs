@@ -4,6 +4,7 @@
 //! added without touching the engine.
 
 mod cr3;
+pub mod sample;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -33,6 +34,8 @@ pub struct RawPhoto {
     pub xyz_to_cam: [[f32; 3]; 3],
     /// Clockwise quarter turns needed to show the photo upright.
     pub quarter_turns: u32,
+    /// How many times wider the original was, for a smart preview. Otherwise 1.
+    pub reduced: f32,
     pub info: PhotoInfo,
 }
 
@@ -107,6 +110,17 @@ impl RawFile {
             .ok()
             .and_then(|meta| meta.exif.orientation)
             .map_or(0, |o| turns(rawler::Orientation::from_u16(o)))
+    }
+
+    /// Width and height once upright, without decoding the image.
+    pub fn size(&self) -> Result<(u32, u32)> {
+        let raw = guard(|| {
+            Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), true)?)
+        })?;
+        let area =
+            raw.crop_area.or(raw.active_area).map_or((raw.width, raw.height), |r| (r.d.w, r.d.h));
+        let (width, height) = (area.0 as u32, area.1 as u32);
+        Ok(if self.quarter_turns() % 2 == 1 { (height, width) } else { (width, height) })
     }
 
     pub fn info(&self) -> Result<PhotoInfo> {
@@ -240,6 +254,7 @@ fn convert(raw: RawImage, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhot
         wb,
         xyz_to_cam,
         quarter_turns,
+        reduced: 1.0,
         info,
     })
 }

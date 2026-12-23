@@ -1,0 +1,418 @@
+//! Which photos to show, and in what order.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{CollectionId, FolderId, KeywordId, PhotoId, StackId};
+use crate::library::{File, Flag, Kind, Label, Library, Photo};
+use crate::time::{Civil, DAY};
+
+/// Where photos come from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Source {
+    #[default]
+    All,
+    LastImport,
+    Folder(PathBuf),
+    Collection(CollectionId),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Compare {
+    #[default]
+    AtLeast,
+    Exactly,
+    AtMost,
+}
+
+/// Something photos can be narrowed down by, listed with its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Column {
+    Date,
+    Camera,
+    Lens,
+    Iso,
+    Aperture,
+    Keyword,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Value {
+    Unknown,
+    Number(i64),
+    Name(Arc<str>),
+    Keyword(KeywordId),
+}
+
+impl Column {
+    pub const ALL: [Self; 6] =
+        [Self::Date, Self::Camera, Self::Lens, Self::Iso, Self::Aperture, Self::Keyword];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Camera => "Camera",
+            Self::Lens => "Lens",
+            Self::Iso => "ISO",
+            Self::Aperture => "Aperture",
+            Self::Keyword => "Keyword",
+        }
+    }
+
+    fn each(self, photo: &Photo, file: &File, mut value: impl FnMut(Value)) {
+        let name = |name: &Arc<str>| match name.is_empty() {
+            true => Value::Unknown,
+            false => Value::Name(name.clone()),
+        };
+        value(match self {
+            Self::Date => Value::Number(file.facts.time().div_euclid(DAY)),
+            Self::Camera => name(&file.facts.camera),
+            Self::Lens => name(&file.facts.lens),
+            Self::Iso => file.facts.iso.map_or(Value::Unknown, |v| Value::Number(v.into())),
+            Self::Aperture => {
+                let tenths = file.facts.aperture.map(|a| (a * 10.0).round() as i64);
+                tenths.map_or(Value::Unknown, Value::Number)
+            }
+            Self::Keyword if photo.keywords.is_empty() => Value::Unknown,
+            Self::Keyword => {
+                return photo.keywords.iter().for_each(|k| value(Value::Keyword(*k)));
+            }
+        });
+    }
+
+    pub fn value_label(self, library: &Library, value: &Value) -> String {
+        match (self, value) {
+            (Self::Keyword, Value::Unknown) => "None".into(),
+            (_, Value::Unknown) => "Unknown".into(),
+            (Self::Date, Value::Number(day)) => Civil::from_seconds(day * DAY).day_text(),
+            (Self::Aperture, Value::Number(tenths)) => format!("f/{:.1}", *tenths as f64 / 10.0),
+            (_, Value::Number(number)) => number.to_string(),
+            (_, Value::Name(name)) => name.to_string(),
+            (_, Value::Keyword(id)) => {
+                library.keyword(*id).map(|k| k.name.clone()).unwrap_or_default()
+            }
+        }
+    }
+}
+
+/// Narrows down what is shown. Empty parts allow everything.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Filter {
+    /// Every word has to be found somewhere.
+    pub text: String,
+    pub flags: BTreeSet<Flag>,
+    /// No stars means any rating.
+    pub stars: u8,
+    pub compare: Compare,
+    pub labels: BTreeSet<Label>,
+    pub edited: Option<bool>,
+    pub columns: BTreeMap<Column, BTreeSet<Value>>,
+}
+
+impl Filter {
+    pub fn is_empty(&self) -> bool {
+        *self == Self { compare: self.compare, ..Self::default() }
+    }
+
+    fn matcher(&self) -> impl Fn(&Photo, &File) -> bool + '_ {
+        let words: Vec<String> = self.text.split_whitespace().map(|w| w.to_lowercase()).collect();
+        move |photo, file| {
+            let stars = match self.compare {
+                _ if self.stars == 0 => true,
+                Compare::AtLeast => photo.rating >= self.stars,
+                Compare::Exactly => photo.rating == self.stars,
+                Compare::AtMost => photo.rating <= self.stars,
+            };
+            stars
+                && (self.flags.is_empty() || self.flags.contains(&photo.flag))
+                && (self.labels.is_empty() || self.labels.contains(&photo.label))
+                && self.edited.is_none_or(|e| e == (photo.look != 0))
+                && words.iter().all(|w| photo.text.contains(w.as_str()))
+                && self.columns.iter().all(|(c, wanted)| in_column(*c, wanted, photo, file))
+        }
+    }
+}
+
+fn in_column(column: Column, wanted: &BTreeSet<Value>, photo: &Photo, file: &File) -> bool {
+    let mut found = wanted.is_empty();
+    if !found {
+        column.each(photo, file, |v| found |= wanted.contains(&v));
+    }
+    found
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortBy {
+    #[default]
+    Taken,
+    Added,
+    Edited,
+    Name,
+    Rating,
+    Label,
+}
+
+impl SortBy {
+    pub const ALL: [Self; 6] =
+        [Self::Taken, Self::Added, Self::Edited, Self::Name, Self::Rating, Self::Label];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Taken => "Capture time",
+            Self::Added => "Date added",
+            Self::Edited => "Last edited",
+            Self::Name => "File name",
+            Self::Rating => "Rating",
+            Self::Label => "Colour label",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sort {
+    pub by: SortBy,
+    pub descending: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Query {
+    pub source: Source,
+    /// Also show what is in the folders inside a folder.
+    pub subfolders: bool,
+    pub filter: Filter,
+    pub sort: Sort,
+}
+
+/// How a photo in a stack is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InStack {
+    /// Counting from 1.
+    pub place: u32,
+    pub count: u32,
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    pub photos: Vec<PhotoId>,
+    pub stacks: HashMap<PhotoId, InStack>,
+    /// How many there would be without the filter.
+    pub unfiltered: usize,
+}
+
+/// A row of the folder list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderRow {
+    pub path: PathBuf,
+    pub name: String,
+    pub depth: usize,
+    /// Including the folders inside.
+    pub photos: usize,
+    pub has_inside: bool,
+    pub open: bool,
+}
+
+impl Library {
+    fn in_source(&self, source: &Source, subfolders: bool) -> Box<dyn Fn(&Photo, &File) -> bool> {
+        match source {
+            Source::All => Box::new(|_, _| true),
+            Source::LastImport => {
+                let last = self.setting("last_import").and_then(|v| v.parse().ok()).unwrap_or(-1);
+                Box::new(move |_, file| file.import == last)
+            }
+            Source::Folder(path) => {
+                let suits = |p: &Path| if subfolders { p.starts_with(path) } else { p == path };
+                let inside: HashSet<FolderId> =
+                    self.folders().filter(|(_, p)| suits(p)).map(|(id, _)| id).collect();
+                Box::new(move |_, file| inside.contains(&file.folder))
+            }
+            Source::Collection(id) => match self.collection(*id).map(|c| &c.kind) {
+                Some(Kind::Manual(items)) => {
+                    let items: HashSet<PhotoId> = items.iter().copied().collect();
+                    Box::new(move |photo, _| items.contains(&photo.id))
+                }
+                Some(Kind::Smart(rules)) => Box::new(rules.matcher(self)),
+                // Everything in the collections of a set.
+                Some(Kind::Set) => {
+                    let inside = self.collections().filter(|c| c.parent == Some(*id));
+                    let all: Vec<_> = inside
+                        .map(|c| self.in_source(&Source::Collection(c.id), subfolders))
+                        .collect();
+                    Box::new(move |photo, file| all.iter().any(|inside| inside(photo, file)))
+                }
+                None => Box::new(|_, _| false),
+            },
+        }
+    }
+
+    pub fn list(&self, query: &Query) -> Listing {
+        let inside = self.in_source(&query.source, query.subfolders);
+        let passes = query.filter.matcher();
+        let mut unfiltered = 0;
+        let mut found: Vec<(&Photo, &File)> = Vec::new();
+        for (photo, file) in self.live() {
+            if inside(photo, file) {
+                unfiltered += 1;
+                if passes(photo, file) {
+                    found.push((photo, file));
+                }
+            }
+        }
+        let by = query.sort.by;
+        // The main key first. Whatever is equal goes by time, then name.
+        let key = |(photo, file): &(&Photo, &File)| -> i64 {
+            match by {
+                SortBy::Taken | SortBy::Name => 0,
+                SortBy::Added => file.added,
+                SortBy::Edited => photo.edited,
+                SortBy::Rating => photo.rating.into(),
+                SortBy::Label => photo.label as i64,
+            }
+        };
+        let mut order: Vec<(i64, i64, usize)> = found
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (key(f), if by == SortBy::Name { 0 } else { f.1.facts.time() }, i))
+            .collect();
+        order.sort_unstable_by(|a, b| {
+            let names = || {
+                let ((p, f), (q, g)) = (found[a.2], found[b.2]);
+                f.name.cmp(&g.name).then(p.copy.cmp(&q.copy)).then(p.id.cmp(&q.id))
+            };
+            (a.0, a.1).cmp(&(b.0, b.1)).then_with(names)
+        });
+        if query.sort.descending {
+            order.reverse();
+        }
+        let sorted: Vec<&Photo> = order.into_iter().map(|(.., i)| found[i].0).collect();
+        self.gather(&sorted, unfiltered)
+    }
+
+    /// Brings stacks together where their first photo is. Of a closed one, only
+    /// the top photo shows.
+    fn gather(&self, sorted: &[&Photo], unfiltered: usize) -> Listing {
+        let mut members: HashMap<StackId, Vec<&Photo>> = HashMap::new();
+        for photo in sorted {
+            if let Some(stack) = photo.stack {
+                members.entry(stack).or_default().push(photo);
+            }
+        }
+        let mut listing = Listing { unfiltered, ..Listing::default() };
+        if members.is_empty() {
+            listing.photos = sorted.iter().map(|p| p.id).collect();
+            return listing;
+        }
+        for all in members.values_mut() {
+            all.sort_by_key(|p| (p.place, p.id));
+        }
+        for photo in sorted {
+            let Some(stack) = photo.stack else {
+                listing.photos.push(photo.id);
+                continue;
+            };
+            let Some(all) = members.remove(&stack) else { continue };
+            let (count, open) = (all.len() as u32, self.is_open(stack));
+            for (i, member) in all.iter().take(if open { all.len() } else { 1 }).enumerate() {
+                listing.photos.push(member.id);
+                if count > 1 {
+                    let mark = InStack { place: i as u32 + 1, count, open };
+                    listing.stacks.insert(member.id, mark);
+                }
+            }
+        }
+        listing
+    }
+
+    pub fn count(&self, source: &Source) -> usize {
+        let inside = self.in_source(source, true);
+        self.live().filter(|(photo, file)| inside(photo, file)).count()
+    }
+
+    /// The values in each column with how many photos have them. What is chosen
+    /// in one column narrows down those to its right.
+    pub fn columns(&self, query: &Query) -> Vec<Vec<(Value, usize)>> {
+        let inside = self.in_source(&query.source, query.subfolders);
+        let others = Filter { columns: BTreeMap::new(), ..query.filter.clone() };
+        let passes = others.matcher();
+        let mut left: Vec<(&Photo, &File)> =
+            self.live().filter(|(p, f)| inside(p, f) && passes(p, f)).collect();
+        let mut columns = Vec::new();
+        for column in Column::ALL {
+            let mut counts: HashMap<Value, usize> = HashMap::new();
+            for (photo, file) in &left {
+                column.each(photo, file, |v| *counts.entry(v).or_default() += 1);
+            }
+            let mut rows: Vec<_> = counts.into_iter().collect();
+            rows.sort_unstable_by(|a, b| match column {
+                // The newest day first, and names in alphabetical order.
+                Column::Date => b.0.cmp(&a.0),
+                Column::Keyword => {
+                    let name = |v| column.value_label(self, v).to_lowercase();
+                    name(&a.0).cmp(&name(&b.0))
+                }
+                _ => a.0.cmp(&b.0),
+            });
+            columns.push(rows);
+            if let Some(wanted) = query.filter.columns.get(&column) {
+                left.retain(|(p, f)| in_column(column, wanted, p, f));
+            }
+        }
+        columns
+    }
+
+    /// Folders as a tree. Only the contents of those in `open` are listed.
+    pub fn folder_rows(&self, open: &BTreeSet<PathBuf>) -> Vec<FolderRow> {
+        let mut direct: HashMap<FolderId, usize> = HashMap::new();
+        for (_, file) in self.live() {
+            *direct.entry(file.folder).or_default() += 1;
+        }
+        // Sorted, so that a folder comes right before everything inside it.
+        let mut paths: Vec<(&Path, usize)> = self
+            .folders()
+            .map(|(id, path)| (path, direct.get(&id).copied().unwrap_or(0)))
+            .collect();
+        paths.sort_unstable();
+        let mut rows: Vec<FolderRow> = Vec::new();
+        // The chain of folders around the one at hand, by row.
+        let mut above: Vec<usize> = Vec::new();
+        for (path, photos) in paths {
+            while above.last().is_some_and(|i| !path.starts_with(&rows[*i].path)) {
+                above.pop();
+            }
+            for i in &above {
+                rows[*i].photos += photos;
+                rows[*i].has_inside = true;
+            }
+            // Folders in between that are not known themselves are named too.
+            let name = match above.last() {
+                Some(i) => path.strip_prefix(&rows[*i].path).unwrap_or(path).display().to_string(),
+                None => path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+            };
+            above.push(rows.len());
+            rows.push(FolderRow {
+                path: path.to_owned(),
+                name,
+                depth: above.len() - 1,
+                photos,
+                has_inside: false,
+                open: open.contains(path),
+            });
+        }
+        // Empty folders are left out, and so is what is inside closed ones.
+        let mut hidden: Option<usize> = None;
+        rows.retain(|row| {
+            if hidden.is_some_and(|depth| row.depth > depth) {
+                return false;
+            }
+            hidden = (!row.open).then_some(row.depth);
+            row.photos > 0
+        });
+        rows
+    }
+}

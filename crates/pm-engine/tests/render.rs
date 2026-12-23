@@ -47,6 +47,7 @@ fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> RawPhot
             [-0.0797, 0.2424, 0.7010],
         ],
         quarter_turns,
+        reduced: 1.0,
         info: Default::default(),
     }
 }

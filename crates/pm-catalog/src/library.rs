@@ -1,0 +1,996 @@
+//! Everything in the catalog that has to be at hand at once: photos, folders,
+//! collections and keywords. It is changed here first; what has to be written
+//! to disk collects in `writes`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use pm_edit::HistoryRecord;
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
+use crate::rules::Rules;
+use crate::{Edit, look_of, time};
+
+/// Always there, for gathering photos quickly.
+pub const QUICK: CollectionId = CollectionId(1);
+/// Everything else is numbered from here.
+const FIRST_ID: i64 = 100;
+
+/// A RAW file on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub id: FileId,
+    pub folder: FolderId,
+    pub name: Box<str>,
+    pub facts: Facts,
+    /// When it came into the catalog.
+    pub added: i64,
+    /// Which import or folder it came with.
+    pub import: i64,
+    /// Not where it should be. Only known while the app runs.
+    pub missing: bool,
+}
+
+/// What can be read from the file itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    pub size: u64,
+    pub modified: i64,
+    pub content: ContentId,
+    /// On the camera's clock: see [`crate::time`].
+    pub taken: Option<i64>,
+    pub camera: Arc<str>,
+    pub lens: Arc<str>,
+    pub iso: Option<u32>,
+    /// In seconds.
+    pub shutter: Option<f32>,
+    pub aperture: Option<f32>,
+    pub focal: Option<f32>,
+    /// Once upright. 0 if not known.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Facts {
+    /// When it was taken, or else when the file was last changed.
+    pub fn time(&self) -> i64 {
+        self.taken.unwrap_or_else(|| time::here(self.modified))
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum Flag {
+    Rejected,
+    #[default]
+    None,
+    Picked,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+pub enum Label {
+    #[default]
+    None,
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl Label {
+    pub const ALL: [Self; 6] =
+        [Self::None, Self::Red, Self::Yellow, Self::Green, Self::Blue, Self::Purple];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Red => "Red",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name().eq_ignore_ascii_case(name.trim()))
+    }
+}
+
+/// What people write about a photo.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Words {
+    pub title: Box<str>,
+    pub caption: Box<str>,
+    pub creator: Box<str>,
+    pub copyright: Box<str>,
+    /// Tells virtual copies apart.
+    pub copy_name: Box<str>,
+}
+
+/// One version of a file: the original, or a virtual copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Photo {
+    pub id: PhotoId,
+    pub file: FileId,
+    /// 0 for the original, then counting up.
+    pub copy: u32,
+    pub rating: u8,
+    pub flag: Flag,
+    pub label: Label,
+    pub words: Words,
+    pub keywords: Vec<KeywordId>,
+    pub stack: Option<StackId>,
+    /// Its place in the stack.
+    pub place: u32,
+    /// An edit has been saved for it, perhaps one that changes nothing.
+    pub saved: bool,
+    /// A fingerprint of its settings, or 0 if they are the usual ones.
+    pub look: u64,
+    /// When its settings last changed.
+    pub edited: i64,
+    /// Taken out of the library, though not forgotten.
+    pub removed: bool,
+    /// Everything it can be found by, in lower case.
+    pub(crate) text: Box<str>,
+}
+
+impl Photo {
+    pub fn new(id: PhotoId, file: FileId) -> Self {
+        Self {
+            id,
+            file,
+            copy: 0,
+            rating: 0,
+            flag: Flag::None,
+            label: Label::None,
+            words: Words::default(),
+            keywords: Vec::new(),
+            stack: None,
+            place: 0,
+            saved: false,
+            look: 0,
+            edited: 0,
+            removed: false,
+            text: "".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Collection {
+    pub id: CollectionId,
+    pub parent: Option<CollectionId>,
+    pub name: String,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    /// Holds other collections.
+    Set,
+    Manual(BTreeSet<PhotoId>),
+    Smart(Rules),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Keyword {
+    pub id: KeywordId,
+    pub parent: Option<KeywordId>,
+    pub name: String,
+    pub synonyms: Vec<String>,
+}
+
+/// Something to write to disk.
+#[derive(Clone, Debug)]
+pub enum Write {
+    Folder(FolderId, Option<PathBuf>),
+    File(Box<File>),
+    Photo(Box<Photo>),
+    Collection(CollectionId, Option<Box<Collection>>),
+    /// Photos added to or taken from a collection.
+    Items(CollectionId, Vec<PhotoId>, bool),
+    Keyword(KeywordId, Option<Box<Keyword>>),
+    /// Whether a stack is spread out.
+    Stack(StackId, bool),
+    Setting(String, String),
+    Edit(PhotoId, Box<(Edit, HistoryRecord)>),
+    /// A virtual copy starts with the edit of the photo it was made from.
+    CopyEdit(PhotoId, PhotoId),
+    /// Says when everything before it is safely on disk.
+    Sync(std::sync::mpsc::Sender<()>),
+}
+
+/// A finished change to the library that can be taken back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    pub label: String,
+    /// The rows as they were, in the order they were changed.
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Row {
+    /// `None` means it was not there.
+    Photo(PhotoId, Option<Box<Photo>>),
+    Collection(CollectionId, Option<Box<Collection>>),
+    Keyword(KeywordId, Option<Box<Keyword>>),
+    Stack(StackId, bool),
+}
+
+impl Step {
+    /// The photos it changed.
+    pub fn photos(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        self.rows.iter().filter_map(|row| match row {
+            Row::Photo(id, _) => Some(*id),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Library {
+    pub(crate) folders: BTreeMap<FolderId, PathBuf>,
+    pub(crate) files: HashMap<FileId, File>,
+    pub(crate) photos: HashMap<PhotoId, Photo>,
+    pub(crate) collections: BTreeMap<CollectionId, Collection>,
+    pub(crate) keywords: BTreeMap<KeywordId, Keyword>,
+    pub(crate) open_stacks: HashSet<StackId>,
+    pub(crate) settings: BTreeMap<String, String>,
+
+    folder_at: HashMap<PathBuf, FolderId>,
+    file_at: HashMap<(FolderId, Box<str>), FileId>,
+    by_content: HashMap<ContentId, FileId>,
+    /// The photos made from each file, in the order they were made.
+    made_from: HashMap<FileId, Vec<PhotoId>>,
+    /// Cameras and lenses, each stored once.
+    names: HashSet<Arc<str>>,
+    last_id: i64,
+
+    recording: Option<Vec<Row>>,
+    pub writes: Vec<Write>,
+    /// Goes up with every change.
+    pub revision: u64,
+}
+
+// Looking things up.
+impl Library {
+    pub fn photo(&self, id: PhotoId) -> Option<&Photo> {
+        self.photos.get(&id)
+    }
+
+    pub fn file(&self, id: FileId) -> Option<&File> {
+        self.files.get(&id)
+    }
+
+    pub fn file_of(&self, id: PhotoId) -> Option<&File> {
+        self.files.get(&self.photos.get(&id)?.file)
+    }
+
+    /// Photos in the library, with their files.
+    pub fn live(&self) -> impl Iterator<Item = (&Photo, &File)> {
+        self.photos.values().filter(|p| !p.removed).filter_map(|p| Some((p, self.file(p.file)?)))
+    }
+
+    pub fn path(&self, id: PhotoId) -> Option<PathBuf> {
+        self.file_path(self.photos.get(&id)?.file)
+    }
+
+    pub fn file_path(&self, id: FileId) -> Option<PathBuf> {
+        let file = self.files.get(&id)?;
+        Some(self.folders.get(&file.folder)?.join(&*file.name))
+    }
+
+    /// The original photo of the file at a path.
+    pub fn at(&self, path: &Path) -> Option<PhotoId> {
+        let folder = self.folder_at.get(path.parent()?)?;
+        let name = path.file_name()?.to_str()?;
+        let file = *self.file_at.get(&(*folder, name.into()))?;
+        self.versions(file).into_iter().next()
+    }
+
+    /// The photos made from a file, the original first.
+    pub fn versions(&self, file: FileId) -> Vec<PhotoId> {
+        let mut all = self.made_from.get(&file).cloned().unwrap_or_default();
+        all.sort_by_key(|id| self.photos.get(id).map(|p| p.copy));
+        all
+    }
+
+    pub fn has_content(&self, content: ContentId) -> Option<&File> {
+        self.files.get(self.by_content.get(&content)?)
+    }
+
+    pub fn folders(&self) -> impl Iterator<Item = (FolderId, &Path)> {
+        self.folders.iter().map(|(id, path)| (*id, path.as_path()))
+    }
+
+    pub fn folder_id(&self, path: &Path) -> Option<FolderId> {
+        self.folder_at.get(path).copied()
+    }
+
+    /// The files of one folder, without those in folders inside it.
+    pub fn files_in(&self, folder: FolderId) -> impl Iterator<Item = &File> {
+        self.files.values().filter(move |f| f.folder == folder)
+    }
+
+    pub fn collections(&self) -> impl Iterator<Item = &Collection> {
+        self.collections.values()
+    }
+
+    pub fn collection(&self, id: CollectionId) -> Option<&Collection> {
+        self.collections.get(&id)
+    }
+
+    /// The photos put in a collection by hand.
+    pub fn is_in(&self, collection: CollectionId, photo: PhotoId) -> bool {
+        match self.collections.get(&collection).map(|c| &c.kind) {
+            Some(Kind::Manual(items)) => items.contains(&photo),
+            _ => false,
+        }
+    }
+
+    pub fn keywords(&self) -> impl Iterator<Item = &Keyword> {
+        self.keywords.values()
+    }
+
+    pub fn keyword(&self, id: KeywordId) -> Option<&Keyword> {
+        self.keywords.get(&id)
+    }
+
+    /// A keyword and everything above it, starting at the top.
+    pub fn keyword_path(&self, id: KeywordId) -> Vec<&Keyword> {
+        let mut path = Vec::new();
+        let mut next = Some(id);
+        // A damaged catalog could go round in circles.
+        while let Some(keyword) =
+            next.and_then(|id| self.keywords.get(&id)).filter(|_| path.len() < 32)
+        {
+            path.push(keyword);
+            next = keyword.parent;
+        }
+        path.reverse();
+        path
+    }
+
+    pub fn is_open(&self, stack: StackId) -> bool {
+        self.open_stacks.contains(&stack)
+    }
+
+    /// The photos of a stack, from the top.
+    pub fn stack(&self, stack: StackId) -> Vec<PhotoId> {
+        let of_stack = |p: &&Photo| p.stack == Some(stack) && !p.removed;
+        let mut photos: Vec<_> = self.photos.values().filter(of_stack).collect();
+        photos.sort_by_key(|p| (p.place, p.id));
+        photos.into_iter().map(|p| p.id).collect()
+    }
+
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        self.settings.get(key).map(String::as_str)
+    }
+
+    pub fn set_setting(&mut self, key: &str, value: impl Into<String>) {
+        let value = value.into();
+        if self.setting(key) != Some(&value) {
+            self.settings.insert(key.into(), value.clone());
+            self.writes.push(Write::Setting(key.into(), value));
+        }
+    }
+}
+
+// Used while reading the catalog from disk.
+impl Library {
+    pub(crate) fn name(&mut self, name: &str) -> Arc<str> {
+        if let Some(name) = self.names.get(name) {
+            return name.clone();
+        }
+        let name: Arc<str> = name.into();
+        self.names.insert(name.clone());
+        name
+    }
+
+    pub(crate) fn load_folder(&mut self, id: FolderId, path: PathBuf) {
+        self.used(id.0);
+        self.folder_at.insert(path.clone(), id);
+        self.folders.insert(id, path);
+    }
+
+    pub(crate) fn load_file(&mut self, file: File) {
+        self.used(file.id.0);
+        self.file_at.insert((file.folder, file.name.clone()), file.id);
+        self.by_content.entry(file.facts.content).or_insert(file.id);
+        self.files.insert(file.id, file);
+    }
+
+    pub(crate) fn load_photo(&mut self, photo: Photo) {
+        self.used(photo.id.0);
+        self.last_id = self.last_id.max(photo.stack.map_or(0, |s| s.0));
+        self.made_from.entry(photo.file).or_default().push(photo.id);
+        self.photos.insert(photo.id, photo);
+    }
+
+    /// Everything has been read.
+    pub(crate) fn finish_loading(&mut self) {
+        let highest = |last: Option<i64>| last.unwrap_or(0).max(FIRST_ID);
+        self.used(highest(self.collections.keys().next_back().map(|c| c.0)));
+        self.used(highest(self.keywords.keys().next_back().map(|k| k.0)));
+        if !self.collections.contains_key(&QUICK) {
+            let name = "Quick Collection".into();
+            let kind = Kind::Manual(BTreeSet::new());
+            self.put_collection(Collection { id: QUICK, parent: None, name, kind });
+        }
+        let ids: Vec<PhotoId> = self.photos.keys().copied().collect();
+        self.index(ids);
+    }
+
+    fn used(&mut self, id: i64) {
+        self.last_id = self.last_id.max(id);
+    }
+
+    fn new_id(&mut self) -> i64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// Works out what photos can be found by.
+    fn index(&mut self, photos: impl IntoIterator<Item = PhotoId>) {
+        for id in photos {
+            let Some(photo) = self.photos.get(&id) else { continue };
+            let Words { title, caption, creator, copyright, copy_name } = &photo.words;
+            let mut text = String::new();
+            let mut add = |part: &str| {
+                if !part.is_empty() {
+                    text.extend(part.chars().flat_map(char::to_lowercase));
+                    text.push('\n');
+                }
+            };
+            for part in [title, caption, creator, copyright, copy_name] {
+                add(part);
+            }
+            if let Some(file) = self.files.get(&photo.file) {
+                add(&file.name);
+                add(&file.facts.camera);
+                add(&file.facts.lens);
+            }
+            for keyword in photo.keywords.iter().flat_map(|k| self.keyword_path(*k)) {
+                add(&keyword.name);
+                keyword.synonyms.iter().for_each(|s| add(s));
+            }
+            let text = text.into_boxed_str();
+            if let Some(photo) = self.photos.get_mut(&id) {
+                photo.text = text;
+            }
+        }
+    }
+}
+
+// Changing rows. Every change passes through here, so that it is written to
+// disk and can be taken back.
+impl Library {
+    /// Does something as one step. `None` if nothing changed.
+    pub fn step(&mut self, label: &str, change: impl FnOnce(&mut Self)) -> Option<Step> {
+        self.recording = Some(Vec::new());
+        change(self);
+        let rows = self.recording.take().unwrap_or_default();
+        (!rows.is_empty()).then(|| Step { label: label.into(), rows })
+    }
+
+    /// Puts back the rows of a step, and returns the step that does it again.
+    pub fn swap(&mut self, step: Step) -> Step {
+        let Step { label, rows } = step;
+        self.recording = Some(Vec::new());
+        for row in rows.into_iter().rev() {
+            match row {
+                Row::Photo(_, Some(photo)) => {
+                    // Its settings have a history of their own.
+                    let now = self.photos.get(&photo.id);
+                    let (saved, look, edited) = now
+                        .map_or((photo.saved, photo.look, photo.edited), |n| {
+                            (n.saved, n.look, n.edited)
+                        });
+                    self.put_photo(Photo { saved, look, edited, ..*photo });
+                }
+                Row::Photo(id, None) => self.change(id, |p| p.removed = true),
+                Row::Collection(_, Some(collection)) => self.put_collection(*collection),
+                Row::Collection(id, None) => self.drop_collection(id),
+                Row::Keyword(_, Some(keyword)) => self.put_keyword(*keyword),
+                Row::Keyword(id, None) => self.drop_keyword(id),
+                Row::Stack(id, open) => self.open_stack(id, open),
+            }
+        }
+        Step { label, rows: self.recording.take().unwrap_or_default() }
+    }
+
+    fn record(&mut self, row: impl FnOnce(&Self) -> Row) {
+        self.revision += 1;
+        if self.recording.is_some() {
+            let row = row(self);
+            self.recording.as_mut().expect("checked just now").push(row);
+        }
+    }
+
+    fn put_photo(&mut self, photo: Photo) {
+        let id = photo.id;
+        self.record(|l| Row::Photo(id, l.photos.get(&id).cloned().map(Box::new)));
+        self.writes.push(Write::Photo(Box::new(photo.clone())));
+        let file = photo.file;
+        if self.photos.insert(id, photo).is_none() {
+            self.made_from.entry(file).or_default().push(id);
+        }
+        self.index([id]);
+    }
+
+    /// Changes one photo. Nothing is recorded if it stays the same.
+    pub fn change(&mut self, id: PhotoId, change: impl FnOnce(&mut Photo)) {
+        let Some(old) = self.photos.get(&id) else { return };
+        let mut new = old.clone();
+        change(&mut new);
+        if new != *old {
+            self.put_photo(new);
+        }
+    }
+
+    pub fn change_all(&mut self, ids: &[PhotoId], mut change: impl FnMut(&mut Photo)) {
+        for id in ids {
+            self.change(*id, &mut change);
+        }
+    }
+
+    fn put_collection(&mut self, collection: Collection) {
+        let id = collection.id;
+        let none = BTreeSet::new();
+        let old = self.collections.get(&id);
+        let before = old.and_then(Collection::items).unwrap_or(&none);
+        let after = collection.items().unwrap_or(&none);
+        let gone: Vec<_> = before.difference(after).copied().collect();
+        let new: Vec<_> = after.difference(before).copied().collect();
+        let same = old.is_some_and(|o| {
+            (&o.name, o.parent) == (&collection.name, collection.parent)
+                && match (&o.kind, &collection.kind) {
+                    (Kind::Smart(a), Kind::Smart(b)) => a == b,
+                    (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+                }
+        });
+        self.record(|l| Row::Collection(id, l.collections.get(&id).cloned().map(Box::new)));
+        if !same {
+            // Without the photos, which are written separately.
+            let kind = match &collection.kind {
+                Kind::Manual(_) => Kind::Manual(BTreeSet::new()),
+                kind => kind.clone(),
+            };
+            let row = Collection { kind, name: collection.name.clone(), ..collection };
+            self.writes.push(Write::Collection(id, Some(Box::new(row))));
+        }
+        for (photos, on) in [(gone, false), (new, true)] {
+            if !photos.is_empty() {
+                self.writes.push(Write::Items(id, photos, on));
+            }
+        }
+        self.collections.insert(id, collection);
+    }
+
+    fn drop_collection(&mut self, id: CollectionId) {
+        self.record(|l| Row::Collection(id, l.collections.get(&id).cloned().map(Box::new)));
+        self.writes.push(Write::Collection(id, None));
+        self.collections.remove(&id);
+    }
+
+    fn put_keyword(&mut self, keyword: Keyword) {
+        let id = keyword.id;
+        self.record(|l| Row::Keyword(id, l.keywords.get(&id).cloned().map(Box::new)));
+        self.writes.push(Write::Keyword(id, Some(Box::new(keyword.clone()))));
+        self.keywords.insert(id, keyword);
+        let having: Vec<_> = self.having(id);
+        self.index(having);
+    }
+
+    fn drop_keyword(&mut self, id: KeywordId) {
+        self.record(|l| Row::Keyword(id, l.keywords.get(&id).cloned().map(Box::new)));
+        self.writes.push(Write::Keyword(id, None));
+        self.keywords.remove(&id);
+    }
+
+    /// Spreads a stack out, or gathers it up again.
+    pub fn open_stack(&mut self, stack: StackId, open: bool) {
+        if self.is_open(stack) != open {
+            self.record(|_| Row::Stack(stack, !open));
+            self.writes.push(Write::Stack(stack, open));
+            if open {
+                self.open_stacks.insert(stack);
+            } else {
+                self.open_stacks.remove(&stack);
+            }
+        }
+    }
+}
+
+impl Collection {
+    pub fn items(&self) -> Option<&BTreeSet<PhotoId>> {
+        match &self.kind {
+            Kind::Manual(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+/// A file to be added, with everything that was found along with it.
+#[derive(Clone, Debug)]
+pub struct Arrival {
+    pub path: PathBuf,
+    pub facts: Facts,
+    /// With the steps that led to it, as far as they are known.
+    pub edit: Option<Box<(Edit, HistoryRecord)>>,
+    pub notes: crate::xmp::Notes,
+}
+
+/// What came of adding a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    New(PhotoId),
+    /// It had been removed, moved or changed, and is up to date again.
+    Known(PhotoId),
+}
+
+impl Added {
+    pub fn photo(self) -> PhotoId {
+        match self {
+            Self::New(id) | Self::Known(id) => id,
+        }
+    }
+}
+
+// Folders and files. These are not steps to undo, as they follow the disk.
+impl Library {
+    /// The folder at a path, added if it is new.
+    pub fn add_folder(&mut self, path: &Path) -> FolderId {
+        if let Some(id) = self.folder_at.get(path) {
+            return *id;
+        }
+        let id = FolderId(self.new_id());
+        self.revision += 1;
+        self.load_folder(id, path.to_owned());
+        self.writes.push(Write::Folder(id, Some(path.to_owned())));
+        id
+    }
+
+    /// Adds a file, or brings the one already known up to date. A file that was
+    /// known somewhere else and is no longer there has moved.
+    pub fn add_file(&mut self, arrival: &Arrival, import: i64) -> Option<Added> {
+        let (parent, name) = (arrival.path.parent()?, arrival.path.file_name()?.to_str()?);
+        let folder = self.add_folder(parent);
+        let mut facts = arrival.facts.clone();
+        (facts.camera, facts.lens) = (self.name(&facts.camera), self.name(&facts.lens));
+        let here = self.file_at.get(&(folder, name.into())).copied();
+        let moved = || self.has_content(facts.content).filter(|f| f.missing).map(|f| f.id);
+        if let Some(id) = here.or_else(moved) {
+            let old = self.files.get(&id)?.clone();
+            let file = File { folder, name: name.into(), facts, missing: false, ..old };
+            self.put_file(file);
+            let versions = self.versions(id);
+            let first = *versions.first()?;
+            // Adding it again means that it is wanted after all.
+            self.change(first, |p| p.removed = false);
+            self.index(versions);
+            return Some(Added::Known(first));
+        }
+        let id = FileId(self.new_id());
+        let (name, added) = (name.into(), time::now());
+        self.put_file(File { id, folder, name, facts, added, import, missing: false });
+        let mut photo = Photo::new(PhotoId(self.new_id()), id);
+        let notes = &arrival.notes;
+        (photo.rating, photo.flag, photo.label) =
+            (notes.rating.unwrap_or(0), notes.flag, notes.label);
+        photo.words = notes.words.clone();
+        for path in &notes.keywords {
+            photo.keywords.extend(self.add_keyword(path));
+        }
+        photo.keywords.sort_unstable();
+        photo.keywords.dedup();
+        let photo_id = photo.id;
+        self.put_photo(photo);
+        if let Some(edit) = &arrival.edit {
+            let (edit, history) = (**edit).clone();
+            self.save_edit(photo_id, look_of(&edit.settings), edit, history);
+        }
+        Some(Added::New(photo_id))
+    }
+
+    fn put_file(&mut self, file: File) {
+        self.revision += 1;
+        if let Some(old) = self.files.get(&file.id) {
+            self.file_at.remove(&(old.folder, old.name.clone()));
+            if self.by_content.get(&old.facts.content) == Some(&old.id) {
+                self.by_content.remove(&old.facts.content);
+            }
+        }
+        self.writes.push(Write::File(Box::new(file.clone())));
+        self.load_file(file);
+    }
+
+    /// Notes which files are where they should be.
+    pub fn set_missing(&mut self, files: impl IntoIterator<Item = FileId>, missing: bool) -> bool {
+        let mut changed = false;
+        for id in files {
+            if let Some(file) = self.files.get_mut(&id).filter(|f| f.missing != missing) {
+                file.missing = missing;
+                changed = true;
+            }
+        }
+        self.revision += u64::from(changed);
+        changed
+    }
+
+    /// A folder was moved or renamed: everything inside comes along.
+    pub fn move_folder(&mut self, from: &Path, to: &Path) {
+        let inside: Vec<(FolderId, PathBuf)> = self
+            .folders
+            .iter()
+            .filter_map(|(id, path)| Some((*id, to.join(path.strip_prefix(from).ok()?))))
+            .collect();
+        for (id, path) in inside {
+            // Joining an empty path leaves a slash at the end.
+            let path: PathBuf = path.components().collect();
+            let old = self.folders.get(&id).cloned().unwrap_or_default();
+            self.folder_at.remove(&old);
+            match self.folder_at.get(&path).copied() {
+                // The new place is already known, so the two become one.
+                Some(other) if other != id => {
+                    let files: Vec<File> = self.files_in(id).cloned().collect();
+                    for file in files {
+                        if !self.file_at.contains_key(&(other, file.name.clone())) {
+                            self.put_file(File { folder: other, ..file });
+                        }
+                    }
+                    self.folders.remove(&id);
+                    self.writes.push(Write::Folder(id, None));
+                }
+                _ => {
+                    self.load_folder(id, path.clone());
+                    self.writes.push(Write::Folder(id, Some(path)));
+                }
+            }
+        }
+        self.revision += 1;
+    }
+
+    /// Gives a file a new place, after it was moved or renamed.
+    pub fn move_file(&mut self, id: FileId, to: &Path) {
+        let (Some(parent), Some(name)) = (to.parent(), to.file_name().and_then(|n| n.to_str()))
+        else {
+            return;
+        };
+        let folder = self.add_folder(parent);
+        if let Some(file) = self.files.get(&id).cloned() {
+            self.put_file(File { folder, name: name.into(), missing: false, ..file });
+            let versions = self.versions(id);
+            self.index(versions);
+        }
+    }
+
+    /// Forgets folders that have nothing in them any more.
+    pub fn drop_folders(&mut self, folder: &Path) {
+        let empty: Vec<(FolderId, PathBuf)> = self
+            .folders
+            .iter()
+            .filter(|(_, path)| path.starts_with(folder))
+            .map(|(id, path)| (*id, path.clone()))
+            .collect();
+        let used: HashSet<FolderId> = self.files.values().map(|f| f.folder).collect();
+        let live: HashSet<FolderId> = self.live().map(|(_, f)| f.folder).collect();
+        for (id, path) in empty {
+            // A folder of removed photos stays on disk for when they return.
+            if !live.contains(&id) && !used.contains(&id) {
+                self.folder_at.remove(&path);
+                self.folders.remove(&id);
+                self.writes.push(Write::Folder(id, None));
+                self.revision += 1;
+            }
+        }
+    }
+
+    /// A photo's settings have changed.
+    pub fn save_edit(&mut self, id: PhotoId, look: u64, edit: Edit, history: HistoryRecord) {
+        let Some(photo) = self.photos.get_mut(&id) else { return };
+        (photo.saved, photo.look, photo.edited) = (true, look, time::now());
+        self.revision += 1;
+        self.writes.push(Write::Photo(Box::new(photo.clone())));
+        self.writes.push(Write::Edit(id, Box::new((edit, history))));
+    }
+}
+
+// Keywords.
+impl Library {
+    /// The keyword with a path such as `["Places", "Wellington"]`, added if it is
+    /// new. A single word finds a keyword anywhere.
+    pub fn add_keyword(&mut self, path: &[String]) -> Option<KeywordId> {
+        let names: Vec<&str> = path.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if let [name] = names[..]
+            && let Some(known) = self
+                .keywords
+                .values()
+                .find(|k| same(&k.name, name) || k.synonyms.iter().any(|s| same(s, name)))
+        {
+            return Some(known.id);
+        }
+        let mut parent = None;
+        for name in names {
+            let known = self.keywords.values().find(|k| k.parent == parent && same(&k.name, name));
+            parent = Some(match known {
+                Some(keyword) => keyword.id,
+                None => {
+                    let id = KeywordId(self.new_id());
+                    let (name, synonyms) = (name.to_owned(), Vec::new());
+                    self.put_keyword(Keyword { id, parent, name, synonyms });
+                    id
+                }
+            });
+        }
+        parent
+    }
+
+    pub fn tag(&mut self, photos: &[PhotoId], keyword: KeywordId, on: bool) {
+        self.change_all(photos, |p| {
+            p.keywords.retain(|k| *k != keyword);
+            if on {
+                p.keywords.push(keyword);
+                p.keywords.sort_unstable();
+            }
+        });
+    }
+
+    /// Changes a keyword's name, synonyms or place. It cannot go inside itself.
+    pub fn change_keyword(&mut self, new: Keyword) {
+        let circular = |parent| self.keyword_path(parent).iter().any(|k| k.id == new.id);
+        let empty = new.name.trim().is_empty();
+        if !empty && !new.parent.is_some_and(circular) && self.keyword(new.id) != Some(&new) {
+            self.put_keyword(new);
+        }
+    }
+
+    /// Deletes a keyword and those inside it, also from the photos.
+    pub fn remove_keyword(&mut self, id: KeywordId) {
+        let inside: Vec<_> = self.keywords.values().filter(|k| k.parent == Some(id)).collect();
+        let inside: Vec<_> = inside.into_iter().map(|k| k.id).collect();
+        for child in inside {
+            self.remove_keyword(child);
+        }
+        let having: Vec<_> =
+            self.photos.values().filter(|p| p.keywords.contains(&id)).map(|p| p.id).collect();
+        self.tag(&having, id, false);
+        self.drop_keyword(id);
+    }
+
+    /// Photos with a keyword, or one that belongs to it.
+    fn having(&self, id: KeywordId) -> Vec<PhotoId> {
+        let within: HashSet<KeywordId> = self.within_keyword(id);
+        let has = |p: &&Photo| p.keywords.iter().any(|k| within.contains(k));
+        self.photos.values().filter(has).map(|p| p.id).collect()
+    }
+
+    /// A keyword and all those inside it.
+    pub fn within_keyword(&self, id: KeywordId) -> HashSet<KeywordId> {
+        let inside = |k: &&Keyword| self.keyword_path(k.id).iter().any(|p| p.id == id);
+        self.keywords.values().filter(inside).map(|k| k.id).collect()
+    }
+}
+
+// Collections, copies and stacks.
+impl Library {
+    pub fn add_collection(
+        &mut self,
+        name: &str,
+        parent: Option<CollectionId>,
+        kind: Kind,
+    ) -> CollectionId {
+        let id = CollectionId(self.new_id());
+        self.put_collection(Collection { id, parent, name: name.trim().into(), kind });
+        id
+    }
+
+    /// Changes a collection's name, place or rules. It cannot go inside itself.
+    pub fn change_collection(&mut self, new: Collection) {
+        let mut above = new.parent;
+        while let Some(id) = above {
+            if id == new.id {
+                return;
+            }
+            above = self.collection(id).and_then(|c| c.parent);
+        }
+        if !new.name.trim().is_empty() && self.collection(new.id) != Some(&new) {
+            self.put_collection(new);
+        }
+    }
+
+    /// Deletes a collection and, for a set, everything in it. The photos stay.
+    pub fn remove_collection(&mut self, id: CollectionId) {
+        if id == QUICK {
+            return;
+        }
+        let inside: Vec<_> =
+            self.collections.values().filter(|c| c.parent == Some(id)).map(|c| c.id).collect();
+        for child in inside {
+            self.remove_collection(child);
+        }
+        self.drop_collection(id);
+    }
+
+    /// Adds photos to a collection, or takes them out.
+    pub fn collect(&mut self, id: CollectionId, photos: &[PhotoId], on: bool) {
+        let Some(old) = self.collection(id) else { return };
+        let mut new = old.clone();
+        let Kind::Manual(items) = &mut new.kind else { return };
+        for photo in photos {
+            if on {
+                items.insert(*photo);
+            } else {
+                items.remove(photo);
+            }
+        }
+        if new != *old {
+            self.put_collection(new);
+        }
+    }
+
+    /// Makes another version of a photo that can be edited by itself.
+    pub fn copy_photo(&mut self, id: PhotoId) -> Option<PhotoId> {
+        let photo = self.photo(id)?.clone();
+        let versions = self.versions(photo.file);
+        let last = versions.iter().filter_map(|v| self.photo(*v)).map(|p| p.copy).max();
+        let copy = last.unwrap_or(0) + 1;
+        let words = Words { copy_name: format!("Copy {copy}").into(), ..photo.words };
+        let new = PhotoId(self.new_id());
+        self.put_photo(Photo { id: new, copy, words, stack: None, place: 0, ..photo });
+        self.writes.push(Write::CopyEdit(id, new));
+        Some(new)
+    }
+
+    /// Puts photos in one stack, in the order given. Stacks they were in come
+    /// along whole.
+    pub fn make_stack(&mut self, photos: &[PhotoId]) -> Option<StackId> {
+        let mut all: Vec<PhotoId> = Vec::new();
+        for id in photos {
+            let stack = self.photo(*id)?.stack;
+            all.extend(stack.map_or_else(|| vec![*id], |s| self.stack(s)));
+        }
+        let mut seen = HashSet::new();
+        all.retain(|id| seen.insert(*id));
+        if all.len() < 2 {
+            return None;
+        }
+        let stack = StackId(self.new_id());
+        for (place, id) in all.into_iter().enumerate() {
+            self.change(id, |p| (p.stack, p.place) = (Some(stack), place as u32));
+        }
+        Some(stack)
+    }
+
+    /// Takes photos out of their stacks. One photo alone is no stack.
+    pub fn unstack(&mut self, photos: &[PhotoId]) {
+        let stacks: BTreeSet<StackId> =
+            photos.iter().filter_map(|id| self.photo(*id)?.stack).collect();
+        self.change_all(photos, |p| (p.stack, p.place) = (None, 0));
+        for stack in stacks {
+            if let [last] = self.stack(stack)[..] {
+                self.change(last, |p| (p.stack, p.place) = (None, 0));
+            }
+        }
+    }
+
+    /// Makes a photo the one that shows when its stack is gathered up.
+    pub fn to_top(&mut self, id: PhotoId) {
+        let Some(stack) = self.photo(id).and_then(|p| p.stack) else { return };
+        let mut order = self.stack(stack);
+        order.retain(|p| *p != id);
+        order.insert(0, id);
+        for (place, id) in order.into_iter().enumerate() {
+            self.change(id, |p| p.place = place as u32);
+        }
+    }
+}

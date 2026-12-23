@@ -1,0 +1,633 @@
+//! The library, its database and importing, tried together.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use pm_edit::{History, Settings};
+use pm_raw::sample::Sample;
+
+use crate::scratch::Scratch;
+use crate::*;
+
+fn facts(seed: u8) -> Facts {
+    Facts {
+        size: 1000 + u64::from(seed),
+        modified: 1_700_000_000,
+        content: ContentId([seed; 16]),
+        // One a day.
+        taken: Some(1_780_000_000 + i64::from(seed) * time::DAY),
+        camera: if seed.is_multiple_of(2) { "Canon EOS M50 Mark II" } else { "Other" }.into(),
+        lens: "EF-M 22mm".into(),
+        iso: Some(100 * u32::from(seed)),
+        shutter: Some(0.01),
+        aperture: Some(2.8),
+        focal: Some(22.0),
+        width: 6000,
+        height: 4000,
+    }
+}
+
+fn arrival(path: &str, seed: u8) -> Arrival {
+    Arrival { path: path.into(), facts: facts(seed), edit: None, notes: Notes::default() }
+}
+
+/// Photos 1 to `count`, in two folders.
+fn library(count: u8) -> (Library, Vec<PhotoId>) {
+    let mut library = Library::default();
+    library.finish_loading();
+    let add = |seed| {
+        let folder = if seed <= count / 2 { "/p/a" } else { "/p/a/b" };
+        library.add_file(&arrival(&format!("{folder}/IMG_{seed:04}.CR3"), seed), 7).unwrap().photo()
+    };
+    let photos = (1..=count).map(add).collect();
+    (library, photos)
+}
+
+fn everything(library: &Library) -> String {
+    let mut photos: Vec<_> = library.photos.values().collect();
+    photos.sort_by_key(|p| p.id);
+    let mut files: Vec<_> = library.files.values().collect();
+    files.sort_by_key(|f| f.id);
+    let mut open: Vec<_> = library.open_stacks.iter().collect();
+    open.sort();
+    let Library { folders, collections, keywords, settings, .. } = library;
+    format!("{photos:#?}{files:#?}{open:?}{folders:?}{collections:#?}{keywords:?}{settings:?}")
+}
+
+/// A library with a bit of everything in it.
+fn busy() -> (Library, Vec<PhotoId>) {
+    let (mut l, photos) = library(10);
+    l.change_all(&photos[..4], |p| p.rating = 4);
+    l.change(photos[0], |p| (p.flag, p.label) = (Flag::Picked, Label::Blue));
+    l.change(photos[1], |p| p.words.caption = "Tūī in the \"kōwhai\"".into());
+    let bird = l.add_keyword(&["Animals".into(), "Birds".into()]).unwrap();
+    l.tag(&photos[1..3], bird, true);
+    let trip = l.add_collection("Trip", None, Kind::Set);
+    let best = l.add_collection("Best", Some(trip), Kind::Manual(Default::default()));
+    l.collect(best, &photos[..3], true);
+    let rules = Rules { any: false, rules: vec![Field::Rating.rule()] };
+    l.add_collection("Rated", Some(trip), Kind::Smart(rules));
+    let stack = l.make_stack(&photos[6..9]).unwrap();
+    l.open_stack(stack, true);
+    l.copy_photo(photos[0]);
+    l.change(photos[9], |p| p.removed = true);
+    l.set_setting("last_import", "7");
+    let settings = Settings { exposure: 1.5, ..Default::default() };
+    let history = History::new("Original", settings.clone()).to_record();
+    let edit = Edit { settings: settings.clone(), snapshots: Vec::new() };
+    l.save_edit(photos[2], look_of(&settings), edit, history);
+    (l, photos)
+}
+
+fn open(folder: &Path) -> Opened {
+    Catalog::open(folder, |e| panic!("{e}")).unwrap()
+}
+
+#[test]
+fn the_catalog_reads_back_as_it_was() {
+    let scratch = Scratch::new("round-trip");
+    let (mut library, photos) = busy();
+    let opened = open(&scratch.0);
+    assert!(opened.notice.is_none());
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    drop(opened);
+    let again = open(&scratch.0);
+    assert_eq!(everything(&again.library), everything(&library));
+    let edits = again.catalog.edits().unwrap();
+    let (edit, history) = edits.read(photos[2]).unwrap().unwrap();
+    assert_eq!((edit.settings.exposure, history.is_some()), (1.5, true));
+    assert!(edits.read(photos[3]).unwrap().is_none());
+    // New things get numbers that were never used.
+    let mut library = again.library;
+    let new = library.add_file(&arrival("/p/new.CR3", 99), 8).unwrap().photo();
+    assert!(!photos.contains(&new));
+}
+
+#[test]
+fn a_copy_starts_with_the_edit_of_the_original() {
+    let scratch = Scratch::new("copy-edit");
+    let (mut library, photos) = busy();
+    let opened = open(&scratch.0);
+    let copy = library.copy_photo(photos[2]).unwrap();
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    let (done, saved) = channel();
+    opened.catalog.write(vec![Write::Sync(done)]);
+    saved.recv().unwrap();
+    let edits = opened.catalog.edits().unwrap();
+    assert_eq!(edits.read(copy).unwrap(), edits.read(photos[2]).unwrap());
+    let (new, old) = (library.photo(copy).unwrap(), library.photo(photos[2]).unwrap());
+    assert_eq!((new.copy, new.look, new.file), (1, old.look, old.file));
+}
+
+#[test]
+fn every_kind_of_step_can_be_undone_and_redone() {
+    let (mut l, photos) = busy();
+    let bird = l.keywords().find(|k| k.name == "Birds").unwrap().clone();
+    let trip = l.collections().find(|c| c.name == "Trip").unwrap().clone();
+    let stack = l.photo(photos[6]).unwrap().stack.unwrap();
+    type Change = Box<dyn FnOnce(&mut Library)>;
+    let p = photos.clone();
+    let changes: Vec<(&str, Change)> = vec![
+        (
+            "rate",
+            Box::new({
+                let p = p.clone();
+                move |l| l.change_all(&p, |p| p.rating = 2)
+            }),
+        ),
+        (
+            "remove",
+            Box::new({
+                let p = p.clone();
+                move |l| l.change_all(&p[..5], |p| p.removed = true)
+            }),
+        ),
+        (
+            "drop keyword",
+            Box::new({
+                let id = bird.parent.unwrap();
+                move |l| l.remove_keyword(id)
+            }),
+        ),
+        (
+            "rename keyword",
+            Box::new({
+                let new = Keyword { name: "Manu".into(), ..bird.clone() };
+                move |l| l.change_keyword(new)
+            }),
+        ),
+        (
+            "drop set",
+            Box::new({
+                let id = trip.id;
+                move |l| l.remove_collection(id)
+            }),
+        ),
+        (
+            "rename set",
+            Box::new({
+                let new = Collection { name: "Holiday".into(), ..trip.clone() };
+                move |l| l.change_collection(new)
+            }),
+        ),
+        (
+            "collect",
+            Box::new({
+                let p = p.clone();
+                move |l| l.collect(QUICK, &p[2..6], true)
+            }),
+        ),
+        (
+            "stack",
+            Box::new({
+                let p = p.clone();
+                move |l| {
+                    l.make_stack(&[p[0], p[6]]);
+                }
+            }),
+        ),
+        (
+            "unstack",
+            Box::new({
+                let p = p.clone();
+                move |l| l.unstack(&p[7..9])
+            }),
+        ),
+        (
+            "top",
+            Box::new({
+                let p = p.clone();
+                move |l| l.to_top(p[8])
+            }),
+        ),
+        ("close", Box::new(move |l| l.open_stack(stack, false))),
+    ];
+    for (name, change) in changes {
+        let before = everything(&l);
+        let step = l.step(name, change).unwrap_or_else(|| panic!("{name} did nothing"));
+        let after = everything(&l);
+        assert_ne!(before, after, "{name}");
+        let redo = l.swap(step);
+        assert_eq!(everything(&l), before, "undoing {name}");
+        let undo = l.swap(redo);
+        assert_eq!(everything(&l), after, "redoing {name}");
+        l.swap(undo);
+        assert_eq!(everything(&l), before, "undoing {name} again");
+    }
+    // What was written along the way adds up to the same.
+    let scratch = Scratch::new("undo");
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    assert_eq!(everything(&open(&scratch.0).library), everything(&l));
+}
+
+#[test]
+fn undoing_a_step_does_not_touch_edits_made_since() {
+    let (mut l, photos) = library(2);
+    let step = l.step("Rate", |l| l.change(photos[0], |p| p.rating = 5)).unwrap();
+    let settings = Settings { exposure: 1.0, ..Default::default() };
+    let edit = Edit { settings: settings.clone(), snapshots: Vec::new() };
+    l.save_edit(photos[0], look_of(&settings), edit, Default::default());
+    l.swap(step);
+    let photo = l.photo(photos[0]).unwrap();
+    assert_eq!((photo.rating, photo.look, photo.saved), (0, look_of(&settings), true));
+    // A copy that is undone is only put away, so its edit is still there.
+    let mut copy = None;
+    let step = l.step("Copy", |l| copy = l.copy_photo(photos[1])).unwrap();
+    let redo = l.swap(step);
+    assert_eq!(l.live().count(), 2);
+    l.swap(redo);
+    assert!(!l.photo(copy.unwrap()).unwrap().removed);
+    assert!(l.step("Nothing", |l| l.change(photos[0], |p| p.rating = 0)).is_none());
+}
+
+#[test]
+fn nothing_can_be_put_inside_itself() {
+    let (mut l, _) = library(1);
+    let outer = l.add_keyword(&["a".into()]).unwrap();
+    let inner = l.add_keyword(&["a".into(), "b".into(), "c".into()]).unwrap();
+    let keyword = l.keyword(outer).unwrap().clone();
+    l.change_keyword(Keyword { parent: Some(inner), ..keyword.clone() });
+    assert_eq!(l.keyword(outer), Some(&keyword));
+    // A single word finds it wherever it is, whatever the case.
+    assert_eq!(l.add_keyword(&["C".into()]), Some(inner));
+    let set = l.add_collection("a", None, Kind::Set);
+    let within = l.add_collection("b", Some(set), Kind::Set);
+    let set = l.collection(set).unwrap().clone();
+    l.change_collection(Collection { parent: Some(within), ..set.clone() });
+    assert_eq!(l.collection(set.id), Some(&set));
+    l.remove_collection(QUICK);
+    assert!(l.collection(QUICK).is_some());
+}
+
+#[test]
+fn photos_are_listed_by_source_filter_and_order() {
+    let (mut l, photos) = busy();
+    let list = |l: &Library, query: &Query| l.list(query).photos;
+    let all = Query::default();
+    // Nine photos and a copy; one was removed.
+    assert_eq!(l.list(&all).unfiltered, 10);
+    let folder = |path: &str, subfolders| Query {
+        source: Source::Folder(path.into()),
+        subfolders,
+        ..Query::default()
+    };
+    assert_eq!(list(&l, &folder("/p/a", false)).len(), 6);
+    assert_eq!(list(&l, &folder("/p/a", true)).len(), 10);
+    assert_eq!(list(&l, &folder("/p", false)).len(), 0);
+
+    let sorted = |by, descending| Query { sort: Sort { by, descending }, ..Query::default() };
+    // The newest photo is the last in its stack, which stays in its own order.
+    assert_eq!(list(&l, &sorted(SortBy::Taken, true))[..4], [6, 7, 8, 5].map(|i| photos[i]));
+    assert_eq!(l.photo(list(&l, &sorted(SortBy::Rating, true))[0]).unwrap().rating, 4);
+    assert_eq!(list(&l, &sorted(SortBy::Edited, true))[0], photos[2]);
+
+    let filter = |filter| Query { filter, ..Query::default() };
+    let found = |text: &str| list(&l, &filter(Filter { text: text.into(), ..Default::default() }));
+    assert_eq!(found("birds KŌWHAI"), [photos[1]]);
+    assert_eq!(found("img_0004"), [photos[3]]);
+    assert_eq!(found("birds nothing").len(), 0);
+    let stars = Filter { stars: 4, ..Default::default() };
+    assert_eq!(list(&l, &filter(stars)).len(), 5);
+    let picked = Filter { flags: [Flag::Picked].into(), ..Default::default() };
+    assert_eq!(list(&l, &filter(picked)).len(), 2);
+    let edited = Filter { edited: Some(true), ..Default::default() };
+    assert_eq!(list(&l, &filter(edited)), [photos[2]]);
+
+    // Choosing a camera narrows down the lenses and ISO values, not the dates.
+    let canon = Value::Name("Canon EOS M50 Mark II".into());
+    let columns = [(Column::Camera, [canon].into())].into();
+    let query = filter(Filter { columns, ..Default::default() });
+    let counts = l.columns(&query);
+    assert_eq!((counts[0].len(), counts[1].len(), counts[3].len()), (9, 2, 4));
+    assert_eq!(list(&l, &query).len(), 4);
+    assert_eq!(Column::Aperture.value_label(&l, &counts[4][0].0), "f/2.8");
+
+    // A closed stack shows only its top photo.
+    let stack = l.photo(photos[6]).unwrap().stack.unwrap();
+    assert_eq!(l.list(&all).stacks[&photos[7]], InStack { place: 2, count: 3, open: true });
+    l.open_stack(stack, false);
+    let closed = l.list(&all);
+    assert_eq!((closed.photos.len(), closed.unfiltered), (8, 10));
+    assert_eq!(closed.stacks[&photos[6]], InStack { place: 1, count: 3, open: false });
+
+    let trip = l.collections().find(|c| c.name == "Trip").unwrap().id;
+    assert_eq!(l.count(&Source::Collection(trip)), 5);
+    assert_eq!(l.count(&Source::LastImport), 10);
+}
+
+#[test]
+fn smart_collections_follow_their_rules() {
+    let (l, photos) = busy();
+    let matching = |any, rules: &[(Field, Test, &str)]| {
+        let rule = |(field, test, value): &(Field, Test, &str)| Rule {
+            field: *field,
+            test: *test,
+            value: (*value).into(),
+        };
+        let rules = Rules { any, rules: rules.iter().map(rule).collect() };
+        let suits = rules.matcher(&l);
+        let mut found: Vec<_> =
+            l.live().filter(|(p, f)| p.copy == 0 && suits(p, f)).map(|(p, _)| p.id).collect();
+        found.sort();
+        found
+    };
+    use Field as F;
+    use Test as T;
+    assert_eq!(matching(false, &[(F::Rating, T::AtLeast, "4")]), photos[..4]);
+    assert_eq!(matching(false, &[(F::Keyword, T::Is, "animals")]), photos[1..3]);
+    assert_eq!(matching(false, &[(F::Text, T::Contains, "tūī")]), [photos[1]]);
+    assert_eq!(matching(false, &[(F::Folder, T::Contains, "a/b")]), photos[5..9]);
+    assert_eq!(matching(false, &[(F::Edited, T::Is, "Yes")]), [photos[2]]);
+    assert_eq!(matching(false, &[(F::Iso, T::AtMost, "200")]), photos[..2]);
+    assert_eq!(matching(false, &[(F::Aperture, T::Is, "f/2.8")]).len(), 9);
+    assert_eq!(matching(false, &[(F::Label, T::IsNot, "Blue")]), photos[1..9]);
+    let day = time::Civil::from_seconds(facts(3).taken.unwrap()).day_text();
+    assert_eq!(matching(false, &[(F::Taken, T::Is, &day)]), [photos[2]]);
+    assert_eq!(matching(false, &[(F::Taken, T::AtMost, &day)]), photos[..3]);
+    assert_eq!(matching(false, &[(F::Taken, T::Is, "1999")]).len(), 0);
+    let both = [(F::Rating, T::AtLeast, "4"), (F::Flag, T::Is, "Picked")];
+    assert_eq!((matching(false, &both).len(), matching(true, &both).len()), (1, 4));
+    // Unfinished rules are left out, and no rules at all match nothing.
+    assert_eq!(matching(false, &[(F::Name, T::Contains, " ")]).len(), 0);
+    let half = [(F::Rating, T::AtLeast, "4"), (F::Iso, T::Is, "abc")];
+    assert_eq!(matching(false, &half).len(), 4);
+}
+
+#[test]
+fn folders_are_shown_as_a_tree() {
+    let (mut l, _) = library(4);
+    l.add_file(&arrival("/q/IMG_1.CR3", 50), 7);
+    let rows = |open: &[&str]| -> Vec<(String, usize, usize)> {
+        let open = open.iter().map(PathBuf::from).collect();
+        l.folder_rows(&open).into_iter().map(|r| (r.name, r.depth, r.photos)).collect()
+    };
+    let row = |name: &str, depth, photos| (name.to_owned(), depth, photos);
+    assert_eq!(rows(&[]), [row("a", 0, 4), row("q", 0, 1)]);
+    assert_eq!(rows(&["/p/a"]), [row("a", 0, 4), row("b", 1, 2), row("q", 0, 1)]);
+}
+
+#[test]
+fn moved_files_and_folders_keep_their_notes() {
+    let (mut l, photos) = busy();
+    let file = l.file_of(photos[0]).unwrap().id;
+    l.set_missing([file], true);
+    // The same photo turns up under another name.
+    let found = l.add_file(&arrival("/elsewhere/renamed.CR3", 1), 9).unwrap();
+    assert_eq!(found, Added::Known(photos[0]));
+    assert_eq!(l.path(photos[0]).unwrap(), Path::new("/elsewhere/renamed.CR3"));
+    assert_eq!(l.at(Path::new("/elsewhere/renamed.CR3")), Some(photos[0]));
+    assert_eq!(l.at(Path::new("/p/a/IMG_0001.CR3")), None);
+    assert_eq!(l.photo(photos[0]).unwrap().rating, 4);
+    // While the first is there, another copy of it is a photo of its own.
+    assert!(matches!(l.add_file(&arrival("/x/2.CR3", 2), 9), Some(Added::New(_))));
+    // Adding a photo that was removed brings it back.
+    assert_eq!(l.add_file(&arrival("/p/a/b/IMG_0010.CR3", 10), 9), Some(Added::Known(photos[9])));
+    assert!(!l.photo(photos[9]).unwrap().removed);
+
+    l.move_folder(Path::new("/p/a"), Path::new("/moved"));
+    assert_eq!(l.path(photos[1]).unwrap(), Path::new("/moved/IMG_0002.CR3"));
+    assert_eq!(l.path(photos[8]).unwrap(), Path::new("/moved/b/IMG_0009.CR3"));
+    // Onto a folder that is known already.
+    l.move_folder(Path::new("/x"), Path::new("/moved/b"));
+    assert!(l.at(Path::new("/moved/b/2.CR3")).is_some());
+    assert!(l.folder_id(Path::new("/x")).is_none());
+}
+
+#[test]
+fn a_damaged_catalog_is_replaced_by_its_backup() {
+    let scratch = Scratch::new("damaged");
+    let (mut library, _) = busy();
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    let (done, saved) = channel();
+    opened.catalog.write(vec![Write::Sync(done)]);
+    saved.recv().unwrap();
+    // While it is open and in use.
+    let path = opened.catalog.path().to_owned();
+    assert!(back_up(&path, false).unwrap().is_some());
+    assert!(back_up(&path, false).unwrap().is_none(), "one a day is enough");
+    drop(opened);
+
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[..5000].fill(0x5a);
+    std::fs::write(&path, &bytes).unwrap();
+    let again = open(&scratch.0);
+    assert!(again.notice.unwrap().contains("backup from"));
+    assert_eq!(everything(&again.library), everything(&library));
+    drop(again.catalog);
+    let names = std::fs::read_dir(&scratch.0).unwrap().flatten().map(|e| e.file_name());
+    assert_eq!(names.filter(|n| n.to_string_lossy().contains("damaged")).count(), 1);
+}
+
+#[test]
+fn a_catalog_can_only_be_open_once() {
+    let scratch = Scratch::new("lock");
+    let first = open(&scratch.0);
+    let second = Catalog::open(&scratch.0, |_| ()).err().unwrap();
+    assert!(second.to_string().contains("already open"));
+    drop(first);
+    open(&scratch.0);
+}
+
+fn start(plan: ImportPlan, data: &Path, library: &Library) -> (ImportJob, Receiver<ImportEvent>) {
+    let old = Arc::new(OldEdits::open(data.join("edits")));
+    let reader = Reader { old, adobe: |_| None };
+    let (sender, events) = channel();
+    let report = move |event| sender.send(event).unwrap();
+    (ImportJob::start(plan, data, library.known(), reader, report).unwrap(), events)
+}
+
+/// Runs an import to its end, and returns how many were new, how many were
+/// known, and what went wrong.
+fn import(plan: ImportPlan, data: &Path, library: &mut Library) -> (usize, usize, Vec<String>) {
+    let (job, events) = start(plan, data, library);
+    loop {
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            ImportEvent::Arrived(arrivals, saved) => {
+                for arrival in &arrivals {
+                    library.add_file(arrival, job.plan.id);
+                }
+                if let Some(saved) = saved {
+                    saved.send(()).unwrap();
+                }
+            }
+            ImportEvent::Progress { .. } => {}
+            ImportEvent::Finished { added, known, problems, .. } => {
+                return (added, known, problems.into_iter().map(|p| p.1).collect());
+            }
+        }
+    }
+}
+
+/// A made-up card with four photos from two days and a damaged one.
+fn card(scratch: &Scratch) -> Vec<PathBuf> {
+    let mut files: Vec<_> = (1..=4)
+        .map(|seed| {
+            let taken = format!("2026:12:{:02} 10:25:01", 23 + seed / 3);
+            let sample = Sample { seed, taken, ..Default::default() };
+            scratch.file(&format!("card/DCIM/IMG_000{seed}.DNG"), &sample.dng())
+        })
+        .collect();
+    files.push(scratch.file("card/DCIM/IMG_0005.DNG", b"damaged"));
+    files
+}
+
+#[test]
+fn copying_from_a_card_sorts_photos_by_date() {
+    let scratch = Scratch::new("copy");
+    let files = card(&scratch);
+    let sidecar = Notes { rating: Some(3), ..Default::default() }.write_into(None).unwrap();
+    scratch.file("card/DCIM/IMG_0002.xmp", sidecar.as_bytes());
+    let plan = ImportPlan {
+        id: 5,
+        files: files.clone(),
+        into: scratch.0.join("Photos"),
+        backup: Some(scratch.0.join("Second")),
+        naming: "{date}-{number}".into(),
+        first: 1,
+        skip_known: true,
+        ..Default::default()
+    };
+    let (mut library, _) = library(0);
+    let (added, known, problems) = import(plan.clone(), &scratch.0, &mut library);
+    assert_eq!((added, known, problems.len()), (4, 0, 1));
+    let second = library.at(&scratch.0.join("Photos/2026/2026-12-23/2026-12-23-0002.DNG")).unwrap();
+    assert_eq!(library.photo(second).unwrap().rating, 3);
+    for place in ["Photos", "Second"] {
+        let path = scratch.0.join(place).join("2026/2026-12-24/2026-12-24-0003.DNG");
+        assert_eq!(std::fs::read(path).unwrap(), std::fs::read(&files[2]).unwrap());
+    }
+    assert!(scratch.0.join("Photos/2026/2026-12-23/2026-12-23-0002.xmp").exists());
+    assert!(files.iter().all(|f| f.exists()) && unfinished(&scratch.0).is_empty());
+    // Nothing twice, and nothing left half done.
+    assert_eq!(import(plan.clone(), &scratch.0, &mut library).1, 4);
+    let (found, _) = find_photos(&scratch.0.join("Photos"), &|| false).unwrap();
+    assert_eq!(found.len(), 4);
+    // Unless asked for, and then without replacing anything that differs.
+    let other = Sample { seed: 77, ..Default::default() }.dng();
+    std::fs::write(&found[0], &other).unwrap();
+    let again = ImportPlan { skip_known: false, ..plan };
+    import(again, &scratch.0, &mut library);
+    assert_eq!(std::fs::read(&found[0]).unwrap(), other);
+    assert!(scratch.0.join("Photos/2026/2026-12-23/2026-12-23-0001-2.DNG").exists());
+}
+
+#[test]
+fn originals_are_deleted_only_once_their_copies_are_safe() {
+    let scratch = Scratch::new("move");
+    let files = card(&scratch);
+    let plan = ImportPlan {
+        id: 6,
+        files: files.clone(),
+        handling: Handling::Move,
+        into: scratch.0.join("Photos"),
+        layout: Layout::OneFolder,
+        ..Default::default()
+    };
+    // The app goes away before anything has been written.
+    let (mut library, _) = library(0);
+    let (job, events) = start(plan.clone(), &scratch.0, &library);
+    loop {
+        match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+            ImportEvent::Arrived(_, saved) => drop(saved),
+            ImportEvent::Finished { .. } => break,
+            ImportEvent::Progress { .. } => {}
+        }
+    }
+    drop(job);
+    assert!(files.iter().all(|f| f.exists()));
+    let left = unfinished(&scratch.0);
+    assert_eq!(left, [plan]);
+    // Carrying on finds the copies that were made, and makes no more.
+    let (added, _, problems) = import(left[0].clone(), &scratch.0, &mut library);
+    assert_eq!((added, problems.len()), (4, 1));
+    assert_eq!(files.iter().filter(|f| f.exists()).count(), 1, "only the damaged one stays");
+    let (found, _) = find_photos(&scratch.0.join("Photos"), &|| false).unwrap();
+    assert_eq!(found.len(), 4);
+    assert!(unfinished(&scratch.0).is_empty());
+
+    // Moving photos to where they already are must not delete them.
+    let plan = ImportPlan {
+        id: 7,
+        files: found.clone(),
+        handling: Handling::Move,
+        into: scratch.0.join("Photos/../Photos"),
+        layout: Layout::OneFolder,
+        ..Default::default()
+    };
+    import(plan, &scratch.0, &mut library);
+    assert!(found.iter().all(|f| f.exists()));
+}
+
+#[test]
+fn adding_leaves_files_where_they_are_and_carries_old_edits_over() {
+    let scratch = Scratch::new("add");
+    let files = card(&scratch);
+    let id = ContentId::of(&files[1]).unwrap();
+    let old = br#"{"format": 2, "process": 2, "photo": "x", "settings": {"exposure": 0.75}}"#;
+    scratch.file(&format!("edits/{id}.json"), old);
+    let notes = Notes { edit: Some(Default::default()), rating: Some(2), ..Default::default() };
+    let sidecar = notes.write_into(None).unwrap();
+    scratch.file("card/DCIM/IMG_0003.xmp", sidecar.as_bytes());
+    let plan =
+        ImportPlan { id: 8, files: files.clone(), handling: Handling::Add, ..Default::default() };
+    let (mut library, _) = library(0);
+    let (added, known, problems) = import(plan.clone(), &scratch.0, &mut library);
+    assert_eq!((added, known, problems.len()), (4, 0, 1));
+    assert_eq!(import(plan, &scratch.0, &mut library).1, 4);
+    let photo = library.photo(library.at(&files[1]).unwrap()).unwrap();
+    let settings = Settings { exposure: 0.75, ..Default::default() };
+    assert_eq!((photo.saved, photo.look), (true, look_of(&settings)));
+    let photo = library.photo(library.at(&files[2]).unwrap()).unwrap();
+    assert_eq!((photo.saved, photo.look, photo.rating), (true, 0, 2));
+    let edits = library.writes.iter().filter(|w| matches!(w, Write::Edit(..))).count();
+    assert_eq!(edits, 2);
+}
+
+#[test]
+fn an_import_can_be_cancelled() {
+    let scratch = Scratch::new("cancel");
+    let files: Vec<_> = (0..60)
+        .map(|seed| {
+            let sample = Sample { seed, ..Default::default() };
+            scratch.file(&format!("card/{seed}.DNG"), &sample.dng())
+        })
+        .collect();
+    let plan = ImportPlan { id: 9, files, into: scratch.0.join("Photos"), ..Default::default() };
+    let (library, _) = library(0);
+    let (job, events) = start(plan, &scratch.0, &library);
+    job.cancel();
+    let end = events.iter().find_map(|event| match event {
+        ImportEvent::Finished { added, cancelled, .. } => Some((added, cancelled)),
+        ImportEvent::Arrived(_, saved) => {
+            saved.map(|s| s.send(()));
+            None
+        }
+        ImportEvent::Progress { .. } => None,
+    });
+    let (added, cancelled) = end.unwrap();
+    assert!(cancelled && added < 60);
+    assert!(unfinished(&scratch.0).is_empty(), "it was stopped on purpose");
+}
+
+#[test]
+fn a_failed_write_is_reported_once_and_tried_again() {
+    let scratch = Scratch::new("retry");
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let heard = messages.clone();
+    let opened = Catalog::open(&scratch.0, move |m| heard.lock().unwrap().push(m)).unwrap();
+    // Another program holds on to the catalog for longer than we wait.
+    let other = rusqlite::Connection::open(opened.catalog.path()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (mut library, _) = busy();
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    std::thread::sleep(Duration::from_millis(5600));
+    assert_eq!(messages.lock().unwrap().len(), 1);
+    other.execute_batch("COMMIT").unwrap();
+    drop(opened);
+    assert_eq!(everything(&open(&scratch.0).library), everything(&library));
+}

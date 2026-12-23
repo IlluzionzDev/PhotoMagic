@@ -1,9 +1,43 @@
-//! Where edits are kept. Until the catalog arrives in Phase 3, each edited
-//! photo has one small JSON file in the app's own data folder. Nothing is ever
-//! written next to the photos.
+//! The library: which photos there are, what is known about them, and their
+//! edits. Nothing here draws anything.
 
-mod saver;
-mod store;
+mod catalog;
+mod db;
+mod edit;
+mod ids;
+mod import;
+mod legacy;
+mod library;
+mod previews;
+mod query;
+mod rules;
+mod scan;
+#[cfg(test)]
+mod scratch;
+mod smart;
+#[cfg(test)]
+mod tests;
+pub mod time;
+pub mod xmp;
 
-pub use saver::{SaveRequest, Saver};
-pub use store::{Edit, EditStore, PhotoId, data_folder, write_whole};
+pub use catalog::{Catalog, Opened, back_up, cache_folder, data_folder, within_days, write_whole};
+pub use db::EditReader;
+pub use edit::{Edit, look_of};
+pub use ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
+pub use import::{
+    Handling, ImportEvent, ImportJob, ImportPlan, Known, Layout, NAMES, Naming, Reader,
+    forget_unfinished, unfinished,
+};
+pub use legacy::OldEdits;
+pub use library::{
+    Added, Arrival, Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Photo, QUICK,
+    Step, Words, Write,
+};
+pub use previews::{PreviewCache, Small};
+pub use query::{
+    Column, Compare, Filter, FolderRow, InStack, Listing, Query, Sort, SortBy, Source, Value,
+};
+pub use rules::{Field, Rule, Rules, Test};
+pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_raw, list_folders};
+pub use smart::{SmartPreviews, open_either};
+pub use xmp::Notes;

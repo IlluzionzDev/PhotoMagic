@@ -1,0 +1,516 @@
+//! Bringing photos into the library: as they are, or copied or moved to a new
+//! place on the way. It all happens in the background, and photos show up while
+//! the rest is still being copied.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use pm_edit::{HistoryRecord, Settings};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::ids::{CollectionId, ContentId};
+use crate::library::{Arrival, Facts, Library};
+use crate::time::Civil;
+use crate::xmp::{self, Notes};
+use crate::{Edit, OldEdits, scan, write_whole};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Handling {
+    /// Leave the files where they are.
+    Add,
+    #[default]
+    Copy,
+    Move,
+}
+
+/// How copied photos are arranged in folders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    /// `2026/2026-12-24`
+    #[default]
+    YearAndDay,
+    /// `2026/2026-12`
+    YearAndMonth,
+    /// `2026-12-24`
+    Day,
+    OneFolder,
+    /// As they are on the card.
+    AsBefore,
+}
+
+impl Layout {
+    pub const ALL: [Self; 5] =
+        [Self::YearAndDay, Self::YearAndMonth, Self::Day, Self::OneFolder, Self::AsBefore];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::YearAndDay => "By date: 2026 / 2026-12-24",
+            Self::YearAndMonth => "By month: 2026 / 2026-12",
+            Self::Day => "By date: 2026-12-24",
+            Self::OneFolder => "All in one folder",
+            Self::AsBefore => "In folders as they are now",
+        }
+    }
+
+    fn folder(self, taken: Civil, from: Option<&Path>, photo: &Path) -> PathBuf {
+        let day = taken.day_text();
+        match self {
+            Self::YearAndDay => Path::new(&day[..4]).join(&day),
+            Self::YearAndMonth => Path::new(&day[..4]).join(&day[..7]),
+            Self::Day => day.into(),
+            Self::OneFolder => PathBuf::new(),
+            Self::AsBefore => {
+                let inside = from.and_then(|from| photo.parent()?.strip_prefix(from).ok());
+                inside.unwrap_or(Path::new("")).to_owned()
+            }
+        }
+    }
+}
+
+/// Ways to name photos, with an example. The first keeps names as they are.
+pub const NAMES: [(&str, &str); 5] = [
+    ("{name}", "Keep the names"),
+    ("{date} {name}", "2026-12-24 IMG_0001"),
+    ("{date}-{number}", "2026-12-24-0001"),
+    ("{date} {time}", "2026-12-24 10.25.00"),
+    ("{camera} {number}", "Camera 0001"),
+];
+
+/// A pattern for file names, such as `{date}-{number}`.
+pub struct Naming<'a>(pub &'a str);
+
+impl Naming<'_> {
+    /// Fills in the pattern. Never empty, and always allowed as a file name.
+    pub fn name(&self, photo: &Path, facts: &Facts, number: usize) -> String {
+        let old = photo.file_stem().unwrap_or_default().to_string_lossy();
+        let civil = Civil::from_seconds(facts.time());
+        let time = format!("{:02}.{:02}.{:02}", civil.hour, civil.minute, civil.second);
+        let name = self
+            .0
+            .replace("{name}", &old)
+            .replace("{date}", &civil.day_text())
+            .replace("{time}", &time)
+            .replace("{number}", &format!("{number:04}"))
+            .replace("{camera}", &facts.camera);
+        let allowed = |c: char| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c };
+        let name: String = name.trim().trim_start_matches('.').chars().map(allowed).collect();
+        if name.is_empty() { old.into_owned() } else { name }
+    }
+}
+
+/// Everything there is to know for doing an import, or for picking it up again
+/// after the app was closed half way.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportPlan {
+    pub id: i64,
+    pub files: Vec<PathBuf>,
+    /// The folder they were found in.
+    pub from: Option<PathBuf>,
+    pub handling: Handling,
+    pub into: PathBuf,
+    pub layout: Layout,
+    pub naming: String,
+    /// Where numbering starts.
+    pub first: usize,
+    /// A second copy goes here.
+    pub backup: Option<PathBuf>,
+    /// Leave out photos that are already in the library, wherever they are.
+    pub skip_known: bool,
+    /// Started by the app itself, to keep a folder up to date.
+    pub quiet: bool,
+
+    // Applied to each photo as it arrives.
+    pub preset: Option<String>,
+    pub keywords: String,
+    pub creator: String,
+    pub copyright: String,
+    pub collection: Option<CollectionId>,
+    pub smart_previews: bool,
+}
+
+impl ImportPlan {
+    fn file(&self, data: &Path) -> PathBuf {
+        data.join(format!("import-{}.json", self.id))
+    }
+}
+
+/// Imports that were cut short.
+pub fn unfinished(data: &Path) -> Vec<ImportPlan> {
+    let entries = fs::read_dir(data).into_iter().flatten().flatten();
+    let plan = |entry: fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        (name.starts_with("import-") && name.ends_with(".json")).then_some(())?;
+        serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()
+    };
+    entries.filter_map(plan).collect()
+}
+
+pub fn forget_unfinished(data: &Path, plan: &ImportPlan) {
+    let _ = fs::remove_file(plan.file(data));
+}
+
+#[derive(Debug)]
+pub enum ImportEvent {
+    /// Add these to the library. If there is someone to tell, do so once they
+    /// are safely on disk.
+    Arrived(Vec<Arrival>, Option<Sender<()>>),
+    Progress {
+        done: usize,
+        total: usize,
+    },
+    Finished {
+        added: usize,
+        /// Already in the library.
+        known: usize,
+        problems: Vec<(PathBuf, String)>,
+        cancelled: bool,
+    },
+}
+
+/// What the library already has.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    paths: HashSet<PathBuf>,
+    contents: HashSet<ContentId>,
+}
+
+impl Library {
+    pub fn known(&self) -> Known {
+        let mut known = Known::default();
+        for (_, file) in self.live().filter(|(p, _)| p.copy == 0) {
+            known.paths.extend(self.file_path(file.id));
+            if !file.missing {
+                known.contents.insert(file.facts.content);
+            }
+        }
+        known
+    }
+}
+
+/// Reads what else there is about a photo.
+#[derive(Clone)]
+pub struct Reader {
+    pub old: Arc<OldEdits>,
+    /// Understands the edits that Adobe's apps leave in sidecars.
+    pub adobe: fn(&str) -> Option<Settings>,
+}
+
+impl Reader {
+    fn arrival(&self, path: &Path) -> Result<Arrival> {
+        let facts = scan::facts_of(path)?;
+        let (mut notes, texts) = Notes::beside(path);
+        let ours = notes.edit.take();
+        let older = || self.old.load(facts.content).ok().flatten();
+        let adobe = || {
+            let settings = texts.iter().rev().find_map(|t| (self.adobe)(t))?;
+            Some(Edit { settings, snapshots: Vec::new() })
+        };
+        let beside = || Some((ours.map(|e| *e).or_else(adobe)?, HistoryRecord::default()));
+        let edit = older().or_else(beside).map(Box::new);
+        Ok(Arrival { path: path.to_owned(), facts, edit, notes })
+    }
+}
+
+/// An import that is under way.
+pub struct ImportJob {
+    pub plan: Arc<ImportPlan>,
+    stop: Arc<AtomicBool>,
+}
+
+impl ImportJob {
+    /// Starts in the background. `data` is where the plan is kept until it is
+    /// done.
+    pub fn start(
+        plan: ImportPlan,
+        data: &Path,
+        known: Known,
+        reader: Reader,
+        report: impl Fn(ImportEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        if !plan.quiet {
+            write_whole(&plan.file(data), &serde_json::to_vec(&plan)?)?;
+        }
+        let (plan, stop) = (Arc::new(plan), Arc::new(AtomicBool::new(false)));
+        let work = Work {
+            plan: plan.clone(),
+            stop: stop.clone(),
+            known,
+            reader,
+            report: Box::new(report),
+            added: 0,
+            skipped: 0,
+            problems: Vec::new(),
+        };
+        let data = data.to_owned();
+        std::thread::Builder::new().name("import".into()).spawn(move || work.run(&data))?;
+        Ok(Self { plan, stop })
+    }
+
+    /// Finishes the photo in progress and leaves the rest.
+    pub fn cancel(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Work {
+    plan: Arc<ImportPlan>,
+    stop: Arc<AtomicBool>,
+    known: Known,
+    reader: Reader,
+    report: Box<dyn Fn(ImportEvent) + Send + Sync>,
+    added: usize,
+    skipped: usize,
+    problems: Vec<(PathBuf, String)>,
+}
+
+/// How many files are read at a time when nothing has to be copied.
+const BATCH: usize = 48;
+
+impl Work {
+    fn run(mut self, data: &Path) {
+        if self.plan.handling == Handling::Add {
+            self.add();
+        } else {
+            self.copy();
+        }
+        // The plan goes only after everything it led to has been written.
+        if !self.plan.quiet && self.deliver(Vec::new(), true) {
+            forget_unfinished(data, &self.plan);
+        }
+        let cancelled = self.stop.load(Ordering::Relaxed);
+        let problems = std::mem::take(&mut self.problems);
+        let (added, known) = (self.added, self.skipped);
+        (self.report)(ImportEvent::Finished { added, known, problems, cancelled });
+    }
+
+    fn progress(&self, done: usize) {
+        (self.report)(ImportEvent::Progress { done, total: self.plan.files.len() });
+    }
+
+    /// Hands photos over. With `wait`, returns once they are in the catalog on
+    /// disk. False if that did not happen.
+    fn deliver(&mut self, arrivals: Vec<Arrival>, wait: bool) -> bool {
+        self.added += arrivals.len();
+        if !wait {
+            if !arrivals.is_empty() {
+                (self.report)(ImportEvent::Arrived(arrivals, None));
+            }
+            return true;
+        }
+        let (done, saved) = channel();
+        (self.report)(ImportEvent::Arrived(arrivals, Some(done)));
+        saved.recv().is_ok()
+    }
+
+    fn is_known(&self, content: ContentId) -> bool {
+        self.plan.skip_known && self.known.contents.contains(&content)
+    }
+
+    fn add(&mut self) {
+        let plan = self.plan.clone();
+        for (i, files) in plan.files.chunks(BATCH).enumerate() {
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let new: Vec<&PathBuf> =
+                files.iter().filter(|f| !self.known.paths.contains(*f)).collect();
+            self.skipped += files.len() - new.len();
+            let read: Vec<_> = new.par_iter().map(|f| (*f, self.reader.arrival(f))).collect();
+            let mut arrivals = Vec::with_capacity(read.len());
+            for (file, result) in read {
+                match result {
+                    Ok(arrival) if self.is_known(arrival.facts.content) => self.skipped += 1,
+                    Ok(arrival) => {
+                        self.known.contents.insert(arrival.facts.content);
+                        arrivals.push(arrival);
+                    }
+                    Err(e) => self.problems.push((file.clone(), format!("{e:#}"))),
+                }
+            }
+            self.deliver(arrivals, false);
+            self.progress((i * BATCH + files.len()).min(plan.files.len()));
+        }
+    }
+
+    fn copy(&mut self) {
+        let plan = self.plan.clone();
+        let mut arrivals = Vec::new();
+        // Originals to delete once their copies are in the catalog.
+        let mut originals: Vec<PathBuf> = Vec::new();
+        let mut last = Instant::now();
+        for (i, file) in plan.files.iter().enumerate() {
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match self.copy_one(&plan, i, file) {
+                Ok(Some((arrival, original))) => {
+                    self.known.contents.insert(arrival.facts.content);
+                    arrivals.push(arrival);
+                    originals.extend(original);
+                }
+                Ok(None) => self.skipped += 1,
+                Err(e) => self.problems.push((file.clone(), format!("{e:#}"))),
+            }
+            if arrivals.len() >= 16 || last.elapsed() > Duration::from_millis(400) {
+                last = Instant::now();
+                self.hand_over(&mut arrivals, &mut originals);
+                self.progress(i + 1);
+            }
+        }
+        self.hand_over(&mut arrivals, &mut originals);
+        self.progress(plan.files.len());
+    }
+
+    fn hand_over(&mut self, arrivals: &mut Vec<Arrival>, originals: &mut Vec<PathBuf>) {
+        let wait = !originals.is_empty();
+        if self.deliver(std::mem::take(arrivals), wait) {
+            for original in originals.drain(..) {
+                let beside = xmp::sidecars(&original);
+                for file in std::iter::once(original).chain(beside) {
+                    if let Err(e) = fs::remove_file(&file) {
+                        let reason = format!("it was copied, but the original is still there: {e}");
+                        self.problems.push((file, reason));
+                    }
+                }
+            }
+        }
+        originals.clear();
+    }
+
+    /// Copies or moves one photo. `None` if the library has it already. Also
+    /// returns the original if it still has to be deleted.
+    fn copy_one(
+        &self,
+        plan: &ImportPlan,
+        index: usize,
+        file: &Path,
+    ) -> Result<Option<(Arrival, Option<PathBuf>)>> {
+        let facts = scan::facts_of(file)?;
+        if self.is_known(facts.content) {
+            return Ok(None);
+        }
+        let taken = Civil::from_seconds(facts.time());
+        let inside = plan.layout.folder(taken, plan.from.as_deref(), file);
+        let naming = if plan.naming.trim().is_empty() { NAMES[0].0 } else { &plan.naming };
+        let mut name = Naming(naming).name(file, &facts, plan.first + index);
+        if let Some(extension) = file.extension() {
+            name = format!("{name}.{}", extension.to_string_lossy());
+        }
+        if let Some(backup) = &plan.backup {
+            place(file, &backup.join(&inside), &name, &facts, false)
+                .context("the second copy could not be made")?;
+        }
+        let moving = plan.handling == Handling::Move;
+        let folder = plan.into.join(&inside);
+        let (path, left) = place(file, &folder, &name, &facts, moving)?;
+        let arrival = self.reader.arrival(&path)?;
+        if arrival.facts.content != facts.content {
+            bail!("the copy is not the same as the original");
+        }
+        Ok(Some((arrival, (moving && left).then(|| file.to_owned()))))
+    }
+}
+
+/// Puts a photo and its sidecars in a folder. Returns where it went, and
+/// whether the original is still there. Never replaces a different file.
+fn place(
+    file: &Path,
+    folder: &Path,
+    name: &str,
+    facts: &Facts,
+    moving: bool,
+) -> Result<(PathBuf, bool)> {
+    fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    let names = std::iter::once(name.to_owned())
+        .chain((2..10_000).map(|n| format!("{stem}-{n}.{extension}")));
+    for name in names {
+        let to = folder.join(&name);
+        if is_same_entry(file, &to) {
+            return Ok((to, false));
+        }
+        if to.exists() {
+            // Left over from an import that was cut short.
+            let same = fs::metadata(&to).is_ok_and(|m| m.len() == facts.size)
+                && ContentId::of(&to).is_ok_and(|c| c == facts.content);
+            if same {
+                return Ok((to, true));
+            }
+            continue;
+        }
+        let beside = xmp::sidecars(file);
+        // Within one drive, a moved file gets a second name first. The old one
+        // goes once the new one is in the catalog.
+        if !(moving && fs::hard_link(file, &to).is_ok()) {
+            copy_whole(file, &to, facts.size)?;
+        }
+        for from in beside {
+            let whole = from
+                .file_name()
+                .is_some_and(|n| file.file_name().is_some_and(|f| n.len() == f.len() + 4));
+            let mut target = to.clone().into_os_string();
+            target.push(".xmp");
+            let target = if whole { target.into() } else { xmp::sidecar_of(&to) };
+            if !target.exists() {
+                let size = fs::metadata(&from).map_or(0, |m| m.len());
+                copy_whole(&from, &target, size)?;
+            }
+        }
+        return Ok((to, true));
+    }
+    bail!("there are too many files with this name in {}", folder.display())
+}
+
+/// Whether two paths lead to the very same file, so that deleting one would
+/// delete the other.
+fn is_same_entry(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(real_a), Ok(real_b)) = (a.canonicalize(), b.canonicalize()) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // One file with a single name, however different the paths look.
+        if let (Ok(a), Ok(b)) = (fs::metadata(a), fs::metadata(b))
+            && (a.dev(), a.ino(), a.nlink()) == (b.dev(), b.ino(), 1)
+        {
+            return true;
+        }
+    }
+    real_a == real_b
+}
+
+/// Copies a file under another name first, so that a partial copy never looks
+/// finished.
+fn copy_whole(from: &Path, to: &Path, size: u64) -> Result<()> {
+    let name = to.file_name().unwrap_or_default().to_string_lossy();
+    let partial = to.with_file_name(format!(".{name}.part"));
+    let copy = || -> Result<()> {
+        fs::copy(from, &partial)?;
+        let file = fs::OpenOptions::new().append(true).open(&partial)?;
+        if file.metadata()?.len() != size {
+            bail!("the copy is not complete");
+        }
+        // The date shown by the system should still be when it was taken.
+        if let Ok(modified) = fs::metadata(from).and_then(|m| m.modified()) {
+            let _ = file.set_modified(modified);
+        }
+        file.sync_all()?;
+        fs::rename(&partial, to)?;
+        Ok(())
+    };
+    copy().map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        e.context(format!("cannot copy to {}", to.display()))
+    })
+}

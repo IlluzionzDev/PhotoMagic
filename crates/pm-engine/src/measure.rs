@@ -280,6 +280,7 @@ mod tests {
             wb: [1.0; 3],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             quarter_turns: 0,
+            reduced: 1.0,
             info: Default::default(),
         }
     }

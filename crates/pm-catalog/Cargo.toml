@@ -5,11 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Where edits and app state are kept"
+description = "The library: photos, their notes and their edits"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
+image.workspace = true
 pm-edit.workspace = true
+pm-raw.workspace = true
+rayon.workspace = true
+roxmltree.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
