@@ -1,0 +1,223 @@
+//! The window layer: a Slint platform that draws the interface into a texture
+//! and leaves the window itself to the engine. See docs/PLAN.md, section 4.2.
+
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+
+use i_slint_core::InternalToken;
+use i_slint_core::cursor::MouseCursorInner;
+use i_slint_core::items::BuiltInMouseCursor as Shape;
+use i_slint_core::window::WindowAdapterInternal;
+use slint::platform::femtovg_renderer::FemtoVGWGPURenderer;
+use slint::platform::{
+    Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent as UiEvent,
+};
+use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::window::{CursorIcon, Window};
+
+/// One window's worth of interface.
+pub struct UiWindow {
+    slint: slint::Window,
+    renderer: FemtoVGWGPURenderer,
+    window: Arc<Window>,
+    size: Cell<PhysicalSize>,
+    needs_redraw: Cell<bool>,
+    pointer: Cell<LogicalPosition>,
+}
+
+impl UiWindow {
+    pub fn new(window: Arc<Window>, gpu: &pm_engine::Gpu) -> Result<Rc<Self>, PlatformError> {
+        let renderer =
+            FemtoVGWGPURenderer::new(gpu.instance.clone(), gpu.device.clone(), gpu.queue.clone())?;
+        let size = window.inner_size();
+        let ui = Rc::new_cyclic(|weak: &Weak<Self>| Self {
+            slint: slint::Window::new(weak.clone()),
+            renderer,
+            size: Cell::new(PhysicalSize::new(size.width, size.height)),
+            needs_redraw: Cell::new(true),
+            pointer: Cell::default(),
+            window,
+        });
+        ui.slint.dispatch_event(UiEvent::ScaleFactorChanged {
+            scale_factor: ui.window.scale_factor() as f32,
+        });
+        ui.resized(size.width, size.height);
+        ui.slint.dispatch_event(UiEvent::WindowActiveChanged(true));
+        Ok(ui)
+    }
+
+    pub fn resized(&self, width: u32, height: u32) {
+        let size = PhysicalSize::new(width, height);
+        self.size.set(size);
+        let logical: LogicalSize = size.to_logical(self.slint.scale_factor());
+        self.slint.dispatch_event(UiEvent::Resized { size: logical });
+        self.needs_redraw.set(true);
+    }
+
+    pub fn needs_redraw(&self) -> bool {
+        self.needs_redraw.get()
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.slint.has_active_animations()
+    }
+
+    /// Draws the interface if it changed. Returns whether it did.
+    pub fn draw(&self, target: &wgpu::Texture) -> Result<bool, PlatformError> {
+        if !self.needs_redraw.replace(false) {
+            return Ok(false);
+        }
+        self.renderer.render_to_texture(target)?;
+        Ok(true)
+    }
+
+    pub fn send(&self, event: UiEvent) {
+        if let UiEvent::PointerMoved { position } = &event {
+            self.pointer.set(*position);
+        }
+        self.slint.dispatch_event(event);
+    }
+
+    /// Passes a window event on to the interface.
+    pub fn handle(&self, event: &WindowEvent) {
+        let position = self.pointer.get();
+        match event {
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.send(UiEvent::ScaleFactorChanged { scale_factor: *scale_factor as f32 });
+            }
+            WindowEvent::Focused(active) => self.send(UiEvent::WindowActiveChanged(*active)),
+            WindowEvent::CursorMoved { position, .. } => {
+                let at = position.to_logical::<f32>(self.window.scale_factor());
+                self.send(UiEvent::PointerMoved { position: LogicalPosition::new(at.x, at.y) });
+            }
+            WindowEvent::CursorLeft { .. } => self.send(UiEvent::PointerExited),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerEventButton::Left,
+                    MouseButton::Right => PointerEventButton::Right,
+                    MouseButton::Middle => PointerEventButton::Middle,
+                    _ => PointerEventButton::Other,
+                };
+                self.send(match state {
+                    ElementState::Pressed => UiEvent::PointerPressed { position, button },
+                    ElementState::Released => UiEvent::PointerReleased { position, button },
+                });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 60.0, y * 60.0),
+                    MouseScrollDelta::PixelDelta(d) => {
+                        let d = d.to_logical::<f32>(self.window.scale_factor());
+                        (d.x, d.y)
+                    }
+                };
+                self.send(UiEvent::PointerScrolled { position, delta_x, delta_y });
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                let Some(text) = key_text(&event.logical_key) else { return };
+                self.send(match (event.state, event.repeat) {
+                    (ElementState::Pressed, false) => UiEvent::KeyPressed { text },
+                    (ElementState::Pressed, true) => UiEvent::KeyPressRepeated { text },
+                    (ElementState::Released, _) => UiEvent::KeyReleased { text },
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Slint identifies keys by the text they produce, or by a reserved character.
+fn key_text(key: &WinitKey) -> Option<SharedString> {
+    let named = match key {
+        WinitKey::Character(text) => return Some(text.as_str().into()),
+        WinitKey::Named(named) => named,
+        _ => return None,
+    };
+    // Slint calls the main shortcut key Control, which is Command on a Mac.
+    let (command, control) = if cfg!(target_os = "macos") {
+        (Key::Control, Key::Meta)
+    } else {
+        (Key::Meta, Key::Control)
+    };
+    let key = match named {
+        NamedKey::Super => command,
+        NamedKey::Control => control,
+        NamedKey::Shift => Key::Shift,
+        NamedKey::Alt => Key::Alt,
+        NamedKey::AltGraph => Key::AltGr,
+        NamedKey::Space => return Some(" ".into()),
+        NamedKey::Enter => Key::Return,
+        NamedKey::Escape => Key::Escape,
+        NamedKey::Tab => Key::Tab,
+        NamedKey::Backspace => Key::Backspace,
+        NamedKey::Delete => Key::Delete,
+        NamedKey::ArrowUp => Key::UpArrow,
+        NamedKey::ArrowDown => Key::DownArrow,
+        NamedKey::ArrowLeft => Key::LeftArrow,
+        NamedKey::ArrowRight => Key::RightArrow,
+        NamedKey::Home => Key::Home,
+        NamedKey::End => Key::End,
+        NamedKey::PageUp => Key::PageUp,
+        NamedKey::PageDown => Key::PageDown,
+        _ => return None,
+    };
+    Some(key.into())
+}
+
+impl WindowAdapter for UiWindow {
+    fn window(&self) -> &slint::Window {
+        &self.slint
+    }
+    fn size(&self) -> PhysicalSize {
+        self.size.get()
+    }
+    fn request_redraw(&self) {
+        self.needs_redraw.set(true);
+        self.window.request_redraw();
+    }
+    fn renderer(&self) -> &dyn Renderer {
+        &self.renderer
+    }
+    fn internal(&self, _: InternalToken) -> Option<&dyn WindowAdapterInternal> {
+        Some(self)
+    }
+}
+
+impl WindowAdapterInternal for UiWindow {
+    fn set_mouse_cursor(
+        &self,
+        cursor: MouseCursorInner,
+    ) -> i_slint_core::cursor::MouseCursorHandling {
+        let icon = match cursor {
+            MouseCursorInner::BuiltIn(Shape::Pointer) => CursorIcon::Pointer,
+            MouseCursorInner::BuiltIn(Shape::Text) => CursorIcon::Text,
+            MouseCursorInner::BuiltIn(Shape::Crosshair) => CursorIcon::Crosshair,
+            MouseCursorInner::BuiltIn(Shape::EwResize) => CursorIcon::EwResize,
+            MouseCursorInner::BuiltIn(Shape::NsResize) => CursorIcon::NsResize,
+            MouseCursorInner::BuiltIn(Shape::Move) => CursorIcon::Move,
+            MouseCursorInner::BuiltIn(Shape::Grab) => CursorIcon::Grab,
+            MouseCursorInner::BuiltIn(Shape::Grabbing) => CursorIcon::Grabbing,
+            MouseCursorInner::BuiltIn(Shape::NotAllowed) => CursorIcon::NotAllowed,
+            _ => CursorIcon::Default,
+        };
+        self.window.set_cursor(icon);
+        Default::default()
+    }
+}
+
+/// Hands Slint the window we already created.
+pub struct UiPlatform {
+    pub window: RefCell<Option<Rc<UiWindow>>>,
+}
+
+impl Platform for UiPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        match self.window.borrow_mut().take() {
+            Some(window) => Ok(window),
+            None => Err("only one window is supported so far".into()),
+        }
+    }
+}

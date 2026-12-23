@@ -23,6 +23,10 @@ rawler = "=0.8.0"
 # Slint 1.19 supports wgpu 30. Upgrade the two together.
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg-wgpu", "unstable-wgpu-30"] }
 slint-build = "=1.19.1"
+# Only for mouse cursors, which Slint's public platform API does not expose.
+i-slint-core = { version = "=1.19.1", default-features = false }
+muda = "0.22"
+rfd = "0.18"
 wgpu = "30"
 winit = "0.30"
 

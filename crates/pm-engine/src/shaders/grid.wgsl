@@ -1,6 +1,6 @@
 // The whole thumbnail grid is one instanced draw.
 
-struct Params { size: vec2f, scroll: f32, corner: f32 }
+struct Params { srgb_to_display: mat3x3f, size: vec2f, scroll: f32, corner: f32 }
 struct Cell {
     @location(0) rect: vec4f,    // x, y, width, height in pixels, before scrolling
     @location(1) layer: u32,     // atlas layer, or NONE while loading
@@ -20,6 +20,14 @@ const NONE = 0xffffffffu;
 @group(0) @binding(1) var atlas: texture_2d_array<f32>;
 @group(0) @binding(2) var smooth_sampler: sampler;
 
+fn decode(x: vec3f) -> vec3f {
+    return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
+}
+fn encode(x: vec3f) -> vec3f {
+    let high = 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
+    return select(high, x * 12.92, x <= vec3f(0.0031308));
+}
+
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, cell: Cell) -> Vertex {
     let corner = vec2f(f32(index & 1u), f32(index >> 1u));
@@ -37,7 +45,8 @@ fn vertex(@builtin(vertex_index) index: u32, cell: Cell) -> Vertex {
 fn fragment(in: Vertex) -> @location(0) vec4f {
     let uv = in.local / in.size;
     let image = textureSampleLevel(atlas, smooth_sampler, uv, min(in.layer, 1023u), 0.0).rgb;
-    var colour = select(image, vec3f(0.16), in.layer == NONE);
+    let converted = encode(p.srgb_to_display * decode(image));
+    var colour = select(converted, vec3f(0.16), in.layer == NONE);
     let half_size = in.size * 0.5;
     let q = abs(in.local - half_size) - half_size + p.corner;
     let edge = length(max(q, vec2f(0.0))) - p.corner;

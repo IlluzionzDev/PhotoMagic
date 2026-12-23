@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use pm_raw::RawPhoto;
+use pm_raw::{Preview, RawPhoto};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
@@ -59,12 +59,31 @@ impl Default for View {
     }
 }
 
-/// A decoded photo on the GPU: demosaiced, with smaller copies and analysis.
-pub struct Photo {
+/// Dimensions as stored, and the turns needed to show the photo upright.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
     width: u32,
     height: u32,
     quarter_turns: u32,
-    base: wgpu::TextureView,
+}
+
+/// The camera's own rendering, shown until the RAW is ready.
+pub struct PreviewImage {
+    frame: Frame,
+    texture: wgpu::TextureView,
+}
+
+/// A decoded photo on the GPU.
+///
+/// Every photo has a half-size image, which is enough whenever it is fitted to
+/// the screen. Full resolution takes four times the memory, so only the photo
+/// being worked on should have it: see [`Develop::add_detail`].
+pub struct Photo {
+    frame: Frame,
+    mosaic: wgpu::TextureView,
+    demosaic_params: wgpu::Buffer,
+    half: wgpu::TextureView,
+    detail: Option<wgpu::Texture>,
     analysis: wgpu::TextureView,
     camera_to_work: color::Mat3,
     luma_camera: [f32; 4],
@@ -73,6 +92,26 @@ pub struct Photo {
 impl Photo {
     /// Size once turned upright.
     pub fn size(&self) -> (u32, u32) {
+        self.frame.size()
+    }
+
+    pub fn has_detail(&self) -> bool {
+        self.detail.is_some()
+    }
+
+    /// Gives up full resolution, so its memory can serve another photo.
+    pub fn take_detail(&mut self) -> Option<wgpu::Texture> {
+        self.detail.take()
+    }
+
+    /// The zoom at which the whole photo just fits.
+    pub fn fit_zoom(&self, view: (u32, u32)) -> f32 {
+        self.frame.fit_zoom(view)
+    }
+}
+
+impl Frame {
+    fn size(&self) -> (u32, u32) {
         if self.quarter_turns % 2 == 1 {
             (self.height, self.width)
         } else {
@@ -80,7 +119,7 @@ impl Photo {
         }
     }
 
-    pub fn fit_zoom(&self, (width, height): (u32, u32)) -> f32 {
+    fn fit_zoom(&self, (width, height): (u32, u32)) -> f32 {
         let (w, h) = self.size();
         (width as f32 / w as f32).min(height as f32 / h as f32)
     }
@@ -138,21 +177,31 @@ struct ToneParams {
     colour: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PreviewParams {
+    srgb_to_display: [[f32; 4]; 3],
+    to_photo_x: [f32; 4],
+    to_photo_y: [f32; 4],
+}
+
 /// Long side of the small copy used for local analysis.
-const ANALYSIS_SIZE: u32 = 1024;
+const ANALYSIS_SIZE: u32 = 512;
 
 /// Turns RAW data into a displayable image.
 pub struct Develop {
     gpu: Gpu,
     display: DisplaySpace,
     sampler: wgpu::Sampler,
-    demosaic: wgpu::ComputePipeline,
+    demosaic_half: wgpu::ComputePipeline,
+    demosaic_full: wgpu::ComputePipeline,
     mip: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
     coefficients: wgpu::ComputePipeline,
     blur_final: wgpu::ComputePipeline,
     tone: wgpu::ComputePipeline,
+    preview: wgpu::ComputePipeline,
     tone_params: wgpu::Buffer,
     curve: wgpu::Buffer,
 }
@@ -175,16 +224,19 @@ impl Develop {
         let mip = gpu.shader("mip", include_str!("shaders/mip.wgsl"));
         let analyse = gpu.shader("analyse", include_str!("shaders/analyse.wgsl"));
         let tone = gpu.shader("tone", include_str!("shaders/tone.wgsl"));
+        let preview = gpu.shader("preview", include_str!("shaders/preview.wgsl"));
         Self {
             display,
             sampler: gpu.sampler(),
-            demosaic: gpu.compute(&demosaic, "main"),
+            demosaic_half: gpu.compute(&demosaic, "half"),
+            demosaic_full: gpu.compute(&demosaic, "full"),
             mip: gpu.compute(&mip, "main"),
             prepare: gpu.compute(&analyse, "prepare"),
             blur: gpu.compute(&analyse, "blur"),
             coefficients: gpu.compute(&analyse, "coefficients"),
             blur_final: gpu.compute(&analyse, "blur_final"),
             tone: gpu.compute(&tone, "main"),
+            preview: gpu.compute(&preview, "main"),
             tone_params: gpu.uniform(&ToneParams::zeroed()),
             curve: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("curve"),
@@ -210,7 +262,7 @@ impl Develop {
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }
 
-    /// Uploads and demosaics a photo. This is the only per-photo work.
+    /// Uploads a photo and prepares it for viewing fitted to the screen.
     pub fn load(&self, raw: &RawPhoto) -> Photo {
         let gpu = &self.gpu;
         let size = (raw.width, raw.height);
@@ -232,15 +284,7 @@ impl Develop {
             mosaic.size(),
         );
 
-        let mips = raw.width.max(raw.height).ilog2() + 1;
-        let base = gpu.texture(
-            "base",
-            size,
-            mips,
-            wgpu::TextureFormat::Rgba16Float,
-            Use::TEXTURE_BINDING | Use::STORAGE_BINDING,
-        );
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let mosaic = view(&mosaic);
 
         let params = gpu.uniform(&DemosaicParams {
             black: raw.black,
@@ -249,26 +293,31 @@ impl Develop {
             cfa: raw.cfa,
             size: [raw.width, raw.height, 0, 0],
         });
+        let half_size = (raw.width / 2, raw.height / 2);
+        let mips = half_size.0.max(half_size.1).ilog2() + 1;
+        let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
+        let half = gpu.texture("half", half_size, mips, wgpu::TextureFormat::Rgba16Float, usage);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.pass(
             &mut encoder,
-            &self.demosaic,
+            &self.demosaic_half,
             &[
                 (0, params.as_entire_binding()),
-                (1, Res::TextureView(&view(&mosaic))),
-                (2, Res::TextureView(&mip_view(&base, 0))),
+                (1, Res::TextureView(&mosaic)),
+                (2, Res::TextureView(&mip_view(&half, 0))),
             ],
-            size,
+            half_size,
         );
         for level in 1..mips {
             self.pass(
                 &mut encoder,
                 &self.mip,
                 &[
-                    (0, Res::TextureView(&mip_view(&base, level - 1))),
+                    (0, Res::TextureView(&mip_view(&half, level - 1))),
                     (1, Res::Sampler(&self.sampler)),
-                    (2, Res::TextureView(&mip_view(&base, level))),
+                    (2, Res::TextureView(&mip_view(&half, level))),
                 ],
-                ((raw.width >> level).max(1), (raw.height >> level).max(1)),
+                ((half_size.0 >> level).max(1), (half_size.1 >> level).max(1)),
             );
         }
 
@@ -276,19 +325,95 @@ impl Develop {
         let luma_work = color::work_luma();
         let luma_camera: [f64; 3] =
             std::array::from_fn(|c| (0..3).map(|r| luma_work[r] * camera_to_work[r][c]).sum());
-        let base = view(&base);
-        let analysis = self.analyse(&mut encoder, &base, size, vec4(luma_camera));
+        let half = view(&half);
+        let analysis = self.analyse(&mut encoder, &half, size, vec4(luma_camera));
         gpu.queue.submit([encoder.finish()]);
 
         Photo {
-            width: raw.width,
-            height: raw.height,
-            quarter_turns: raw.quarter_turns,
-            base,
+            frame: Frame { width: raw.width, height: raw.height, quarter_turns: raw.quarter_turns },
+            mosaic,
+            demosaic_params: params,
+            half,
+            detail: None,
             analysis,
             camera_to_work,
             luma_camera: vec4(luma_camera),
         }
+    }
+
+    /// Demosaics at full resolution, for zooming in. Allocating this much
+    /// memory costs more than filling it, so pass in a texture that another
+    /// photo has given up if there is one.
+    pub fn add_detail(&self, photo: &mut Photo, reuse: Option<wgpu::Texture>) {
+        let size = (photo.frame.width, photo.frame.height);
+        let detail = reuse.filter(|t| (t.width(), t.height()) == size).unwrap_or_else(|| {
+            let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
+            self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
+        });
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.pass(
+            &mut encoder,
+            &self.demosaic_full,
+            &[
+                (0, photo.demosaic_params.as_entire_binding()),
+                (1, Res::TextureView(&photo.mosaic)),
+                (2, Res::TextureView(&view(&detail))),
+            ],
+            size,
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        photo.detail = Some(detail);
+    }
+
+    /// Uploads an sRGB preview. `quarter_turns` comes from the RAW file.
+    pub fn load_preview(&self, preview: &Preview, quarter_turns: u32) -> PreviewImage {
+        let texture = self.gpu.texture(
+            "preview",
+            (preview.width, preview.height),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            Use::TEXTURE_BINDING | Use::COPY_DST,
+        );
+        self.gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &preview.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(preview.width * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        PreviewImage {
+            frame: Frame { width: preview.width, height: preview.height, quarter_turns },
+            texture: view(&texture),
+        }
+    }
+
+    pub fn render_preview(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        preview: &PreviewImage,
+        target: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        let (to_photo_x, to_photo_y, _) = preview.frame.mapping(&View::default(), size);
+        let params = self.gpu.uniform(&PreviewParams {
+            srgb_to_display: to_gpu(&self.display.from_srgb()),
+            to_photo_x,
+            to_photo_y,
+        });
+        self.pass(
+            encoder,
+            &self.preview,
+            &[
+                (0, params.as_entire_binding()),
+                (1, Res::TextureView(&preview.texture)),
+                (2, Res::Sampler(&self.sampler)),
+                (3, Res::TextureView(target)),
+            ],
+            size,
+        );
     }
 
     fn analyse(
@@ -347,8 +472,14 @@ impl Develop {
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        let (to_photo_x, to_photo_y, zoom) = photo.mapping(view, size);
+        let (to_photo_x, to_photo_y, zoom) = photo.frame.mapping(view, size);
         let warmth = settings.temperature * 0.6;
+        // Half size is sharp enough until pixels are shown at over half scale.
+        let detail = photo.detail.as_ref().filter(|_| zoom > 0.5).map(crate::develop::view);
+        let (source, level) = match &detail {
+            Some(detail) => (detail, 0.0),
+            None => (&photo.half, (0.5 / zoom).log2().max(0.0)),
+        };
         let params = ToneParams {
             camera_to_work: to_gpu(&photo.camera_to_work),
             work_to_display: to_gpu(&self.display.from_work()),
@@ -356,12 +487,7 @@ impl Develop {
             to_photo_y,
             luma_camera: photo.luma_camera,
             luma_work: vec4(color::work_luma()),
-            balance: [
-                warmth.exp2(),
-                (-settings.tint * 0.4).exp2(),
-                (-warmth).exp2(),
-                (-zoom.log2()).max(0.0),
-            ],
+            balance: [warmth.exp2(), (-settings.tint * 0.4).exp2(), (-warmth).exp2(), level],
             light: [settings.exposure, settings.contrast, settings.highlights, settings.shadows],
             ends: [settings.whites, settings.blacks, settings.clarity, 0.0],
             colour: [settings.vibrance, settings.saturation, 0.0, 0.0],
@@ -374,12 +500,38 @@ impl Develop {
             &[
                 (0, self.tone_params.as_entire_binding()),
                 (1, self.curve.as_entire_binding()),
-                (2, Res::TextureView(&photo.base)),
+                (2, Res::TextureView(source)),
                 (3, Res::TextureView(&photo.analysis)),
                 (4, Res::Sampler(&self.sampler)),
                 (5, Res::TextureView(target)),
             ],
             size,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(rows: ([f32; 4], [f32; 4], f32), x: f32, y: f32) -> (f32, f32) {
+        let row = |r: [f32; 4]| r[0] * x + r[1] * y + r[2];
+        (row(rows.0), row(rows.1))
+    }
+
+    #[test]
+    fn rotated_photos_map_to_the_right_corner() {
+        let size = (300, 300);
+        // Upright size is 100x150 for odd turns, so it fits at 2x with side bars.
+        for (turns, corner) in [(0, (0.0, 0.0)), (1, (0.0, 1.0)), (2, (1.0, 1.0)), (3, (1.0, 0.0))]
+        {
+            let frame = Frame { width: 150, height: 100, quarter_turns: turns };
+            let (w, h) = frame.size();
+            let zoom = frame.fit_zoom(size);
+            let left = (300.0 - w as f32 * zoom) / 2.0;
+            let top = (300.0 - h as f32 * zoom) / 2.0;
+            let (u, v) = at(frame.mapping(&View::default(), size), left, top);
+            assert!((u - corner.0).abs() < 1e-4 && (v - corner.1).abs() < 1e-4, "{turns}: {u} {v}");
+        }
     }
 }

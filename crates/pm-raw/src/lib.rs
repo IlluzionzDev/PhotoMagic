@@ -74,26 +74,25 @@ impl RawFile {
             if let Some(jpeg) = cr3::medium_preview(self.source.buf()) {
                 return Ok(Some(image::load_from_memory(jpeg)?));
             }
-            Ok(self
-                .decoder
-                .preview_image(&self.source, &RawDecodeParams::default())?)
+            Ok(self.decoder.preview_image(&self.source, &RawDecodeParams::default())?)
         })?;
         Ok(image.map(|image| {
             let rgba = image.into_rgba8();
-            Preview {
-                width: rgba.width(),
-                height: rgba.height(),
-                rgba: rgba.into_raw(),
-            }
+            Preview { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
         }))
     }
 
+    /// Clockwise quarter turns needed to show the preview upright.
+    pub fn quarter_turns(&self) -> u32 {
+        guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))
+            .ok()
+            .and_then(|meta| meta.exif.orientation)
+            .map_or(0, |o| turns(rawler::Orientation::from_u16(o)))
+    }
+
     pub fn info(&self) -> Result<PhotoInfo> {
-        let meta = guard(|| {
-            Ok(self
-                .decoder
-                .raw_metadata(&self.source, &RawDecodeParams::default())?)
-        })?;
+        let meta =
+            guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))?;
         let ratio = |n: u32, d: u32| (d != 0).then(|| n as f32 / d as f32);
         let exif = &meta.exif;
         Ok(PhotoInfo {
@@ -112,9 +111,7 @@ impl RawFile {
 
     pub fn decode(&self) -> Result<RawPhoto> {
         let raw = guard(|| {
-            Ok(self
-                .decoder
-                .raw_image(&self.source, &RawDecodeParams::default(), false)?)
+            Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
         })?;
         convert(raw, self.info().unwrap_or_default())
     }
@@ -125,6 +122,17 @@ impl RawFile {
 fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err(anyhow!("the decoder failed on this file; it may be damaged")))
+}
+
+/// Mirrored orientations do not come from cameras, so only turns are handled.
+fn turns(orientation: rawler::Orientation) -> u32 {
+    use rawler::Orientation as O;
+    match orientation {
+        O::Rotate90 | O::Transverse => 1,
+        O::Rotate180 | O::VerticalFlip => 2,
+        O::Rotate270 | O::Transpose => 3,
+        _ => 0,
+    }
 }
 
 fn shutter_text(seconds: f32) -> String {
@@ -156,13 +164,10 @@ fn convert(raw: RawImage, info: PhotoInfo) -> Result<RawPhoto> {
         bail!("the file ends before the image is complete");
     }
     let mut samples = vec![0u16; width * height];
-    samples
-        .par_chunks_exact_mut(width)
-        .enumerate()
-        .for_each(|(row, out)| {
-            let start = (y + row) * raw.width + x;
-            out.copy_from_slice(&source[start..start + width]);
-        });
+    samples.par_chunks_exact_mut(width).enumerate().for_each(|(row, out)| {
+        let start = (y + row) * raw.width + x;
+        out.copy_from_slice(&source[start..start + width]);
+    });
 
     // Levels are stored per tile position on the full sensor. Cropping by an
     // odd amount moves the tile, so look them up through the crop offset.
@@ -193,13 +198,7 @@ fn convert(raw: RawImage, info: PhotoInfo) -> Result<RawPhoto> {
         .context("no colour matrix is known for this camera")?;
     let xyz_to_cam = std::array::from_fn(|r| std::array::from_fn(|c| matrix[r * 3 + c]));
 
-    use rawler::Orientation as O;
-    let quarter_turns = match raw.orientation {
-        O::Rotate90 | O::Transverse => 1,
-        O::Rotate180 | O::VerticalFlip => 2,
-        O::Rotate270 | O::Transpose => 3,
-        _ => 0,
-    };
+    let quarter_turns = turns(raw.orientation);
 
     Ok(RawPhoto {
         width: width as u32,

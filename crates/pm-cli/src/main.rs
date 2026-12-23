@@ -1,5 +1,6 @@
 //! `pm render <raw> <out.png>` renders a photo without opening a window.
-//! `pm bench <raw>...` measures the performance targets in docs/PLAN.md.
+//! `pm bench <open|sliders|grid|all> <raw>...` measures the performance targets
+//! in docs/PLAN.md. Run sections one at a time: they compete for the same GPU.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -9,21 +10,29 @@ use half::f16;
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Settings, ThumbnailGrid, View,
 };
-use pm_raw::RawFile;
+use pm_raw::{RawFile, RawPhoto};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["render", input, output] => render(Path::new(input), Path::new(output)),
-        ["bench", ..] if args.len() > 1 => {
-            bench(&args[1..].iter().map(PathBuf::from).collect::<Vec<_>>())
+        ["render", input, output] => {
+            render(Path::new(input), Path::new(output), &Settings::default())
         }
-        _ => bail!("usage: pm render <raw> <out.png> | pm bench <raw>..."),
+        // Strong local adjustments, for judging halos.
+        ["render", input, output, "--strong"] => {
+            let settings =
+                Settings { highlights: -1.0, shadows: 1.0, clarity: 0.6, ..Default::default() };
+            render(Path::new(input), Path::new(output), &settings)
+        }
+        ["bench", section @ ("open" | "sliders" | "grid" | "all"), ..] if args.len() > 2 => {
+            bench(section, &args[2..].iter().map(PathBuf::from).collect::<Vec<_>>())
+        }
+        _ => bail!("usage: pm render <raw> <out.png> | pm bench <open|sliders|grid|all> <raw>..."),
     }
 }
 
 /// Renders at up to 1600 pixels, next to the camera's own preview.
-fn render(input: &Path, output: &Path) -> Result<()> {
+fn render(input: &Path, output: &Path, settings: &Settings) -> Result<()> {
     let gpu = Gpu::headless()?;
     let develop = Develop::new(&gpu, DisplaySpace::Srgb);
     let file = RawFile::open(input)?;
@@ -41,7 +50,7 @@ fn render(input: &Path, output: &Path) -> Result<()> {
     develop.render(
         &mut encoder,
         &photo,
-        &Settings::default(),
+        settings,
         &View::default(),
         &target.create_view(&Default::default()),
         size,
@@ -108,88 +117,121 @@ impl Timings {
     }
 }
 
-fn bench(files: &[PathBuf]) -> Result<()> {
+const SCREEN: (u32, u32) = (2560, 1600);
+
+fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
     let gpu = Gpu::headless()?;
     let info = gpu.adapter.get_info();
     println!("{} ({:?})", info.name, info.backend);
-    let start = Instant::now();
     let develop = Develop::new(&gpu, DisplaySpace::DisplayP3);
-    println!("     engine start-up {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+    let runs = |name| section == name || section == "all";
+    if runs("open") {
+        bench_open(&gpu, &develop, files)?;
+    }
+    if runs("sliders") {
+        let raw = RawFile::open(&files[0])?.decode()?;
+        bench_sliders(&gpu, &develop, &raw);
+        bench_sliders(&gpu, &develop, &enlarge(&raw, 8192, 5464));
+    }
+    if runs("grid") {
+        bench_grid(&gpu, &gpu.photo_target(SCREEN).create_view(&Default::default()), SCREEN);
+    }
+    Ok(())
+}
 
-    // Opening. Files are visited in turn so that no run repeats the last one.
-    let rounds = files.len().max(12);
+fn bench_open(gpu: &Gpu, develop: &Develop, files: &[PathBuf]) -> Result<()> {
+    // Files are visited in turn so that no run repeats the last one.
+    let rounds = files.len().max(30);
     let mut failure = None;
-    let mut attempt = |r: Result<()>| {
-        if let Err(e) = r {
-            failure = Some(e);
-        }
+    let mut each = |name: &str, target: f64, f: &dyn Fn(&RawFile) -> Result<()>| {
+        Timings::collect(rounds, |i| {
+            if let Err(e) = RawFile::open(&files[i % files.len()]).and_then(|file| f(&file)) {
+                failure = Some(e);
+            }
+        })
+        .report(name, target);
     };
-    Timings::collect(rounds, |i| {
-        attempt(RawFile::open(&files[i % files.len()]).and_then(|f| f.preview()).map(drop))
-    })
-    .report("open: embedded preview", 50.0);
-    Timings::collect(rounds, |i| {
-        attempt(RawFile::open(&files[i % files.len()]).and_then(|f| f.decode()).map(drop))
-    })
-    .report("open: decode RAW (CPU)", 400.0);
-
-    let raw = RawFile::open(&files[0])?.decode()?;
-    Timings::collect(12, |_| {
-        develop.load(&raw);
+    each("open: embedded preview", 50.0, &|file| file.preview().map(drop));
+    each("open: decode RAW (CPU)", 400.0, &|file| file.decode().map(drop));
+    each("open: full RAW ready, end to end", 400.0, &|file| {
+        develop.load(&file.decode()?);
         gpu.wait();
-    })
-    .report("open: upload, demosaic, analyse (GPU)", 400.0);
-    Timings::collect(rounds, |i| {
-        attempt(RawFile::open(&files[i % files.len()]).and_then(|f| f.decode()).map(|raw| {
-            develop.load(&raw);
-            gpu.wait();
-        }))
-    })
-    .report("open: full RAW ready, end to end", 400.0);
+        Ok(())
+    });
     if let Some(e) = failure {
         return Err(e);
     }
-
-    // Sliders. Every frame changes settings and waits for the GPU to finish.
-    let photo = develop.load(&raw);
-    gpu.wait();
-    let screen = (2560, 1600);
-    let target = gpu.photo_target(screen);
-    let target_view = target.create_view(&Default::default());
-    let histogram = HistogramReader::new(&gpu);
-    let draw = |i: usize, view: View| {
-        let t = (i as f32 * 0.05).sin();
-        let settings = Settings {
-            exposure: t,
-            temperature: t * 0.5,
-            contrast: 0.3,
-            highlights: -t,
-            shadows: t,
-            clarity: 0.5,
-            vibrance: 0.3,
-            ..Default::default()
-        };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        develop.render(&mut encoder, &photo, &settings, &view, &target_view, screen);
-        histogram.record(&mut encoder, &target_view, screen);
-        gpu.queue.submit([encoder.finish()]);
+    let raw = RawFile::open(&files[0])?.decode()?;
+    Timings::collect(rounds, |_| {
+        develop.load(&raw);
         gpu.wait();
-    };
-    Timings::collect(400, |i| draw(i, View::default()))
-        .report("slider: fit view, 2560x1600 + histogram", 16.0);
-    let zoomed = View { zoom: Some(1.0), centre: [0.5, 0.5] };
-    Timings::collect(400, |i| draw(i, zoomed))
-        .report("slider: 100% view, 2560x1600 + histogram", 16.0);
-
-    bench_grid(&gpu, &target_view, screen);
-    println!("     peak memory {} MB", peak_memory_mb());
+    })
+    .report("of which: upload, demosaic, analyse (GPU)", 400.0);
+    let mut photo = develop.load(&raw);
+    gpu.wait();
+    Timings::collect(rounds, |_| {
+        let reuse = photo.take_detail();
+        develop.add_detail(&mut photo, reuse);
+        gpu.wait();
+    })
+    .report("then: full resolution for zooming (GPU)", 100.0);
     Ok(())
+}
+
+/// Every frame changes settings and waits for the GPU to finish.
+fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
+    let megapixels = f64::from(raw.width * raw.height) / 1e6;
+    let mut photo = develop.load(raw);
+    develop.add_detail(&mut photo, None);
+    gpu.wait();
+    let target = gpu.photo_target(SCREEN);
+    let target_view = target.create_view(&Default::default());
+    let histogram = HistogramReader::new(gpu);
+    let zoomed = View { zoom: Some(1.0), centre: [0.5, 0.5] };
+    for (name, view) in [("fit", View::default()), ("100%", zoomed)] {
+        Timings::collect(400, |i| {
+            let t = (i as f32 * 0.05).sin();
+            let settings = Settings {
+                exposure: t,
+                temperature: t * 0.5,
+                contrast: 0.3,
+                highlights: -t,
+                shadows: t,
+                clarity: 0.5,
+                vibrance: 0.3,
+                ..Default::default()
+            };
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            develop.render(&mut encoder, &photo, &settings, &view, &target_view, SCREEN);
+            histogram.record(&mut encoder, &target_view, SCREEN);
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait();
+        })
+        .report(&format!("slider: {megapixels:.0} MP at {name}, 2560x1600"), 16.0);
+    }
+    if let Some(mb) = pm_engine::memory_in_use_mb() {
+        println!("     memory in use {mb} MB with one {megapixels:.0} MP photo");
+    }
+}
+
+/// Repeats a photo to stand in for a larger sensor. Copying by whole Bayer
+/// tiles keeps the colours in step.
+fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> RawPhoto {
+    let (w, h) = (raw.width as usize & !1, raw.height as usize & !1);
+    let samples = (0..height as usize)
+        .flat_map(|y| {
+            let row = &raw.samples[(y % h) * raw.width as usize..][..w];
+            row.iter().cycle().take(width as usize)
+        })
+        .copied()
+        .collect();
+    RawPhoto { width, height, samples, info: raw.info.clone(), ..*raw }
 }
 
 /// Scrolls 50,000 cells quickly, loading thumbnails as they appear.
 fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
     const COUNT: usize = 50_000;
-    let mut grid = ThumbnailGrid::new(gpu, 512);
+    let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, 512);
     let layout = GridLayout::new(size.0 as f32, 260.0, 12.0);
     let end = layout.content_height(COUNT) - size.1 as f32;
     let thumbs: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i * 15; 256 * 256 * 4]).collect();
@@ -209,17 +251,4 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
     let shown = layout.visible(COUNT, 0.0, size.1 as f32).len();
     timings.report(&format!("grid: 50,000 cells, {shown} visible"), 16.0);
     println!("     blank cells {blank}");
-}
-
-fn peak_memory_mb() -> u64 {
-    // SAFETY: getrusage only writes to the struct it is given.
-    #[cfg(unix)]
-    unsafe {
-        let mut usage: libc::rusage = std::mem::zeroed();
-        libc::getrusage(libc::RUSAGE_SELF, &mut usage);
-        let unit = if cfg!(target_os = "macos") { 1024 * 1024 } else { 1024 };
-        return usage.ru_maxrss as u64 / unit;
-    }
-    #[cfg(not(unix))]
-    0
 }

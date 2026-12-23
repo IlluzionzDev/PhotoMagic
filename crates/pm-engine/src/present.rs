@@ -20,7 +20,7 @@ impl DisplaySpace {
         }
     }
 
-    fn from_srgb(self) -> Mat3 {
+    pub(crate) fn from_srgb(self) -> Mat3 {
         match self {
             Self::Srgb => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             Self::DisplayP3 => color::srgb_to_p3(),

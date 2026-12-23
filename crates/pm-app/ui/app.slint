@@ -1,0 +1,231 @@
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Adjustment, AdjustmentSlider, CurveEditor, Handle, PanelTitle, TextButton } from "controls.slint";
+
+export { Adjustment, Handle }
+
+export component App inherits Window {
+    title: "PhotoMagic";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 900px;
+    min-height: 600px;
+    // The engine draws the photo underneath, so the middle stays empty.
+    background: transparent;
+    default-font-size: Theme.body;
+
+    in property <[Adjustment]> adjustments;
+    in property <image> histogram;
+    in property <string> curve-path;
+    in property <[Handle]> curve-handles;
+    in property <string> photo-name;
+    in property <string> photo-details;
+    in property <string> message;
+    in property <string> timing;
+    in property <string> zoom-label;
+    in property <bool> grid-view;
+    in property <length> titlebar-inset: 12px;
+    in-out property <string> preset-name;
+    in-out property <string> profile: "PhotoMagic Standard";
+
+    out property <length> photo-x: middle.absolute-position.x;
+    out property <length> photo-y: middle.absolute-position.y;
+    out property <length> photo-width: middle.width;
+    out property <length> photo-height: middle.height;
+    // Where the self-test should click.
+    out property <length> profile-y: profile-box.absolute-position.y + profile-box.height / 2;
+    out property <length> preset-y: preset-field.absolute-position.y + preset-field.height / 2;
+
+    callback adjust(int, float);
+    callback reset;
+    callback open;
+    callback move-window;
+    callback show-grid(bool);
+    callback curve-press(float, float);
+    callback curve-drag(float, float);
+    callback curve-remove(float, float);
+    callback photo-pressed(length, length);
+    callback photo-dragged(length, length);
+    callback photo-clicked(length, length);
+    callback photo-double-clicked;
+    callback photo-scrolled(length, length);
+    callback key(string, bool, bool) -> bool;
+
+    public function focus-photo() { keys.focus(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            root.key(event.text, event.modifiers.control, event.modifiers.shift) ? accept : reject
+        }
+
+        VerticalLayout {
+            Rectangle {
+                height: 40px;
+                background: Theme.panel;
+                TouchArea {
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) { root.move-window(); }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: root.titlebar-inset;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            TextButton {
+                                text: "Library";
+                                active: root.grid-view;
+                                clicked => { root.show-grid(true); }
+                            }
+                            TextButton {
+                                text: "Develop";
+                                active: !root.grid-view;
+                                clicked => { root.show-grid(false); }
+                            }
+                            TextButton { text: "Open…"; clicked => { root.open(); } }
+                        }
+                    }
+                }
+                Text {
+                    text: root.photo-name;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                }
+            }
+
+            HorizontalLayout {
+                Rectangle {
+                    width: 220px;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        alignment: start;
+                        PanelTitle { text: "Photo"; }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            Text {
+                                text: root.photo-details;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                        PanelTitle { text: "Profile"; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            profile-box := ComboBox {
+                                model: ["PhotoMagic Standard", "PhotoMagic Neutral", "Monochrome"];
+                                current-value <=> root.profile;
+                            }
+                        }
+                        PanelTitle { text: "New preset"; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            preset-field := LineEdit {
+                                placeholder-text: "Preset name";
+                                text <=> root.preset-name;
+                                accepted => { root.focus-photo(); }
+                            }
+                        }
+                    }
+                }
+
+                middle := Rectangle {
+                    horizontal-stretch: 1;
+                    photo-touch := TouchArea {
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                root.focus-photo();
+                                root.photo-pressed(self.mouse-x, self.mouse-y);
+                            }
+                        }
+                        moved => { root.photo-dragged(self.mouse-x, self.mouse-y); }
+                        clicked => { root.photo-clicked(self.mouse-x, self.mouse-y); }
+                        double-clicked => { root.photo-double-clicked(); }
+                        scroll-event(event) => {
+                            root.photo-scrolled(event.delta-x, event.delta-y);
+                            accept
+                        }
+                    }
+                    if root.message != "": Text {
+                        text: root.message;
+                        color: Theme.quiet;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 280px;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        Rectangle {
+                            height: 116px;
+                            Image {
+                                x: 14px;
+                                y: 12px;
+                                width: parent.width - 28px;
+                                height: 96px;
+                                source: root.histogram;
+                                image-fit: fill;
+                            }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                alignment: start;
+                                PanelTitle { text: "Light and colour"; }
+                                for data[index] in root.adjustments: AdjustmentSlider {
+                                    data: data;
+                                    changed(value) => { root.adjust(index, value); }
+                                }
+                                PanelTitle { text: "Curve"; }
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-bottom: 12px;
+                                    CurveEditor {
+                                        height: self.width;
+                                        path: root.curve-path;
+                                        handles: root.curve-handles;
+                                        press(x, y) => { root.curve-press(x, y); }
+                                        drag(x, y) => { root.curve-drag(x, y); }
+                                        remove(x, y) => { root.curve-remove(x, y); }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding: 8px;
+                            alignment: end;
+                            TextButton { text: "Reset"; clicked => { root.reset(); } }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                background: Theme.panel;
+                Text {
+                    x: 14px;
+                    text: root.zoom-label;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                }
+                Text {
+                    x: parent.width - self.width - 14px;
+                    text: root.timing;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                }
+            }
+        }
+    }
+}

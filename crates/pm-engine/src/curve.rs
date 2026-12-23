@@ -5,6 +5,10 @@ pub struct CurvePoint {
     pub y: f32,
 }
 
+/// The curve that changes nothing.
+pub const STRAIGHT: [CurvePoint; 2] =
+    [CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }];
+
 /// Samples a smooth curve through the points. It is monotone between points
 /// (Fritsch and Carlson, 1980), so it never overshoots what the user drew.
 pub fn curve_table(points: &[CurvePoint]) -> [f32; 256] {
@@ -12,7 +16,7 @@ pub fn curve_table(points: &[CurvePoint]) -> [f32; 256] {
     p.sort_by(|a, b| a.x.total_cmp(&b.x));
     p.dedup_by(|a, b| (a.x - b.x).abs() < 1e-4);
     if p.len() < 2 {
-        return std::array::from_fn(|i| i as f32 / 255.0);
+        p = STRAIGHT.to_vec();
     }
 
     let slope: Vec<f32> = p.windows(2).map(|w| (w[1].y - w[0].y) / (w[1].x - w[0].x)).collect();
@@ -22,11 +26,8 @@ pub fn curve_table(points: &[CurvePoint]) -> [f32; 256] {
     tangent[n - 1] = slope[n - 2];
     for i in 1..n - 1 {
         let (before, after) = (slope[i - 1], slope[i]);
-        tangent[i] = if before * after <= 0.0 {
-            0.0
-        } else {
-            2.0 * before * after / (before + after)
-        };
+        tangent[i] =
+            if before * after <= 0.0 { 0.0 } else { 2.0 * before * after / (before + after) };
     }
 
     std::array::from_fn(|i| {

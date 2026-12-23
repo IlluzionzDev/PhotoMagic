@@ -1,0 +1,168 @@
+import { Theme } from "theme.slint";
+
+export struct Adjustment {
+    label: string,
+    value: float,
+    minimum: float,
+    maximum: float,
+    decimals: int,
+}
+
+// Drag anywhere on the row, scroll over it, or double-click to reset.
+export component AdjustmentSlider inherits Rectangle {
+    in property <Adjustment> data;
+    callback changed(float);
+
+    private property <float> range: data.maximum - data.minimum;
+    private property <length> inset: 14px;
+    private property <length> span: self.width - 2 * inset;
+    private property <length> zero: inset + span * ((0 - data.minimum) / range);
+    private property <length> handle: inset + span * ((data.value - data.minimum) / range);
+    private property <float> grabbed-value;
+
+    height: 36px;
+
+    function set(value: float) {
+        root.changed(clamp(value, data.minimum, data.maximum));
+    }
+
+    Text {
+        x: root.inset;
+        y: 5px;
+        text: data.label;
+        color: touch.has-hover || touch.pressed ? Theme.bright : Theme.text;
+        font-size: Theme.body;
+    }
+    Text {
+        x: root.width - self.width - root.inset;
+        y: 5px;
+        text: (data.value > 0 ? "+" : "") + (data.decimals > 0
+            ? round(data.value * 100) / 100
+            : round(data.value));
+        color: data.value == 0 ? Theme.quiet : Theme.bright;
+        font-size: Theme.body;
+    }
+    Rectangle {
+        x: root.inset;
+        y: 26px;
+        width: root.span;
+        height: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        x: min(root.zero, root.handle);
+        y: 26px;
+        width: abs(root.handle - root.zero);
+        height: 2px;
+        background: Theme.bright;
+    }
+    Rectangle {
+        x: root.handle - 5px;
+        y: 22px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: touch.pressed ? Theme.bright : #c4c4c4;
+    }
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.grabbed-value = data.value;
+            }
+        }
+        // Relative dragging: grabbing the row never makes the value jump.
+        moved => {
+            root.set(root.grabbed-value
+                + (self.mouse-x - self.pressed-x) / root.span * root.range);
+        }
+        double-clicked => { root.changed(0); }
+        scroll-event(event) => {
+            root.set(data.value + event.delta-y / 1px * root.range / 2000);
+            accept
+        }
+    }
+}
+
+export component PanelTitle inherits Rectangle {
+    in property <string> text;
+    height: 30px;
+    Text {
+        x: 14px;
+        text: root.text;
+        color: Theme.quiet;
+        font-size: Theme.small;
+        font-weight: 600;
+    }
+}
+
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    width: label.preferred-width + 24px;
+    height: 26px;
+    border-radius: 4px;
+    background: active ? #4a4a4a : touch.has-hover ? #3a3a3a : transparent;
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.bright : Theme.text;
+        font-size: Theme.body;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export struct Handle { x: float, y: float }
+
+// Click to add a point, drag to move it, double-click to remove it.
+export component CurveEditor inherits Rectangle {
+    in property <string> path;
+    in property <[Handle]> handles;
+    callback press(float, float);
+    callback drag(float, float);
+    callback remove(float, float);
+
+    background: #1e1e1e;
+    border-radius: 3px;
+    clip: true;
+
+    for i in 3: Rectangle {
+        x: root.width * (i + 1) / 4;
+        width: 1px;
+        background: #2f2f2f;
+    }
+    for i in 3: Rectangle {
+        y: root.height * (i + 1) / 4;
+        height: 1px;
+        background: #2f2f2f;
+    }
+    Path {
+        viewbox-width: 1;
+        viewbox-height: 1;
+        width: 100%;
+        height: 100%;
+        commands: root.path;
+        stroke: Theme.bright;
+        stroke-width: 1.5px;
+    }
+    for handle in root.handles: Rectangle {
+        x: root.width * handle.x - 4px;
+        y: root.height * (1 - handle.y) - 4px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.bright;
+    }
+    touch := TouchArea {
+        mouse-cursor: crosshair;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.press(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+            }
+        }
+        moved => { root.drag(self.mouse-x / self.width, 1 - self.mouse-y / self.height); }
+        double-clicked => {
+            root.remove(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+        }
+    }
+}

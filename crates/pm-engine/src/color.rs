@@ -33,11 +33,8 @@ fn rgb_to_xyz(primaries: [[f64; 2]; 3], white: [f64; 3]) -> Mat3 {
 }
 
 fn bradford(from: [f64; 3], to: [f64; 3]) -> Mat3 {
-    const B: Mat3 = [
-        [0.8951, 0.2664, -0.1614],
-        [-0.7502, 1.7135, 0.0367],
-        [0.0389, -0.0685, 1.0296],
-    ];
+    const B: Mat3 =
+        [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
     let (f, t) = (apply(&B, from), apply(&B, to));
     let scale: Mat3 =
         std::array::from_fn(|r| std::array::from_fn(|c| if r == c { t[r] / f[r] } else { 0.0 }));

@@ -1,6 +1,6 @@
 # PhotoMagic: implementation plan
 
-Written 23 December 2026. Status: proposal, nothing built yet.
+Written 23 December 2026. Status: Phase 0 in progress. Results are in [PHASE0.md](PHASE0.md).
 
 PhotoMagic is a fast, cross-platform RAW editor and photo library in the style of Lightroom Classic. Rust does the work, the GPU renders the photo, and edits never touch the original file.
 
@@ -30,7 +30,7 @@ PhotoMagic is a fast, cross-platform RAW editor and photo library in the style o
 
 | Area | Choice | Why |
 |---|---|---|
-| Language | Rust, 1.95 or newer | Required by current Slint and egui. This Mac has 1.72.1, so it needs `rustup update`. |
+| Language | Rust, 1.95 or newer | Required by current Slint and egui. |
 | GPU | `wgpu` 30 with WGSL shaders | One codebase for Metal, DirectX 12 and Vulkan. Version 30 added wide-gamut and HDR window surfaces. wgpu 31 is out, but released Slint supports 30, so the two are pinned and upgraded together. |
 | Interface | Slint, drawn into a texture our engine composites | Native, no browser engine, declarative UI files. See [4.2](#42-why-the-engine-owns-the-window). |
 | Interface fallback | egui | Uses the same engine-owned window, so switching would not touch the engine. Decided at the end of Phase 0. |
@@ -180,7 +180,7 @@ A 45 MP image at 16-bit float is about 360 MB, so full-resolution data is held i
 
 ### 5.5 How close can it look to Lightroom?
 
-The sliders can share names, ranges and general behaviour. They will not be pixel-identical, because Adobe does not publish its Highlights, Shadows, Clarity, Texture or Dehaze maths. We narrow the gap by supporting DCP profiles and by tuning our slider curves against reference exports you make in Lightroom.
+The sliders can share names, ranges and general behaviour. They will not be pixel-identical, because Adobe does not publish its Highlights, Shadows, Clarity, Texture or Dehaze maths. We have no Lightroom to compare against, so the references are the camera's own JPEG, which every CR3 contains, and DCP profiles. Sliders are tuned by eye.
 
 ## 6. Edits, history and files
 
@@ -424,7 +424,7 @@ All of [section 10](#10-export), soft proofing, HDR, external editors, HDR merge
 
 **Done when:** a 500-photo mixed batch exports correctly, unattended, while you keep editing.
 
-LibRaw moves up to Phase 1 if your camera needs it.
+LibRaw stays here because the main camera, a Canon EOS M50 Mark II, is fully supported by rawler.
 
 ### Phase 6: AI tools (about 6k lines)
 
@@ -465,20 +465,25 @@ Writing code is not the slow part. These are:
 |---|---|---|
 | Owning the window layer proves costly | Slows the UI | Tested in Phase 0, with egui as the fallback |
 | Slint's wgpu support is marked unstable | Breakage on upgrade | Pin exact versions and upgrade deliberately |
-| Your camera or format is unsupported | Cannot open files | rawler rejects Nikon High Efficiency NEFs. LibRaw's November 2026 snapshot supports them, though only for the Z6 III, Z8, Z9 and Zf, and it is a snapshot rather than a stable release. |
-| Users expect an exact Lightroom match | Disappointment | Say so plainly in the app; tune against references; support DCP profiles |
+| A camera or format is unsupported | Cannot open files | The M50 Mark II works. Others may not: rawler rejects Nikon High Efficiency NEFs. LibRaw's November 2026 snapshot supports them, though only for the Z6 III, Z8, Z9 and Zf, and it is a snapshot rather than a stable release. |
+| Users expect an exact Lightroom match | Disappointment | Say so plainly in the app; match the camera's own look; support DCP profiles |
 | GPU driver differences | Wrong colours or crashes | Golden images per GPU maker; on failure, restart rendering and keep the edit |
 | Catalog corruption | Loss of trust | One writer, write-ahead logging, scheduled verified backups, optional sidecars |
-| Library licences | Limits on distribution | rawler is LGPL-2.1, so it sits in a separately replaceable library if the app is closed source. Slint's free licence requires attribution. Get legal advice before selling. |
+| Library licences | Limits on distribution | PhotoMagic's own code is MIT. rawler is LGPL-2.1 and Slint's royalty-free licence requires attribution, and both terms carry over to anyone who distributes a build. The README says so. |
 | Scope | Never finishing | Phase 3 is the first usable release; AI and extras come after |
 
 ## 16. Open questions
 
-1. **Which cameras and formats do you shoot?** This decides whether LibRaw is needed in Phase 1.
-2. **Will it be open source, sold, or personal?** The plan assumes undecided and avoids anything that rules out selling it.
-3. **Do you have Lightroom to make reference exports?** It is the best way to tune the sliders.
-4. **Do you have Windows and Linux machines with real GPUs?** CI can build but cannot judge speed or colour.
-5. **Is "PhotoMagic" the final name?** Check trademarks before any release.
+**Settled**
+
+- **Camera:** Canon EOS M50 Mark II (CR3).
+- **Licence:** MIT, open source on GitHub, built for personal use. This rules out copying any GPL or AGPL code.
+- **Lightroom references:** not available. See [5.5](#55-how-close-can-it-look-to-lightroom).
+
+**Still open**
+
+1. **Do you have Windows and Linux machines with real GPUs?** CI can build but cannot judge speed or colour.
+2. **Is "PhotoMagic" the final name?** Check trademarks before any release.
 
 ## 17. Sources
 

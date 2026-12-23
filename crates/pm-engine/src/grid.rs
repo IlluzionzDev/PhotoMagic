@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use wgpu::BindingResource as Res;
 
-use crate::Gpu;
+use crate::color::to_gpu;
+use crate::{DisplaySpace, Gpu};
 
 /// Thumbnails are stored in square atlas layers of this size.
 pub const THUMB: u32 = 256;
@@ -67,6 +68,7 @@ struct Cell {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
+    srgb_to_display: [[f32; 4]; 3],
     size: [f32; 2],
     scroll: f32,
     corner: f32,
@@ -113,6 +115,7 @@ impl Slots {
 /// recently seen thumbnails are replaced as new ones scroll into view.
 pub struct ThumbnailGrid {
     gpu: Gpu,
+    display: DisplaySpace,
     pipeline: wgpu::RenderPipeline,
     params: wgpu::Buffer,
     cells: wgpu::Buffer,
@@ -124,7 +127,7 @@ pub struct ThumbnailGrid {
 const MAX_CELLS: usize = 4096;
 
 impl ThumbnailGrid {
-    pub fn new(gpu: &Gpu, capacity: u32) -> Self {
+    pub fn new(gpu: &Gpu, display: DisplaySpace, capacity: u32) -> Self {
         let capacity = capacity.min(gpu.device.limits().max_texture_array_layers).min(1024);
         let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("thumbnails"),
@@ -137,8 +140,7 @@ impl ThumbnailGrid {
             view_formats: &[],
         });
         let shader = gpu.shader("grid", include_str!("shaders/grid.wgsl"));
-        let attributes =
-            wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32, 2 => Uint32];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32, 2 => Uint32];
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid"),
             layout: None,
@@ -198,6 +200,7 @@ impl ThumbnailGrid {
             atlas,
             group,
             slots: Slots::new(capacity as usize),
+            display,
             gpu: gpu.clone(),
         }
     }
@@ -262,6 +265,7 @@ impl ThumbnailGrid {
             &self.params,
             0,
             bytemuck::bytes_of(&Params {
+                srgb_to_display: to_gpu(&self.display.from_srgb()),
                 size: [size.0 as f32, size.1 as f32],
                 scroll,
                 corner: 6.0,
