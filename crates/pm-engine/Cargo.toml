@@ -1,0 +1,16 @@
+[package]
+name = "pm-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GPU image pipeline. Knows nothing about the interface."
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+pm-raw.workspace = true
+pollster.workspace = true
+wgpu.workspace = true

@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+pm-raw = { path = "crates/pm-raw" }
+pm-engine = { path = "crates/pm-engine" }
+
+anyhow = "1"
+bytemuck = { version = "1.25", features = ["derive"] }
+half = { version = "2.7", features = ["bytemuck"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "1"
+rayon = "1"
+rawler = "=0.8.0"
+# Slint 1.19 supports wgpu 30. Upgrade the two together.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-femtovg-wgpu", "unstable-wgpu-30"] }
+slint-build = "=1.19.1"
+wgpu = "30"
+winit = "0.30"
+
+# Image code is unusably slow without optimisation, so dependencies and the
+# decoder are always optimised, even in debug builds.
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev]
+opt-level = 1
+
+# `release` builds quickly for daily work and benchmarks.
+# `dist` is for shipping: slower to build, smaller to download.
+[profile.release]
+incremental = true
+[profile.dist]
+incremental = false
+inherits = "release"
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

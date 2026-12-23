@@ -1,0 +1,47 @@
+// The whole thumbnail grid is one instanced draw.
+
+struct Params { size: vec2f, scroll: f32, corner: f32 }
+struct Cell {
+    @location(0) rect: vec4f,    // x, y, width, height in pixels, before scrolling
+    @location(1) layer: u32,     // atlas layer, or NONE while loading
+    @location(2) state: u32,     // bit 0: selected
+}
+struct Vertex {
+    @builtin(position) position: vec4f,
+    @location(0) local: vec2f,
+    @location(1) @interpolate(flat) size: vec2f,
+    @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) state: u32,
+}
+
+const NONE = 0xffffffffu;
+
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var atlas: texture_2d_array<f32>;
+@group(0) @binding(2) var smooth_sampler: sampler;
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32, cell: Cell) -> Vertex {
+    let corner = vec2f(f32(index & 1u), f32(index >> 1u));
+    let at = cell.rect.xy + corner * cell.rect.zw - vec2f(0.0, p.scroll);
+    var out: Vertex;
+    out.position = vec4f(at / p.size * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
+    out.local = corner * cell.rect.zw;
+    out.size = cell.rect.zw;
+    out.layer = cell.layer;
+    out.state = cell.state;
+    return out;
+}
+
+@fragment
+fn fragment(in: Vertex) -> @location(0) vec4f {
+    let uv = in.local / in.size;
+    let image = textureSampleLevel(atlas, smooth_sampler, uv, min(in.layer, 1023u), 0.0).rgb;
+    var colour = select(image, vec3f(0.16), in.layer == NONE);
+    let half_size = in.size * 0.5;
+    let q = abs(in.local - half_size) - half_size + p.corner;
+    let edge = length(max(q, vec2f(0.0))) - p.corner;
+    if (in.state & 1u) == 1u && edge > -3.0 { colour = vec3f(0.95); }
+    let alpha = clamp(0.5 - edge, 0.0, 1.0);
+    return vec4f(colour, alpha);
+}
