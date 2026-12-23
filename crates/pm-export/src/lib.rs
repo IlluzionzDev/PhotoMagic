@@ -5,4 +5,4 @@ mod queue;
 mod write;
 
 pub use queue::{Exporter, Job, Outcome};
-pub use write::{ColourSpace, ExportOptions, encode, export, free_name};
+pub use write::{ColourSpace, ExportOptions, encode, export, export_raw, free_name};

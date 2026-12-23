@@ -410,17 +410,34 @@ fn a_damaged_catalog_is_replaced_by_its_backup() {
     let path = opened.catalog.path().to_owned();
     assert!(back_up(&path, false).unwrap().is_some());
     assert!(back_up(&path, false).unwrap().is_none(), "one a day is enough");
+    // As if the app was killed: changes that are only in the log so far.
+    let log = std::fs::read(scratch.0.join("catalog.db-wal")).unwrap();
+    assert!(log.len() > 4096);
     drop(opened);
 
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[..5000].fill(0x5a);
     std::fs::write(&path, &bytes).unwrap();
+    // The first page is whole in the log, so that is damaged too.
+    let mut log = log;
+    log[..4200].fill(0x5a);
+    std::fs::write(scratch.0.join("catalog.db-wal"), &log).unwrap();
     let again = open(&scratch.0);
     assert!(again.notice.unwrap().contains("backup from"));
     assert_eq!(everything(&again.library), everything(&library));
     drop(again.catalog);
-    let names = std::fs::read_dir(&scratch.0).unwrap().flatten().map(|e| e.file_name());
-    assert_eq!(names.filter(|n| n.to_string_lossy().contains("damaged")).count(), 1);
+    let files = std::fs::read_dir(&scratch.0).unwrap().flatten().map(|e| e.path());
+    let mut kept: Vec<_> = files.filter(|p| p.to_string_lossy().contains("damaged ")).collect();
+    kept.sort();
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), bytes);
+    assert_eq!(std::fs::read(&kept[1]).unwrap(), log);
+
+    // An empty file is no new catalog if there are backups.
+    std::fs::write(&path, b"").unwrap();
+    let again = open(&scratch.0);
+    assert!(again.notice.unwrap().contains("backup from"));
+    assert_eq!(everything(&again.library), everything(&library));
 }
 
 #[test]

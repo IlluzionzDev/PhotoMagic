@@ -229,6 +229,16 @@ impl App {
         current.and_then(|f| self.entries.get(&f)).is_some_and(|e| e.photo.is_some())
     }
 
+    /// Whether the photo on screen comes from its smart preview.
+    pub fn shows_smart(&self) -> bool {
+        let current = self.open_file(&self.model.borrow());
+        current.and_then(|f| self.entries.get(&f)).is_some_and(|e| e.smart)
+    }
+
+    pub fn smart_ready(&self) -> bool {
+        self.smart_left == 0
+    }
+
     pub fn neighbours_ready(&self) -> bool {
         self.entries.values().all(|e| e.photo.is_some())
     }

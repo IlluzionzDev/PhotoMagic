@@ -951,6 +951,7 @@ fn importing(app: &mut App, folder: &Path) -> Result<()> {
     println!("import: {here} photos copied, checked and listed in {time:.1} s");
     wait_until(app, "loading them", |app| app.blank_cells == 0)?;
     screenshot(app, folder, "45-imported")?;
+    away(app, folder, &copies)?;
     app.model.borrow_mut().browse_source(source, None);
     settle(app)
 }
@@ -1013,6 +1014,54 @@ fn folders(app: &mut App) -> Result<()> {
     ensure!(app.model.borrow().photos.len() == count, "coming back did not find the photos");
     println!("folders: {everything} photos in all, {count} in the folder");
     Ok(())
+}
+
+/// Sidecars next to photos, and working on a photo whose file is not there.
+/// `copies` are files that this test made itself.
+fn away(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<()> {
+    app.model.borrow_mut().library.set_setting("sidecars", "on");
+    app.model.borrow_mut().rate(4, false);
+    app.act()?;
+    let id = app.model.borrow().current().context("no photo")?;
+    let file = {
+        let model = app.model.borrow();
+        let file = model.library.file_of(id).context("no file")?.id;
+        model.library.file_path(file).context("no path")?
+    };
+    ensure!(copies.contains(&file) && file.starts_with(folder), "this is not a copy");
+    let sidecar = file.with_extension("xmp");
+    let start = Instant::now();
+    wait_until(app, "writing the sidecar", |_| sidecar.exists())?;
+    let text = std::fs::read_to_string(&sidecar)?;
+    ensure!(text.contains("Rating") && text.contains("Imported"), "the sidecar lacks something");
+    println!("sidecar: written {:.1} s after the change", start.elapsed().as_secs_f64());
+
+    command(app, Command::SmartPreviews)?;
+    settle(app)?;
+    wait_until(app, "making a smart preview", |app| app.smart_ready())?;
+    // As when a drive is taken away.
+    let elsewhere = file.with_extension("away");
+    std::fs::rename(&file, &elsewhere)?;
+    command(app, Command::Develop)?;
+    wait_until(app, "loading the smart preview", |app| app.photo_ready())?;
+    ensure!(app.shows_smart(), "this is not the smart preview");
+    let (x, y) = slider_at(app, Slider::Exposure)?;
+    drag(app, (x, y), (x + 25.0, y))?;
+    screenshot(app, folder, "46-smart-preview")?;
+    command(app, Command::Export)?;
+    app.model.borrow_mut().export.folder = Some(folder.join("exports"));
+    app.ui.global::<ui::Dialogs>().invoke_export(0);
+    app.act()?;
+    wait_until(app, "exporting", |app| !app.is_exporting())?;
+    screenshot(app, folder, "47-smart-exported")?;
+    let status = app.ui.get_status();
+    ensure!(status.starts_with("1 photo exported, from smart"), "a missing file: {status}");
+    let size = image::image_dimensions(app.last_export.as_ref().context("nothing exported")?)?;
+    println!("a missing file: edited and exported at {}x{}", size.0, size.1);
+    std::fs::rename(&elsewhere, &file)?;
+    app.model.borrow_mut().library.set_setting("sidecars", "off");
+    command(app, Command::Library)?;
+    settle(app)
 }
 
 /// Keeps editing and rating, and says what should be safe by now. Another

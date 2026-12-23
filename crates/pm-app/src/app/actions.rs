@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use pm_catalog::PhotoId;
+use pm_catalog::{PhotoId, open_either};
 use pm_edit::Settings;
 use pm_engine::Photo;
 use pm_export::{Exporter, Job, Outcome};
@@ -368,8 +368,11 @@ impl App {
     fn export_photo(&mut self, photo: PhotoId) {
         let mut model = self.model.borrow_mut();
         let Some(source) = model.library.path(photo) else { return };
+        let Some(content) = model.library.file_of(photo).map(|f| f.facts.content) else { return };
         let Some(settings) = model.settings_for(photo) else { return };
-        let job = Job { source, settings, options: model.export.clone() };
+        let (path, smart) = (source.clone(), self.smart.clone());
+        let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
+        let job = Job { source, read, settings, options: model.export.clone() };
         drop(model);
         self.exports.total += 1;
         let exporter = self.exporter.get_or_insert_with(|| {
@@ -384,7 +387,10 @@ impl App {
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
         match outcome.result {
-            Ok(path) => self.last_export = Some(path),
+            Ok(path) => {
+                self.last_export = Some(path);
+                self.exports.reduced += usize::from(outcome.reduced);
+            }
             Err(e) => {
                 self.exports.failures.push(format!("{}: {e:#}", folders::name(&outcome.source)));
             }
@@ -397,17 +403,22 @@ impl App {
     }
 
     fn export_progress(&mut self) {
-        let Exports { total, done, failures } = &self.exports;
+        let Exports { total, done, failures, reduced } = &self.exports;
         let made = done - failures.len();
         let photos = |n: usize| if n == 1 { "1 photo".into() } else { format!("{n} photos") };
         if done < total {
             // Shown along with whatever else is going on.
         } else if let Some(first) = failures.first() {
             let text = format!("{} exported, {} failed. {first}", photos(made), failures.len());
-            let offer = self.last_export.is_some().then_some(Offer::ShowExported);
+            let offer = (made > 0).then_some(Offer::ShowExported);
             self.status = Some(Status { text, is_problem: true, until: None, offer });
         } else if made > 0 {
-            self.say(format!("{} exported", photos(made)), false);
+            let smart = match reduced {
+                0 => String::new(),
+                n if *n == made => ", from smart previews as the files are not there".into(),
+                n => format!(", {n} of them from smart previews as the files are not there"),
+            };
+            self.say(format!("{} exported{smart}", photos(made)), false);
             if let Some(status) = &mut self.status {
                 status.offer = Some(Offer::ShowExported);
             }

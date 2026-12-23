@@ -84,6 +84,8 @@ struct Exports {
     total: usize,
     done: usize,
     failures: Vec<String>,
+    /// Made from smart previews.
+    reduced: usize,
 }
 
 struct Status {
@@ -149,6 +151,7 @@ pub struct App {
     searching: Arc<AtomicI64>,
     /// When folders were last looked at.
     checked_at: Instant,
+    smart: SmartPreviews,
     smart_left: usize,
     /// Thumbnails still to be made ahead of time.
     ahead_left: usize,
@@ -248,8 +251,10 @@ impl App {
         let catalog = Rc::new(catalog);
         let folder = cache_folder(&start.data);
         let cache = Arc::new(PreviewCache::open(&folder).context("the previews are unusable")?);
-        let smart = SmartPreviews(folder.join("Smart Previews"));
-        let loader = Loader::new(&gpu, develop.clone(), cache.clone(), smart, {
+        // Not with the caches, which the system or the user may empty: these
+        // cannot be made again while the originals are away.
+        let smart = SmartPreviews(start.data.join("Smart Previews"));
+        let loader = Loader::new(&gpu, develop.clone(), cache.clone(), smart.clone(), {
             let send = send.clone();
             move |loaded| send(Message::Loaded(loaded))
         });
@@ -314,6 +319,7 @@ impl App {
             awaited: None,
             searching: Arc::default(),
             checked_at: Instant::now(),
+            smart,
             smart_left: 0,
             ahead_left: 0,
             relisted: Instant::now(),

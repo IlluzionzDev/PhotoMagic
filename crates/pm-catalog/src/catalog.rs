@@ -51,9 +51,16 @@ impl Catalog {
         let read = || {
             let connection = db::open(&path)?;
             let library = db::load(&connection)?;
+            db::tidy_on_close(&connection, true)?;
             Ok((connection, library))
         };
-        let (mut notice, result) = (None, read());
+        let mut notice = None;
+        // SQLite would take an emptied file for a new catalog.
+        let emptied = fs::metadata(&path).is_ok_and(|m| m.len() == 0);
+        if emptied && !backups(folder).is_empty() {
+            notice = Some(put_back(folder, &path)?);
+        }
+        let result = read();
         let (connection, library) = match result {
             Err(e) if is_damaged(&e) => {
                 notice = Some(put_back(folder, &path)?);
@@ -187,11 +194,18 @@ fn check(path: &Path) -> Result<()> {
 fn put_back(folder: &Path, path: &Path) -> Result<String> {
     let aside = folder.join(format!("catalog damaged {}.db", file_time(now_here())));
     fs::rename(path, &aside).context("the damaged catalog cannot be set aside")?;
-    for end in ["-wal", "-shm"] {
+    let with = |path: &Path, end: &str| {
         let mut name = path.as_os_str().to_owned();
         name.push(end);
-        let _ = fs::remove_file(PathBuf::from(name));
+        PathBuf::from(name)
+    };
+    // The newest changes are in here, so it is kept along with the catalog. It
+    // must not be left behind either, or it would be applied to the backup.
+    let log = with(path, "-wal");
+    if log.exists() {
+        fs::rename(&log, with(&aside, "-wal")).context("the newest changes cannot be set aside")?;
     }
+    let _ = fs::remove_file(with(path, "-shm"));
     for (time, backup) in backups(folder) {
         if check(&backup).is_ok() {
             fs::copy(&backup, path).context("the backup could not be put back")?;

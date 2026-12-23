@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use pm_edit::{History, HistoryRecord};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, config::DbConfig, params};
 
 use crate::Edit;
 use crate::edit::EditRecord;
@@ -59,6 +59,8 @@ CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT
 pub fn open(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)
         .with_context(|| format!("the catalog {} could not be opened", path.display()))?;
+    // Closing a damaged catalog would throw away the log with the newest changes.
+    tidy_on_close(&connection, false)?;
     // Every finished change survives the app being killed, and with `FULL` also
     // a power cut. Reading and writing do not hold each other up.
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -74,6 +76,13 @@ pub fn open(path: &Path) -> Result<Connection> {
         _ => bail!("the catalog was made by a newer version of PhotoMagic"),
     }
     Ok(connection)
+}
+
+/// Whether closing the catalog folds its log into it. Only for one that turned
+/// out to be in good order.
+pub fn tidy_on_close(connection: &Connection, on: bool) -> Result<()> {
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, !on)?;
+    Ok(())
 }
 
 /// Opens the catalog for reading only, next to the one that writes.
