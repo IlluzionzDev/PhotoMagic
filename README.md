@@ -2,7 +2,7 @@
 
 A fast, cross-platform RAW photo editor and library, written in Rust with GPU rendering. Edits never touch your original files.
 
-**Status: usable for editing a whole shoot.** You can open a folder of RAW photos, edit them with every global adjustment you would expect, build and import presets, and export JPEGs that match the screen. Edits save themselves. There are no masks, ratings or searchable catalogue yet. See [the plan](docs/PLAN.md) for what comes next.
+**Status: usable as an everyday editor.** You can import and organise RAW photos, find and rate them, edit them with every global adjustment you would expect, build and import presets, and export JPEGs that match the screen. Everything saves itself. There are no masks or healing tools yet. See [the plan](docs/PLAN.md) for what comes next.
 
 ## Run it
 
@@ -12,13 +12,22 @@ You need [Rust](https://rustup.rs) 1.95 or newer.
 cargo run --release -p pm-app
 ```
 
-Press Cmd+O to open a folder, or drop one onto the window. Next time it reopens where you left off.
+Press Cmd+O to open a folder, or drop one onto the window. Its photos join the library and stay where they are. To copy photos from a card, press Cmd+Shift+I. Next time it reopens where you left off.
 
 Press Cmd+Shift+P to find any command, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
 
 | Key | Action |
 |---|---|
-| G / D | Library grid / Develop |
+| G / E / D | Grid / one photo / Develop |
+| C / N | Compare two photos / all selected photos |
+| 0 to 5 | Stars |
+| P / X / U | Pick / reject / remove the flag |
+| 6 to 9 | Red, yellow, green or blue label |
+| B | Add to the quick collection, or take out |
+| Cmd+K | Add keywords |
+| Cmd+F / Cmd+L | Search / turn filters on or off |
+| Cmd+G / S | Stack the selected photos / open or close a stack |
+| Cmd+' | Make a virtual copy |
 | ← / → | Previous / next photo |
 | Z, Space or double-click | Fit / 100% |
 | Cmd + scroll, pinch, Cmd+= and Cmd+- | Zoom in steps or smoothly |
@@ -67,17 +76,23 @@ After an import, PhotoMagic lists any setting it had to leave out. Masks inside 
 
 Your own presets are readable files in the `presets` folder, next to `edits` below. Each folder inside is a group, so you can copy, share or back them up as you like.
 
-## Where your edits are
+## Where your work is kept
 
-Each edited photo has one small, readable file in PhotoMagic's data folder. Your originals are never changed.
+Your ratings, keywords, collections and edits are in one catalogue. Your originals are never changed.
 
 | System | Folder |
 |---|---|
-| macOS | `~/Library/Application Support/PhotoMagic/edits` |
-| Windows | `%APPDATA%\PhotoMagic\edits` |
-| Linux | `~/.local/share/PhotoMagic/edits` |
+| macOS | `~/Library/Application Support/PhotoMagic` |
+| Windows | `%APPDATA%\PhotoMagic` |
+| Linux | `~/.local/share/PhotoMagic` |
 
-An edit includes its history and snapshots. It is tied to the photo's contents, so it survives renaming or moving the file. Phase 3 of the plan moves edits into a catalogue and adds XMP files next to the photos.
+- **`catalog.db`** is the catalogue. An edit in it includes its history and snapshots.
+- **`Backups`** gets a checked copy once a day when you use the app. If the catalogue is ever damaged, the newest good copy takes its place.
+- **`edits`** is from versions before the catalogue. Those edits are taken over when their photos join the library, and the files stay as they are.
+
+To keep your notes and edits next to the photos too, turn on XMP files under Cmd+, or save them once with Cmd+S. Other apps can read the ratings, keywords and descriptions.
+
+If the originals are on a drive that is not always connected, choose File > Make Smart Previews. You can then edit and export those photos without it, at up to 3840 pixels.
 
 ## Tools
 
