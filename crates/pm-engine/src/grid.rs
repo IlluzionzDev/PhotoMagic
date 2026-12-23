@@ -7,7 +7,7 @@ use crate::color::to_gpu;
 use crate::{DisplaySpace, Gpu};
 
 /// Thumbnails are stored in square atlas layers of this size.
-pub const THUMB: u32 = 256;
+pub const THUMB: u32 = 384;
 const NOT_LOADED: u32 = u32::MAX;
 
 /// Where cells sit. Positions are in physical pixels.
@@ -37,6 +37,12 @@ impl GridLayout {
         let first = (scroll.max(0.0) / self.row_height()) as usize;
         let last = ((scroll + view_height).max(0.0) / self.row_height()) as usize + 1;
         (first * self.columns).min(count)..(last * self.columns).min(count)
+    }
+
+    /// The top and bottom of a photo's row, including the gaps around it.
+    pub fn row_span(&self, index: usize) -> (f32, f32) {
+        let top = (index / self.columns) as f32 * self.row_height();
+        (top, top + self.row_height() + self.gap)
     }
 
     pub fn hit(&self, count: usize, x: f32, y: f32) -> Option<usize> {
@@ -215,6 +221,11 @@ impl ThumbnailGrid {
         }
     }
 
+    /// How many thumbnails fit.
+    pub fn capacity(&self) -> u32 {
+        self.aspects.len() as u32
+    }
+
     pub fn has(&self, index: usize) -> bool {
         self.slots.layers.contains_key(&index)
     }
@@ -254,6 +265,7 @@ impl ThumbnailGrid {
         layout: &GridLayout,
         count: usize,
         selected: Option<usize>,
+        edited: &dyn Fn(usize) -> bool,
         scroll: f32,
         target: &wgpu::TextureView,
         size: (u32, u32),
@@ -272,7 +284,7 @@ impl ThumbnailGrid {
                         None => layout.rect(index),
                     },
                     layer: layer.unwrap_or(NOT_LOADED),
-                    state: u32::from(selected == Some(index)),
+                    state: u32::from(selected == Some(index)) | u32::from(edited(index)) << 1,
                 }
             })
             .collect();

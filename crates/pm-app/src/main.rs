@@ -1,13 +1,19 @@
-//! PhotoMagic. Phase 0 prototype: see docs/PLAN.md.
+//! The PhotoMagic desktop app.
+//!
+//! `photomagic [folder or photo]` opens something in particular; otherwise it
+//! carries on where it was last closed. Set `PM_TRACE=1` to see timings.
 
 mod app;
+mod folders;
 mod loader;
 mod menu;
 mod model;
 mod selftest;
+mod session;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 use winit::application::ApplicationHandler;
@@ -20,14 +26,30 @@ use app::App;
 /// Things that wake the event loop from outside.
 pub enum Wake {
     /// Background results are waiting in the app's queue.
-    Loaded,
-    Menu(menu::Command),
+    Results,
+    Menu(menu::Shortcut),
+    Quit,
+}
+
+/// How the app was started.
+#[derive(Clone, Default)]
+pub struct Start {
+    path: Option<PathBuf>,
+    /// Where edits and the session are kept.
+    data: PathBuf,
+    /// Run the self-test, and put its results here.
+    self_test: Option<PathBuf>,
+    chart: bool,
+}
+
+/// Whether to print and show timings.
+pub fn tracing() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PM_TRACE").is_some())
 }
 
 struct Shell {
-    paths: Vec<PathBuf>,
-    self_test: Option<PathBuf>,
-    chart: bool,
+    start: Start,
     proxy: EventLoopProxy<Wake>,
     app: Option<App>,
     error: Option<anyhow::Error>,
@@ -45,8 +67,7 @@ impl Shell {
 impl ApplicationHandler<Wake> for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.app.is_none() {
-            let (proxy, self_test) = (self.proxy.clone(), self.self_test.clone());
-            match App::new(event_loop, proxy, &self.paths, self_test, self.chart) {
+            match App::new(event_loop, self.proxy.clone(), &self.start) {
                 Ok(app) => self.app = Some(app),
                 Err(e) => self.check(event_loop, Err(e)),
             }
@@ -55,15 +76,22 @@ impl ApplicationHandler<Wake> for Shell {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, wake: Wake) {
         let Some(app) = &mut self.app else { return };
-        let result = app.wake(wake);
-        self.check(event_loop, result);
+        match wake {
+            Wake::Quit if app.may_quit() => event_loop.exit(),
+            // Waking is enough: `idle` runs next and empties the queue.
+            Wake::Quit | Wake::Results => {}
+            Wake::Menu(shortcut) => app.menu(shortcut),
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if matches!(event, WindowEvent::CloseRequested) {
-            return event_loop.exit();
-        }
         let Some(app) = &mut self.app else { return };
+        if matches!(event, WindowEvent::CloseRequested) {
+            if app.may_quit() {
+                event_loop.exit();
+            }
+            return;
+        }
         let result = app.window_event(event);
         self.check(event_loop, result);
     }
@@ -76,25 +104,51 @@ impl ApplicationHandler<Wake> for Shell {
             Err(e) => self.check(event_loop, Err(e)),
         }
     }
+
+    // On a Mac, logging out ends the process straight after this, so this is the
+    // last chance to finish saving.
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(app) = &mut self.app {
+            app.close();
+        }
+    }
+}
+
+fn run(start: Start) -> Result<()> {
+    let event_loop = EventLoop::with_user_event().build()?;
+    let proxy = event_loop.create_proxy();
+    let mut shell = Shell { start, proxy, app: None, error: None };
+    event_loop.run_app(&mut shell)?;
+    shell.error.map_or(Ok(()), Err)
 }
 
 fn main() -> Result<()> {
-    let mut self_test = None;
-    let mut chart = false;
-    let mut paths = Vec::new();
+    let mut start = Start::default();
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--self-test" {
-            self_test = args.next().map(PathBuf::from);
+            start.self_test = args.next().map(PathBuf::from);
         } else if arg == "--chart" {
-            chart = true;
+            start.chart = true;
         } else {
-            paths.push(PathBuf::from(arg));
+            start.path = Some(PathBuf::from(arg));
         }
     }
-    let event_loop = EventLoop::with_user_event().build()?;
-    let proxy = event_loop.create_proxy();
-    let mut shell = Shell { paths, self_test, chart, proxy, app: None, error: None };
-    event_loop.run_app(&mut shell)?;
-    shell.error.map_or(Ok(()), Err)
+    if start.self_test.is_some() {
+        // Never touches the real edits.
+        start.data = std::env::temp_dir().join(format!("photomagic-test-{}", std::process::id()));
+        let result = run(start.clone());
+        std::fs::remove_dir_all(&start.data)?;
+        return result;
+    }
+    let result = pm_catalog::data_folder().and_then(|data| run(Start { data, ..start }));
+    if let Err(e) = &result {
+        // Started from an icon, there is no terminal to read the error in.
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("PhotoMagic has to close")
+            .set_description(format!("{e:#}"))
+            .show();
+    }
+    result
 }

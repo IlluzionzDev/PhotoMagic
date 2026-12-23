@@ -17,6 +17,7 @@ pm-export = { path = "crates/pm-export" }
 pm-raw = { path = "crates/pm-raw" }
 
 anyhow = "1"
+arboard = { version = "3.7", default-features = false }
 bytemuck = { version = "1.25", features = ["derive"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 half = { version = "2.7", features = ["bytemuck"] }

@@ -7,8 +7,10 @@ use anyhow::{Context, Result, bail};
 use half::f16;
 use pm_catalog::{EditStore, PhotoId, data_folder};
 use pm_edit::{Canvas, Crop, Placement, Settings, WhiteBalance};
-use pm_engine::{Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Photo, ThumbnailGrid};
-use pm_engine::{Still, StillRenderer};
+use pm_engine::{
+    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Photo, Still, StillRenderer, THUMB,
+    ThumbnailGrid,
+};
 use pm_export::{ColourSpace, ExportOptions, encode, export};
 use pm_raw::{RawFile, RawPhoto};
 
@@ -435,10 +437,11 @@ fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> RawPhoto {
 /// Scrolls 50,000 cells quickly, loading thumbnails as they appear.
 fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
     const COUNT: usize = 50_000;
-    let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, 512);
+    let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, 256);
     let layout = GridLayout::new(size.0 as f32, 260.0, 12.0);
     let end = layout.content_height(COUNT) - size.1 as f32;
-    let thumbs: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i * 15; 256 * 256 * 4]).collect();
+    let bytes = (THUMB * THUMB * 4) as usize;
+    let thumbs: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i * 15; bytes]).collect();
     // Four rows a frame is 240 rows a second, far faster than anyone can look.
     let step = (layout.cell.1 + layout.gap) * 4.0;
     let mut blank = 0;
@@ -448,7 +451,16 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
             grid.insert(index, &thumbs[index % thumbs.len()], 1.5);
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        blank += grid.render(&mut encoder, &layout, COUNT, Some(3), scroll, target, size);
+        blank += grid.render(
+            &mut encoder,
+            &layout,
+            COUNT,
+            Some(3),
+            &|i| i % 7 == 0,
+            scroll,
+            target,
+            size,
+        );
         gpu.queue.submit([encoder.finish()]);
         gpu.wait();
     });

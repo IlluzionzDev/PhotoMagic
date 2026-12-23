@@ -6,6 +6,7 @@ use pm_edit::Settings;
 
 use crate::{EditStore, PhotoId};
 
+#[derive(Clone, Debug, PartialEq)]
 pub struct SaveRequest {
     pub id: PhotoId,
     pub photo: PathBuf,

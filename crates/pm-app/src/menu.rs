@@ -1,16 +1,18 @@
-//! The native menu bar, on systems where winit windows can have one.
+//! The native menu bar, on systems where winit windows can have one. Every item
+//! stands for a keyboard shortcut, so menus and keys always do the same.
 
 use anyhow::Result;
 use winit::event_loop::EventLoopProxy;
 
 use crate::Wake;
 
+/// A key press that a menu item stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Command {
-    Open,
-    Library,
-    Develop,
-    Reset,
+pub struct Shortcut {
+    pub key: &'static str,
+    pub command: bool,
+    pub shift: bool,
+    pub alt: bool,
 }
 
 #[cfg(target_os = "macos")]
@@ -19,24 +21,50 @@ pub struct MenuBar(#[allow(dead_code)] muda::Menu);
 #[cfg(target_os = "macos")]
 pub fn install(proxy: EventLoopProxy<Wake>) -> Result<MenuBar> {
     use muda::accelerator::{Accelerator, Code, Modifiers};
-    use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem as Standard, Submenu};
+    use muda::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem as Standard, Submenu};
 
-    let command = |code| Some(Accelerator::new(Modifiers::META, code));
-    let open = MenuItem::new("Open Folder…", true, command(Code::KeyO));
-    let library = MenuItem::new("Library", true, None);
-    let develop = MenuItem::new("Develop", true, None);
-    let reset = MenuItem::new(
-        "Reset Adjustments",
-        true,
-        Some(Accelerator::new(Modifiers::META | Modifiers::SHIFT, Code::KeyR)),
-    );
-    let commands = [
-        (open.id().clone(), Command::Open),
-        (library.id().clone(), Command::Library),
-        (develop.id().clone(), Command::Develop),
-        (reset.id().clone(), Command::Reset),
-    ];
+    let mut shortcuts = Vec::new();
+    // `keys` is the shortcut as our own key handler sees it: any of ^ (command),
+    // + (shift) and ~ (option), then the key.
+    let mut item = |label: &str, keys: &'static str| {
+        let key = keys.trim_start_matches(['^', '+', '~']);
+        let modifiers = &keys[..keys.len() - key.len()];
+        let has = |c| modifiers.contains(c);
+        let shortcut = Shortcut { key, command: has('^'), shift: has('+'), alt: has('~') };
+        let code = match key {
+            "o" => Code::KeyO,
+            "e" => Code::KeyE,
+            "z" => Code::KeyZ,
+            "r" => Code::KeyR,
+            "[" => Code::BracketLeft,
+            "]" => Code::BracketRight,
+            "=" => Code::Equal,
+            "-" => Code::Minus,
+            _ => Code::Digit0,
+        };
+        let mut held = Modifiers::META;
+        held.set(Modifiers::SHIFT, shortcut.shift);
+        held.set(Modifiers::ALT, shortcut.alt);
+        // A plain letter as a menu shortcut would swallow it while typing, so
+        // those are named in the label instead.
+        let accelerator = shortcut.command.then(|| Accelerator::new(held, code));
+        let label = if shortcut.command {
+            label.into()
+        } else {
+            format!("{label}  ({})", key.to_uppercase())
+        };
+        let item = MenuItem::new(label, true, accelerator);
+        shortcuts.push((item.id().clone(), shortcut));
+        item
+    };
 
+    let quit =
+        MenuItem::new("Quit PhotoMagic", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
+    let quit_id = quit.id().clone();
+    let submenu = |title: &str, items: &[&MenuItem]| {
+        let items: Vec<&dyn IsMenuItem> = items.iter().map(|i| *i as &dyn IsMenuItem).collect();
+        Submenu::with_items(title, true, &items)
+    };
     let menu = Menu::with_items(&[
         &Submenu::with_items(
             "PhotoMagic",
@@ -46,17 +74,46 @@ pub fn install(proxy: EventLoopProxy<Wake>) -> Result<MenuBar> {
                 &Standard::separator(),
                 &Standard::hide(None),
                 &Standard::separator(),
-                &Standard::quit(None),
+                &quit,
             ],
         )?,
-        &Submenu::with_items("File", true, &[&open])?,
-        &Submenu::with_items("Photo", true, &[&reset])?,
-        &Submenu::with_items("View", true, &[&library, &develop])?,
+        &submenu(
+            "File",
+            &[
+                &item("Open Folder…", "^o"),
+                &item("Export…", "^+e"),
+                &item("Export with Last Settings", "^+~e"),
+            ],
+        )?,
+        &submenu("Edit", &[&item("Undo", "^z"), &item("Redo", "^+z")])?,
+        &submenu(
+            "Photo",
+            &[
+                &item("Crop and Straighten", "r"),
+                &item("Pick White Balance", "w"),
+                &item("Rotate Left", "^["),
+                &item("Rotate Right", "^]"),
+                &item("Reset All Edits", "^+r"),
+            ],
+        )?,
+        &submenu(
+            "View",
+            &[
+                &item("Library", "g"),
+                &item("Develop", "d"),
+                &item("Zoom In", "^="),
+                &item("Zoom Out", "^-"),
+                &item("Fit in Window", "^0"),
+                &item("Show Clipping", "j"),
+            ],
+        )?,
     ])?;
     menu.init_for_nsapp();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
-        if let Some((_, command)) = commands.iter().find(|(id, _)| *id == event.id) {
-            let _ = proxy.send_event(Wake::Menu(*command));
+        if event.id == quit_id {
+            let _ = proxy.send_event(Wake::Quit);
+        } else if let Some((_, shortcut)) = shortcuts.iter().find(|(id, _)| *id == event.id) {
+            let _ = proxy.send_event(Wake::Menu(*shortcut));
         }
     })));
     Ok(MenuBar(menu))

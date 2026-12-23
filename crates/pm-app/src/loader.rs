@@ -1,97 +1,215 @@
 //! Background loading. Photos are decoded and sent to the GPU off the UI
-//! thread, and requests the user has already moved past are skipped.
+//! thread, and anything the user has already moved past is skipped.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use anyhow::Result;
+use pm_catalog::{EditStore, PhotoId};
+use pm_edit::Settings;
 use pm_engine::{Develop, Photo, PreviewImage, THUMB};
 use pm_raw::{PhotoInfo, Preview, RawFile};
 
 pub enum Loaded {
-    Preview { index: usize, preview: PreviewImage, info: PhotoInfo },
-    Photo { index: usize, photo: Box<Photo>, millis: f32 },
-    Thumbnail { index: usize, rgba: Vec<u8>, aspect: f32 },
-    Failed { index: usize, reason: String },
+    /// A photo's saved edit, or a fresh one.
+    Edit {
+        index: usize,
+        id: PhotoId,
+        settings: Settings,
+    },
+    /// The saved edit has a problem the user should know about.
+    EditProblem {
+        index: usize,
+        reason: String,
+    },
+    Preview {
+        index: usize,
+        preview: PreviewImage,
+        info: PhotoInfo,
+    },
+    Photo {
+        index: usize,
+        photo: Box<Photo>,
+        millis: f32,
+    },
+    Thumbnail {
+        index: usize,
+        rgba: Vec<u8>,
+        aspect: f32,
+    },
+    Failed {
+        index: usize,
+        reason: String,
+    },
+}
+
+type Job = (usize, PathBuf);
+
+/// Everything the background threads still have to do.
+#[derive(Default)]
+struct Work {
+    photos: Vec<Job>,
+    /// The photo being loaded right now.
+    busy: Option<usize>,
+    /// Photos worth finishing. Others are dropped half way.
+    wanted: Vec<usize>,
+    thumbnails: Vec<Job>,
+}
+
+#[derive(Default)]
+struct Shared {
+    work: Mutex<Work>,
+    changed: Condvar,
+    /// Counts opened folders, so results for an earlier one can be ignored.
+    round: AtomicUsize,
+}
+
+impl Shared {
+    fn work(&self) -> MutexGuard<'_, Work> {
+        self.work.lock().expect("queue lock")
+    }
+
+    fn round(&self) -> usize {
+        self.round.load(Ordering::Acquire)
+    }
+
+    /// Waits for a job. The round is read while the queue is locked, so the two
+    /// always belong together.
+    fn next(&self, take: impl Fn(&mut Work) -> Option<Job>) -> (usize, Job) {
+        let mut work = self.work();
+        loop {
+            if let Some(job) = take(&mut work) {
+                return (self.round(), job);
+            }
+            work = self.changed.wait(work).expect("queue lock");
+        }
+    }
 }
 
 pub struct Loader {
-    photos: Sender<(usize, PathBuf)>,
-    thumbnails: Arc<Mutex<Vec<(usize, PathBuf)>>>,
-    wake: Vec<Sender<()>>,
-    current: Arc<AtomicUsize>,
+    shared: Arc<Shared>,
+    store: EditStore,
+    report: Arc<dyn Fn(usize, Loaded) + Send + Sync>,
 }
 
-/// How far either side of the current photo is worth decoding ahead.
-pub const REACH: usize = 1;
-
 impl Loader {
-    pub fn new(develop: Arc<Develop>, done: impl Fn(Loaded) + Send + Clone + 'static) -> Self {
-        let current = Arc::new(AtomicUsize::new(0));
-        let (photos, requests) = channel::<(usize, PathBuf)>();
-        let (report, watched) = (done.clone(), current.clone());
+    /// `report` receives each result with the round it belongs to.
+    pub fn new(
+        develop: Arc<Develop>,
+        store: EditStore,
+        report: impl Fn(usize, Loaded) + Send + Sync + 'static,
+    ) -> Self {
+        let shared = Arc::new(Shared::default());
+        let report: Arc<dyn Fn(usize, Loaded) + Send + Sync> = Arc::new(report);
+
+        let (work, done, edits) = (shared.clone(), report.clone(), store.clone());
         std::thread::spawn(move || {
-            for (index, path) in requests {
-                if index.abs_diff(watched.load(Ordering::Relaxed)) > REACH {
-                    continue;
-                }
-                if let Err(e) = load(&develop, index, &path, &report) {
+            loop {
+                let (round, (index, path)) = work.next(|w| {
+                    let job = (!w.photos.is_empty()).then(|| w.photos.remove(0))?;
+                    w.busy = Some(job.0);
+                    Some(job)
+                });
+                let wanted = || work.round() == round && work.work().wanted.contains(&index);
+                let report = |loaded| done(round, loaded);
+                if let Err(e) = load(&develop, &edits, index, &path, &wanted, &report) {
                     report(Loaded::Failed { index, reason: format!("{e:#}") });
                 }
+                work.work().busy = None;
             }
         });
 
         // Two threads keep up with scrolling without starving the decoder.
-        let thumbnails = Arc::new(Mutex::new(Vec::<(usize, PathBuf)>::new()));
-        let wake = (0..2)
-            .map(|_| {
-                let (wake, woken) = channel::<()>();
-                let (queue, done) = (thumbnails.clone(), done.clone());
-                std::thread::spawn(move || {
-                    while woken.recv().is_ok() {
-                        loop {
-                            let next = queue.lock().expect("queue lock").pop();
-                            let Some((index, path)) = next else { break };
-                            if let Ok((rgba, aspect)) = thumbnail(&path) {
-                                done(Loaded::Thumbnail { index, rgba, aspect });
-                            }
-                        }
+        for _ in 0..2 {
+            let (work, done) = (shared.clone(), report.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let (round, (index, path)) = work.next(|w| w.thumbnails.pop());
+                    if let Ok((rgba, aspect)) = thumbnail(&path) {
+                        done(round, Loaded::Thumbnail { index, rgba, aspect });
                     }
-                });
-                wake
-            })
-            .collect();
-        Self { photos, thumbnails, wake, current }
+                }
+            });
+        }
+        Self { shared, store, report }
     }
 
-    pub fn focus(&self, index: usize) {
-        self.current.store(index, Ordering::Relaxed);
+    pub fn round(&self) -> usize {
+        self.shared.round()
     }
 
-    pub fn photo(&self, index: usize, path: &Path) {
-        let _ = self.photos.send((index, path.to_owned()));
+    /// Forgets the last folder, and looks for saved edits in the new one.
+    pub fn open(&self, files: Vec<PathBuf>) {
+        let round = {
+            let mut work = self.shared.work();
+            *work = Work::default();
+            self.shared.round.fetch_add(1, Ordering::AcqRel) + 1
+        };
+        let (shared, store, report) =
+            (self.shared.clone(), self.store.clone(), self.report.clone());
+        std::thread::spawn(move || {
+            let known = store.known();
+            if known.is_empty() {
+                return;
+            }
+            for (index, path) in files.iter().enumerate() {
+                if shared.round() != round {
+                    return;
+                }
+                if let Some(id) = PhotoId::of(path).ok().filter(|id| known.contains(id))
+                    && let Ok(Some(settings)) = store.load(&id)
+                {
+                    report(round, Loaded::Edit { index, id, settings });
+                }
+            }
+        });
+    }
+
+    /// Replaces the list of photos to load, most urgent first. `wanted` also
+    /// covers photos that are already loading.
+    pub fn photos(&self, wanted: &[usize], mut jobs: Vec<Job>) {
+        let mut work = self.shared.work();
+        jobs.retain(|(index, _)| work.busy != Some(*index));
+        work.photos = jobs;
+        work.wanted = wanted.to_vec();
+        self.shared.changed.notify_all();
     }
 
     /// Replaces the thumbnail queue: only what is on screen now matters.
-    pub fn thumbnails(&self, mut wanted: Vec<(usize, PathBuf)>) {
+    pub fn thumbnails(&self, mut wanted: Vec<Job>) {
         wanted.reverse();
-        *self.thumbnails.lock().expect("queue lock") = wanted;
-        for wake in &self.wake {
-            let _ = wake.send(());
-        }
+        self.shared.work().thumbnails = wanted;
+        self.shared.changed.notify_all();
     }
 }
 
-fn load(develop: &Develop, index: usize, path: &Path, report: &impl Fn(Loaded)) -> Result<()> {
+fn load(
+    develop: &Develop,
+    store: &EditStore,
+    index: usize,
+    path: &Path,
+    wanted: &impl Fn() -> bool,
+    report: &impl Fn(Loaded),
+) -> Result<()> {
     let start = Instant::now();
     let trace = |step: &str| {
-        if std::env::var_os("PM_TRACE").is_some() {
+        if crate::tracing() {
             eprintln!("photo {index}: {step} at {:.0} ms", start.elapsed().as_secs_f32() * 1000.0);
         }
     };
+    // The edit goes first, so the preview is already cropped when it appears.
+    let id = PhotoId::of(path)?;
+    let saved = store.load(&id).or_else(|e| {
+        report(Loaded::EditProblem { index, reason: format!("{e:#}") });
+        // A damaged edit has now been set aside, so this starts afresh. One from
+        // a newer version fails again, and the photo stays locked.
+        store.load(&id)
+    });
+    if let Ok(settings) = saved {
+        report(Loaded::Edit { index, id, settings: settings.unwrap_or_default() });
+    }
     let file = RawFile::open(path)?;
     let info = file.info().unwrap_or_default();
     trace("opened");
@@ -100,8 +218,14 @@ fn load(develop: &Develop, index: usize, path: &Path, report: &impl Fn(Loaded)) 
         report(Loaded::Preview { index, preview, info });
     }
     trace("preview sent");
+    if !wanted() {
+        return Ok(());
+    }
     let raw = file.decode()?;
     trace("decoded");
+    if !wanted() {
+        return Ok(());
+    }
     let photo = Box::new(develop.load(&raw));
     trace("sent to GPU");
     let millis = start.elapsed().as_secs_f32() * 1000.0;

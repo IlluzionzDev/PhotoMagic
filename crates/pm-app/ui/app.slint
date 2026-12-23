@@ -1,8 +1,13 @@
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { CheckBox, ScrollView, Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Adjustment, AdjustmentSlider, CurveEditor, Handle, PanelTitle, TextButton } from "controls.slint";
+import {
+    AdjustmentSlider, Choice, CropFrame, CurveEditor, Frame, Handle, PanelTitle, SliderRow, TextButton,
+    TurnButton,
+} from "controls.slint";
 
-export { Adjustment, Handle }
+export { Frame, Handle, SliderRow }
+
+export struct FolderRow { name: string, depth: int, current: bool, photos: int }
 
 export component App inherits Window {
     title: "PhotoMagic";
@@ -13,49 +18,98 @@ export component App inherits Window {
     // The engine draws the photo underneath, so the middle stays empty.
     background: transparent;
     default-font-size: Theme.body;
+    // Shortcuts work from the start, without clicking anything first.
+    forward-focus: keys;
 
-    in property <[Adjustment]> adjustments;
+    in property <[SliderRow]> sliders;
+    in property <SliderRow> angle;
     in property <image> histogram;
+    in property <bool> warn-highlights;
+    in property <bool> warn-shadows;
+    in property <bool> clips-highlights;
+    in property <bool> clips-shadows;
     in property <string> curve-path;
     in property <[Handle]> curve-handles;
+    in property <[FolderRow]> folders;
     in property <string> photo-name;
     in property <string> photo-details;
     in property <string> message;
+    in property <string> status;
+    in property <bool> status-is-problem;
+    in property <bool> can-show-exported;
+    in property <bool> exporting;
     in property <string> timing;
     in property <string> zoom-label;
     in property <bool> grid-view;
+    in property <bool> can-edit;
+    in property <bool> cropping;
+    in property <Frame> crop-frame;
+    in property <[string]> ratios;
+    in property <int> ratio;
+    in property <bool> picking;
+    in property <int> pointer;
     in property <length> titlebar-inset: 12px;
-    in-out property <string> preset-name;
-    in-out property <string> profile: "PhotoMagic Standard";
+
+    in property <bool> export-open;
+    in property <string> export-folder;
+    in property <int> edited-count;
+    in-out property <float> export-quality;
+    in-out property <int> export-size;
+    in-out property <int> export-space;
+    in-out property <bool> export-metadata;
+    in property <[string]> export-sizes;
 
     out property <length> photo-x: middle.absolute-position.x;
     out property <length> photo-y: middle.absolute-position.y;
     out property <length> photo-width: middle.width;
     out property <length> photo-height: middle.height;
     // Where the self-test should click.
-    out property <length> profile-y: profile-box.absolute-position.y + profile-box.height / 2;
-    out property <length> preset-y: preset-field.absolute-position.y + preset-field.height / 2;
+    out property <length> sliders-y: sliders-start.absolute-position.y;
+    out property <length> ratio-y: ratio-box.absolute-position.y + ratio-box.height / 2;
 
-    callback adjust(int, float);
-    callback reset;
-    callback open;
-    callback move-window;
-    callback show-grid(bool);
+    callback row-grab(int);
+    callback row-drag(float);
+    callback let-go;
+    callback row-scroll(int, float);
+    callback row-reset(int);
+    callback row-type(int, string);
     callback curve-press(float, float);
     callback curve-drag(float, float);
     callback curve-remove(float, float);
+    callback as-shot;
+    callback toggle-warning(bool);
+    callback set-ratio(int);
+    callback reset-crop;
+    callback turn(int);
+    callback open;
+    callback open-folder(int);
+    callback move-window;
+    callback show-grid(bool);
     callback photo-pressed(length, length);
     callback photo-dragged(length, length);
+    callback photo-hovered(length, length);
     callback photo-clicked(length, length);
-    callback photo-double-clicked;
-    callback photo-scrolled(length, length);
-    callback key(string, bool, bool) -> bool;
+    callback photo-double-clicked(length, length);
+    callback photo-scrolled(length, length, bool);
+    callback choose-export-folder;
+    callback export(bool);
+    callback show-exported;
+    callback cancel-export;
+    // Text, command, shift, alt.
+    callback key(string, bool, bool, bool) -> bool;
 
     public function focus-photo() { keys.focus(); }
 
+    // Buttons do the same as their shortcuts.
+    function shortcut(text: string, command: bool, shift: bool) {
+        root.key(text, command, shift, false);
+        keys.focus();
+    }
+
     keys := FocusScope {
         key-pressed(event) => {
-            root.key(event.text, event.modifiers.control, event.modifiers.shift) ? accept : reject
+            root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt)
+                ? accept : reject
         }
 
         VerticalLayout {
@@ -71,10 +125,10 @@ export component App inherits Window {
                     padding-left: root.titlebar-inset;
                     padding-right: 12px;
                     spacing: 6px;
-                    alignment: start;
                     VerticalLayout {
                         alignment: center;
                         HorizontalLayout {
+                            alignment: start;
                             spacing: 4px;
                             TextButton {
                                 text: "Library";
@@ -86,7 +140,18 @@ export component App inherits Window {
                                 active: !root.grid-view;
                                 clicked => { root.show-grid(false); }
                             }
-                            TextButton { text: "Open…"; clicked => { root.open(); } }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            alignment: end;
+                            TextButton {
+                                text: "Export…";
+                                active: root.export-open;
+                                enabled: root.can-edit;
+                                clicked => { root.shortcut("e", true, true); }
+                            }
                         }
                     }
                 }
@@ -102,34 +167,51 @@ export component App inherits Window {
                     width: 220px;
                     background: Theme.panel;
                     VerticalLayout {
-                        alignment: start;
+                        HorizontalLayout {
+                            padding-right: 8px;
+                            PanelTitle { text: "Folders"; }
+                            VerticalLayout {
+                                alignment: center;
+                                TextButton { text: "Open…"; clicked => { root.open(); } }
+                            }
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                alignment: start;
+                                for folder[index] in root.folders: Rectangle {
+                                    height: 24px;
+                                    background: folder.current ? #3c3c3c
+                                        : folder-touch.has-hover ? #2f2f2f : transparent;
+                                    Text {
+                                        x: 14px + folder.depth * 12px;
+                                        width: parent.width - self.x - 44px;
+                                        text: folder.name;
+                                        overflow: elide;
+                                        color: folder.current ? Theme.bright : Theme.text;
+                                    }
+                                    if folder.photos > 0: Text {
+                                        x: parent.width - self.width - 14px;
+                                        text: folder.photos;
+                                        color: Theme.quiet;
+                                        font-size: Theme.small;
+                                    }
+                                    folder-touch := TouchArea {
+                                        clicked => { root.open-folder(index); keys.focus(); }
+                                    }
+                                }
+                            }
+                        }
                         PanelTitle { text: "Photo"; }
                         HorizontalLayout {
                             padding-left: 14px;
                             padding-right: 14px;
+                            padding-bottom: 14px;
                             Text {
                                 text: root.photo-details;
                                 color: Theme.text;
                                 wrap: word-wrap;
-                            }
-                        }
-                        PanelTitle { text: "Profile"; }
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            profile-box := ComboBox {
-                                model: ["PhotoMagic Standard", "PhotoMagic Neutral", "Monochrome"];
-                                current-value <=> root.profile;
-                            }
-                        }
-                        PanelTitle { text: "New preset"; }
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            preset-field := LineEdit {
-                                placeholder-text: "Preset name";
-                                text <=> root.preset-name;
-                                accepted => { root.focus-photo(); }
                             }
                         }
                     }
@@ -137,25 +219,48 @@ export component App inherits Window {
 
                 middle := Rectangle {
                     horizontal-stretch: 1;
+                    clip: true;
+                    if root.cropping: CropFrame {
+                        width: 100%;
+                        height: 100%;
+                        frame: root.crop-frame;
+                    }
                     photo-touch := TouchArea {
+                        mouse-cursor: root.pointer == 1 ? MouseCursor.crosshair
+                            : root.pointer == 2 ? MouseCursor.grab
+                            : root.pointer == 3 ? MouseCursor.move
+                            : root.pointer == 4 ? MouseCursor.alias
+                            : root.pointer == 5 ? MouseCursor.ew-resize
+                            : root.pointer == 6 ? MouseCursor.ns-resize
+                            : root.pointer == 7 ? MouseCursor.nwse-resize
+                            : root.pointer == 8 ? MouseCursor.nesw-resize
+                            : MouseCursor.default;
                         pointer-event(event) => {
-                            if (event.kind == PointerEventKind.down) {
-                                root.focus-photo();
-                                root.photo-pressed(self.mouse-x, self.mouse-y);
+                            if (event.kind == PointerEventKind.move) {
+                                if (!self.pressed) { root.photo-hovered(self.mouse-x, self.mouse-y); }
+                            } else if (event.button == PointerEventButton.left) {
+                                if (event.kind == PointerEventKind.down) {
+                                    root.focus-photo();
+                                    root.photo-pressed(self.mouse-x, self.mouse-y);
+                                } else {
+                                    root.let-go();
+                                }
                             }
                         }
                         moved => { root.photo-dragged(self.mouse-x, self.mouse-y); }
                         clicked => { root.photo-clicked(self.mouse-x, self.mouse-y); }
-                        double-clicked => { root.photo-double-clicked(); }
+                        double-clicked => { root.photo-double-clicked(self.mouse-x, self.mouse-y); }
                         scroll-event(event) => {
-                            root.photo-scrolled(event.delta-x, event.delta-y);
+                            root.photo-scrolled(event.delta-x, event.delta-y, event.modifiers.control);
                             accept
                         }
                     }
                     if root.message != "": Text {
                         text: root.message;
+                        width: 80%;
                         color: Theme.quiet;
                         font-size: 14px;
+                        wrap: word-wrap;
                         horizontal-alignment: center;
                     }
                 }
@@ -174,16 +279,105 @@ export component App inherits Window {
                                 source: root.histogram;
                                 image-fit: fill;
                             }
+                            // Lit when something is clipped; click to mark it on the photo.
+                            for highlights in [false, true]: Rectangle {
+                                private property <bool> on: highlights ? root.warn-highlights : root.warn-shadows;
+                                private property <bool> lit: highlights ? root.clips-highlights : root.clips-shadows;
+                                x: highlights ? parent.width - 14px - self.width - 4px : 18px;
+                                y: 16px;
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 2px;
+                                border-width: 1px;
+                                border-color: on ? Theme.bright : #505050;
+                                background: !lit ? #2a2a2a : highlights ? #e05040 : #4a78ff;
+                                TouchArea { clicked => { root.toggle-warning(highlights); } }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-bottom: 4px;
+                            spacing: 4px;
+                            alignment: start;
+                            TextButton {
+                                text: "Crop";
+                                active: root.cropping;
+                                enabled: root.can-edit;
+                                clicked => { root.shortcut("r", false, false); }
+                            }
+                            TextButton {
+                                text: "Pick white";
+                                active: root.picking;
+                                enabled: root.can-edit;
+                                clicked => { root.shortcut("w", false, false); }
+                            }
+                            TextButton {
+                                text: "As shot";
+                                enabled: root.can-edit;
+                                clicked => { root.as-shot(); keys.focus(); }
+                            }
+                        }
+                        crop-panel := Rectangle {
+                            height: root.cropping ? 116px : 0px;
+                            visible: root.cropping;
+                            background: #2c2c2c;
+                            clip: true;
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding: 8px;
+                                    padding-left: 12px;
+                                    spacing: 6px;
+                                    ratio-box := Choice {
+                                        horizontal-stretch: 1;
+                                        model: root.ratios;
+                                        current: root.ratio;
+                                        chosen(index) => { root.set-ratio(index); }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        HorizontalLayout {
+                                            TurnButton { clicked => { root.turn(3); keys.focus(); } }
+                                            TurnButton { clockwise: true; clicked => { root.turn(1); keys.focus(); } }
+                                        }
+                                    }
+                                }
+                                AdjustmentSlider {
+                                    data: root.angle;
+                                    grab => { root.row-grab(root.sliders.length); }
+                                    slide(by) => { root.row-drag(by); }
+                                    let-go => { root.let-go(); }
+                                    scrolled(by) => { root.row-scroll(root.sliders.length, by); }
+                                    reset => { root.row-reset(root.sliders.length); }
+                                    typed(text) => { root.row-type(root.sliders.length, text); }
+                                    finished-typing => { keys.focus(); }
+                                }
+                                HorizontalLayout {
+                                    padding-right: 8px;
+                                    alignment: end;
+                                    TextButton { text: "Reset"; clicked => { root.reset-crop(); keys.focus(); } }
+                                    TextButton { text: "Done"; clicked => { root.shortcut("r", false, false); } }
+                                }
+                            }
                         }
                         ScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
-                            VerticalLayout {
+                            enabled: root.can-edit;
+                            sliders-start := VerticalLayout {
                                 alignment: start;
-                                PanelTitle { text: "Light and colour"; }
-                                for data[index] in root.adjustments: AdjustmentSlider {
-                                    data: data;
-                                    changed(value) => { root.adjust(index, value); }
+                                for row[index] in root.sliders: VerticalLayout {
+                                    if row.title != "": PanelTitle { text: row.title; }
+                                    AdjustmentSlider {
+                                        data: row;
+                                        grab => { root.row-grab(index); }
+                                        slide(by) => { root.row-drag(by); }
+                                        let-go => { root.let-go(); }
+                                        scrolled(by) => { root.row-scroll(index, by); }
+                                        reset => { root.row-reset(index); }
+                                        typed(text) => { root.row-type(index, text); }
+                                        finished-typing => { keys.focus(); }
+                                    }
                                 }
                                 PanelTitle { text: "Curve"; }
                                 HorizontalLayout {
@@ -196,6 +390,7 @@ export component App inherits Window {
                                         handles: root.curve-handles;
                                         press(x, y) => { root.curve-press(x, y); }
                                         drag(x, y) => { root.curve-drag(x, y); }
+                                        let-go => { root.let-go(); }
                                         remove(x, y) => { root.curve-remove(x, y); }
                                     }
                                 }
@@ -204,7 +399,9 @@ export component App inherits Window {
                         HorizontalLayout {
                             padding: 8px;
                             alignment: end;
-                            TextButton { text: "Reset"; clicked => { root.reset(); } }
+                            TextButton { text: "Undo"; enabled: root.can-edit; clicked => { root.shortcut("z", true, false); } }
+                            TextButton { text: "Redo"; enabled: root.can-edit; clicked => { root.shortcut("z", true, true); } }
+                            TextButton { text: "Reset"; enabled: root.can-edit; clicked => { root.shortcut("r", true, true); } }
                         }
                     }
                 }
@@ -219,11 +416,103 @@ export component App inherits Window {
                     color: Theme.quiet;
                     font-size: Theme.small;
                 }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        text: root.status;
+                        vertical-alignment: center;
+                        color: root.status-is-problem ? #ff9a80 : Theme.text;
+                        font-size: Theme.small;
+                    }
+                    if root.exporting: TextButton {
+                        text: "Cancel";
+                        clicked => { root.cancel-export(); keys.focus(); }
+                    }
+                    if root.can-show-exported: TextButton {
+                        text: "Show file";
+                        clicked => { root.show-exported(); keys.focus(); }
+                    }
+                }
                 Text {
                     x: parent.width - self.width - 14px;
                     text: root.timing;
                     color: Theme.quiet;
                     font-size: Theme.small;
+                }
+            }
+        }
+
+        if root.export-open: Rectangle {
+            x: root.width - self.width - 290px;
+            y: 48px;
+            width: 340px;
+            height: export-content.preferred-height;
+            background: Theme.raised;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #4a4a4a;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000a0;
+            // Clicks here must not reach the photo.
+            TouchArea { }
+            export-content := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Text { text: "Export JPEG"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "To"; width: 60px; vertical-alignment: center; color: Theme.quiet; }
+                    Text {
+                        text: root.export-folder;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                    TextButton { text: "Choose…"; active: true; clicked => { root.choose-export-folder(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Size"; width: 60px; vertical-alignment: center; color: Theme.quiet; }
+                    Choice {
+                        horizontal-stretch: 1;
+                        model: root.export-sizes;
+                        current: root.export-size;
+                        chosen(index) => { root.export-size = index; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Quality"; width: 60px; vertical-alignment: center; color: Theme.quiet; }
+                    Slider { horizontal-stretch: 1; minimum: 40; maximum: 100; value <=> root.export-quality; }
+                    Text { text: round(root.export-quality); width: 26px; vertical-alignment: center; color: Theme.text; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Colour"; width: 60px; vertical-alignment: center; color: Theme.quiet; }
+                    Choice {
+                        horizontal-stretch: 1;
+                        model: ["sRGB (looks right everywhere)", "Display P3 (more vivid)"];
+                        current: root.export-space;
+                        chosen(index) => { root.export-space = index; }
+                    }
+                }
+                CheckBox {
+                    text: "Include camera and exposure details";
+                    checked <=> root.export-metadata;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 6px;
+                    TextButton { text: "Cancel"; clicked => { root.shortcut("e", true, true); } }
+                    TextButton {
+                        text: root.edited-count == 1 ? "1 edited photo" : root.edited-count + " edited photos";
+                        active: true;
+                        enabled: root.edited-count > 0;
+                        clicked => { root.export(false); keys.focus(); }
+                    }
+                    TextButton { text: "This photo"; primary: true; clicked => { root.export(true); keys.focus(); } }
                 }
             }
         }

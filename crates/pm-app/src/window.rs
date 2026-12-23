@@ -11,11 +11,11 @@ use i_slint_core::items::BuiltInMouseCursor as Shape;
 use i_slint_core::window::WindowAdapterInternal;
 use slint::platform::femtovg_renderer::FemtoVGWGPURenderer;
 use slint::platform::{
-    Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent as UiEvent,
+    Clipboard, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent as UiEvent,
 };
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window};
 
 /// One window's worth of interface.
@@ -26,6 +26,8 @@ pub struct UiWindow {
     size: Cell<PhysicalSize>,
     needs_redraw: Cell<bool>,
     pointer: Cell<LogicalPosition>,
+    /// Modifier keys that are physically held down.
+    held: Cell<ModifiersState>,
 }
 
 impl UiWindow {
@@ -39,6 +41,7 @@ impl UiWindow {
             size: Cell::new(PhysicalSize::new(size.width, size.height)),
             needs_redraw: Cell::new(true),
             pointer: Cell::default(),
+            held: Cell::default(),
             window,
         });
         ui.slint.dispatch_event(UiEvent::ScaleFactorChanged {
@@ -81,6 +84,37 @@ impl UiWindow {
         self.slint.dispatch_event(event);
     }
 
+    /// Types a menu shortcut into the interface, so that a text field gets the
+    /// first chance at things like undo.
+    pub fn send_shortcut(&self, key: &str, shift: bool, alt: bool) {
+        let held = self.held.get();
+        let wanted = [
+            (
+                Key::Control,
+                true,
+                if cfg!(target_os = "macos") { held.super_key() } else { held.control_key() },
+            ),
+            (Key::Shift, shift, held.shift_key()),
+            (Key::Alt, alt, held.alt_key()),
+        ];
+        let set = |key: Key, down: bool| {
+            let text = key.into();
+            self.send(if down {
+                UiEvent::KeyPressed { text }
+            } else {
+                UiEvent::KeyReleased { text }
+            });
+        };
+        for (key, wanted, _) in wanted {
+            set(key, wanted);
+        }
+        self.send(UiEvent::KeyPressed { text: key.into() });
+        self.send(UiEvent::KeyReleased { text: key.into() });
+        for (key, _, held) in wanted {
+            set(key, held);
+        }
+    }
+
     /// Passes a window event on to the interface.
     pub fn handle(&self, event: &WindowEvent) {
         let position = self.pointer.get();
@@ -88,6 +122,7 @@ impl UiWindow {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.send(UiEvent::ScaleFactorChanged { scale_factor: *scale_factor as f32 });
             }
+            WindowEvent::ModifiersChanged(now) => self.held.set(now.state()),
             WindowEvent::Focused(active) => self.send(UiEvent::WindowActiveChanged(*active)),
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(self.window.scale_factor());
@@ -197,6 +232,9 @@ impl WindowAdapterInternal for UiWindow {
             MouseCursorInner::BuiltIn(Shape::Crosshair) => CursorIcon::Crosshair,
             MouseCursorInner::BuiltIn(Shape::EwResize) => CursorIcon::EwResize,
             MouseCursorInner::BuiltIn(Shape::NsResize) => CursorIcon::NsResize,
+            MouseCursorInner::BuiltIn(Shape::NwseResize) => CursorIcon::NwseResize,
+            MouseCursorInner::BuiltIn(Shape::NeswResize) => CursorIcon::NeswResize,
+            MouseCursorInner::BuiltIn(Shape::Alias) => CursorIcon::Alias,
             MouseCursorInner::BuiltIn(Shape::Move) => CursorIcon::Move,
             MouseCursorInner::BuiltIn(Shape::Grab) => CursorIcon::Grab,
             MouseCursorInner::BuiltIn(Shape::Grabbing) => CursorIcon::Grabbing,
@@ -210,7 +248,18 @@ impl WindowAdapterInternal for UiWindow {
 
 /// Hands Slint the window we already created.
 pub struct UiPlatform {
-    pub window: RefCell<Option<Rc<UiWindow>>>,
+    window: RefCell<Option<Rc<UiWindow>>>,
+    clipboard: RefCell<Option<arboard::Clipboard>>,
+}
+
+impl UiPlatform {
+    pub fn new(window: Rc<UiWindow>) -> Self {
+        // Without a clipboard everything but copy and paste still works.
+        Self {
+            window: RefCell::new(Some(window)),
+            clipboard: RefCell::new(arboard::Clipboard::new().ok()),
+        }
+    }
 }
 
 impl Platform for UiPlatform {
@@ -218,6 +267,21 @@ impl Platform for UiPlatform {
         match self.window.borrow_mut().take() {
             Some(window) => Ok(window),
             None => Err("only one window is supported so far".into()),
+        }
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if let (Clipboard::DefaultClipboard, Some(system)) =
+            (clipboard, self.clipboard.borrow_mut().as_mut())
+        {
+            let _ = system.set_text(text);
+        }
+    }
+
+    fn clipboard_text(&self, clipboard: Clipboard) -> Option<String> {
+        match clipboard {
+            Clipboard::DefaultClipboard => self.clipboard.borrow_mut().as_mut()?.get_text().ok(),
+            _ => None,
         }
     }
 }

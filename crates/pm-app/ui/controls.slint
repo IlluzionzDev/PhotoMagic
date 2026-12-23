@@ -1,45 +1,42 @@
 import { Theme } from "theme.slint";
 
-export struct Adjustment {
+export struct SliderRow {
+    // A heading to show above this row, if any.
+    title: string,
     label: string,
-    value: float,
-    minimum: float,
-    maximum: float,
-    decimals: int,
+    text: string,
+    position: float,
+    origin: float,
+    changed: bool,
+    selected: bool,
 }
 
-// Drag anywhere on the row, scroll over it, or double-click to reset.
+// Drag anywhere on the row, scroll over it, double-click to reset, or click the
+// number to type one.
 export component AdjustmentSlider inherits Rectangle {
-    in property <Adjustment> data;
-    callback changed(float);
+    in property <SliderRow> data;
+    callback grab;
+    callback slide(float);
+    callback let-go;
+    callback scrolled(float);
+    callback reset;
+    callback typed(string);
+    callback finished-typing;
 
-    private property <float> range: data.maximum - data.minimum;
     private property <length> inset: 14px;
     private property <length> span: self.width - 2 * inset;
-    private property <length> zero: inset + span * ((0 - data.minimum) / range);
-    private property <length> handle: inset + span * ((data.value - data.minimum) / range);
-    private property <float> grabbed-value;
+    private property <length> handle: inset + span * data.position;
+    private property <length> zero: inset + span * data.origin;
+    private property <bool> typing;
 
     height: 36px;
-
-    function set(value: float) {
-        root.changed(clamp(value, data.minimum, data.maximum));
-    }
+    background: data.selected ? #2c2c2c : transparent;
 
     Text {
         x: root.inset;
         y: 5px;
         text: data.label;
-        color: touch.has-hover || touch.pressed ? Theme.bright : Theme.text;
-        font-size: Theme.body;
-    }
-    Text {
-        x: root.width - self.width - root.inset;
-        y: 5px;
-        text: (data.value > 0 ? "+" : "") + (data.decimals > 0
-            ? round(data.value * 100) / 100
-            : round(data.value));
-        color: data.value == 0 ? Theme.quiet : Theme.bright;
+        color: touch.has-hover || touch.pressed || data.selected ? Theme.bright : Theme.text;
         font-size: Theme.body;
     }
     Rectangle {
@@ -49,7 +46,7 @@ export component AdjustmentSlider inherits Rectangle {
         height: 2px;
         background: Theme.track;
     }
-    Rectangle {
+    if data.changed: Rectangle {
         x: min(root.zero, root.handle);
         y: 26px;
         width: abs(root.handle - root.zero);
@@ -67,19 +64,67 @@ export component AdjustmentSlider inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: ew-resize;
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down) {
-                root.grabbed-value = data.value;
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.grab();
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.let-go();
+                }
             }
         }
         // Relative dragging: grabbing the row never makes the value jump.
-        moved => {
-            root.set(root.grabbed-value
-                + (self.mouse-x - self.pressed-x) / root.span * root.range);
-        }
-        double-clicked => { root.changed(0); }
+        moved => { root.slide((self.mouse-x - self.pressed-x) / root.span); }
+        double-clicked => { root.reset(); }
         scroll-event(event) => {
-            root.set(data.value + event.delta-y / 1px * root.range / 2000);
+            root.scrolled(event.delta-y / 1px / 2000);
             accept
+        }
+    }
+    if !root.typing: Text {
+        x: root.width - self.width - root.inset;
+        y: 5px;
+        text: data.text;
+        color: data.changed ? Theme.bright : Theme.quiet;
+        font-size: Theme.body;
+        TouchArea {
+            x: -10px;
+            width: parent.width + 20px;
+            mouse-cursor: text;
+            clicked => { root.typing = true; }
+        }
+    }
+    if root.typing: Rectangle {
+        x: root.width - self.width - 8px;
+        y: 2px;
+        width: 64px;
+        height: 20px;
+        background: Theme.line;
+        border-radius: 3px;
+        input := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: 100%;
+            text: data.text;
+            color: Theme.bright;
+            font-size: Theme.body;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            single-line: true;
+            init => { self.focus(); self.select-all(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.typing = false;
+                    root.finished-typing();
+                    return accept;
+                }
+                reject
+            }
+            accepted => {
+                root.typed(self.text);
+                root.typing = false;
+                root.finished-typing();
+            }
+            changed has-focus => { if (!self.has-focus) { root.typing = false; } }
         }
     }
 }
@@ -99,17 +144,109 @@ export component PanelTitle inherits Rectangle {
 export component TextButton inherits Rectangle {
     in property <string> text;
     in property <bool> active;
+    in property <bool> enabled: true;
+    // Stands out from the ones around it.
+    in property <bool> primary;
     callback clicked;
     width: label.preferred-width + 24px;
     height: 26px;
     border-radius: 4px;
-    background: active ? #4a4a4a : touch.has-hover ? #3a3a3a : transparent;
+    background: !enabled ? transparent
+        : primary ? (touch.has-hover ? #6a6a6a : #585858)
+        : active ? #4a4a4a
+        : touch.has-hover ? #3a3a3a
+        : transparent;
     label := Text {
         text: root.text;
-        color: root.active ? Theme.bright : Theme.text;
+        color: !root.enabled ? #5c5c5c : root.active || root.primary ? Theme.bright : Theme.text;
         font-size: Theme.body;
     }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A round arrow, for turning the photo. Drawn, because many fonts lack one.
+export component TurnButton inherits Rectangle {
+    in property <bool> clockwise;
+    callback clicked;
+    width: 30px;
+    height: 26px;
+    border-radius: 4px;
+    background: touch.has-hover ? #3a3a3a : transparent;
+    Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+        commands: root.clockwise
+            ? "M 13.5 8 A 5.5 5.5 0 1 1 11.5 3.8 M 12.2 0.8 L 12.2 4.4 L 8.6 4.4"
+            : "M 2.5 8 A 5.5 5.5 0 1 0 4.5 3.8 M 3.8 0.8 L 3.8 4.4 L 7.4 4.4";
+    }
     touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// A button that opens a short list. It never takes the keyboard, so shortcuts
+// keep working after choosing something.
+export component Choice inherits Rectangle {
+    in property <[string]> model;
+    in property <int> current;
+    callback chosen(int);
+
+    private property <length> line: 26px;
+    min-width: 90px;
+    height: 26px;
+    border-radius: 4px;
+    background: touch.has-hover ? #505050 : #444444;
+    Text {
+        x: 10px;
+        width: parent.width - 30px;
+        text: root.model[root.current];
+        color: Theme.bright;
+        overflow: elide;
+    }
+    Path {
+        x: parent.width - 18px;
+        width: 8px;
+        height: 5px;
+        viewbox-width: 8;
+        viewbox-height: 5;
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+        commands: "M 0.5 0.5 L 4 4.5 L 7.5 0.5";
+    }
+    touch := TouchArea { clicked => { list.show(); } }
+    list := PopupWindow {
+        y: root.height + 2px;
+        width: root.width;
+        height: root.line * root.model.length + 8px;
+        Rectangle {
+            background: #3a3a3a;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #5a5a5a;
+            for name[index] in root.model: Rectangle {
+                x: 4px;
+                y: 4px + index * root.line;
+                width: parent.width - 8px;
+                height: root.line;
+                border-radius: 3px;
+                background: item.has-hover ? #5a5a5a : transparent;
+                Text {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: name;
+                    overflow: elide;
+                    color: index == root.current ? Theme.bright : Theme.text;
+                    font-weight: index == root.current ? 700 : 400;
+                }
+                item := TouchArea { clicked => { root.chosen(index); } }
+            }
+        }
+    }
 }
 
 export struct Handle { x: float, y: float }
@@ -120,6 +257,7 @@ export component CurveEditor inherits Rectangle {
     in property <[Handle]> handles;
     callback press(float, float);
     callback drag(float, float);
+    callback let-go;
     callback remove(float, float);
 
     background: #1e1e1e;
@@ -156,13 +294,66 @@ export component CurveEditor inherits Rectangle {
     touch := TouchArea {
         mouse-cursor: crosshair;
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                root.press(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.press(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    root.let-go();
+                }
             }
         }
         moved => { root.drag(self.mouse-x / self.width, 1 - self.mouse-y / self.height); }
         double-clicked => {
             root.remove(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
         }
+    }
+}
+
+export struct Frame { x: length, y: length, width: length, height: length }
+
+// The crop frame drawn over the photo. Input is handled by the photo area.
+export component CropFrame inherits Rectangle {
+    in property <Frame> frame;
+    private property <color> shade: #000000a8;
+    private property <length> right: frame.x + frame.width;
+    private property <length> bottom: frame.y + frame.height;
+    clip: true;
+
+    Rectangle { x: 0; y: 0; width: 100%; height: max(0px, frame.y); background: shade; }
+    Rectangle { x: 0; y: root.bottom; width: 100%; height: max(0px, root.height - self.y); background: shade; }
+    Rectangle { x: 0; y: frame.y; width: max(0px, frame.x); height: frame.height; background: shade; }
+    Rectangle { x: root.right; y: frame.y; width: max(0px, root.width - self.x); height: frame.height; background: shade; }
+
+    Rectangle {
+        x: frame.x;
+        y: frame.y;
+        width: frame.width;
+        height: frame.height;
+        border-width: 1px;
+        border-color: #ffffffd0;
+        for i in 2: Rectangle {
+            x: parent.width * (i + 1) / 3;
+            width: 1px;
+            background: #ffffff50;
+        }
+        for i in 2: Rectangle {
+            y: parent.height * (i + 1) / 3;
+            height: 1px;
+            background: #ffffff50;
+        }
+    }
+    // Corner and edge handles.
+    for at in [
+        { x: 0.0, y: 0.0 }, { x: 0.5, y: 0.0 }, { x: 1.0, y: 0.0 }, { x: 0.0, y: 0.5 },
+        { x: 1.0, y: 0.5 }, { x: 0.0, y: 1.0 }, { x: 0.5, y: 1.0 }, { x: 1.0, y: 1.0 },
+    ]: Rectangle {
+        width: at.x == 0.5 ? 22px : 10px;
+        height: at.y == 0.5 ? 22px : 10px;
+        x: frame.x + frame.width * at.x - self.width / 2;
+        y: frame.y + frame.height * at.y - self.height / 2;
+        border-radius: 2px;
+        background: #f4f4f4;
+        border-width: 1px;
+        border-color: #00000060;
     }
 }
