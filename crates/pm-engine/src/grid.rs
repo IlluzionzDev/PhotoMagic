@@ -46,6 +46,13 @@ impl GridLayout {
         (index < count).then_some(index)
     }
 
+    /// Where a photo of the given aspect ratio sits, centred in its cell.
+    fn fitted(&self, index: usize, aspect: f32) -> [f32; 4] {
+        let [x, y, w, h] = self.rect(index);
+        let (width, height) = (w.min(h * aspect), h.min(w / aspect));
+        [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height]
+    }
+
     fn rect(&self, index: usize) -> [f32; 4] {
         let (row, column) = (index / self.columns, index % self.columns);
         [
@@ -122,6 +129,8 @@ pub struct ThumbnailGrid {
     atlas: wgpu::Texture,
     group: wgpu::BindGroup,
     slots: Slots,
+    /// Width over height of the photo in each atlas layer.
+    aspects: Vec<f32>,
 }
 
 const MAX_CELLS: usize = 4096;
@@ -200,6 +209,7 @@ impl ThumbnailGrid {
             atlas,
             group,
             slots: Slots::new(capacity as usize),
+            aspects: vec![1.5; capacity as usize],
             display,
             gpu: gpu.clone(),
         }
@@ -209,14 +219,16 @@ impl ThumbnailGrid {
         self.slots.layers.contains_key(&index)
     }
 
-    /// Stores a `THUMB`-square RGBA thumbnail, replacing the stalest one.
-    pub fn insert(&mut self, index: usize, rgba: &[u8]) {
+    /// Stores a `THUMB`-square RGBA thumbnail, replacing the stalest one. The
+    /// photo fills the square; `aspect` is its true width over height.
+    pub fn insert(&mut self, index: usize, rgba: &[u8], aspect: f32) {
         if self.has(index) || rgba.len() != (THUMB * THUMB * 4) as usize {
             return;
         }
         let Some(layer) = self.slots.claim(index) else {
             return;
         };
+        self.aspects[layer as usize] = aspect;
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
@@ -255,7 +267,10 @@ impl ThumbnailGrid {
                 let layer = self.slots.see(index);
                 blank += usize::from(layer.is_none());
                 Cell {
-                    rect: layout.rect(index),
+                    rect: match layer {
+                        Some(layer) => layout.fitted(index, self.aspects[layer as usize]),
+                        None => layout.rect(index),
+                    },
                     layer: layer.unwrap_or(NOT_LOADED),
                     state: u32::from(selected == Some(index)),
                 }
@@ -327,6 +342,16 @@ mod tests {
         assert!(range.len() < 80, "{range:?}");
         let end = layout.content_height(50_000) - 1300.0;
         assert_eq!(layout.visible(50_000, end, 1300.0).end, 50_000);
+    }
+
+    #[test]
+    fn portrait_photos_keep_their_shape_inside_the_cell() {
+        let layout = GridLayout::new(1700.0, 220.0, 12.0);
+        let cell = layout.rect(7);
+        let [x, y, w, h] = layout.fitted(7, 2.0 / 3.0);
+        assert!((w / h - 2.0 / 3.0).abs() < 1e-3);
+        assert!(x > cell[0] && x + w < cell[0] + cell[2]);
+        assert!((y, h) == (cell[1], cell[3]));
     }
 
     #[test]

@@ -241,7 +241,7 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
     let timings = Timings::collect(600, |i| {
         let scroll = (i as f32 * step) % end;
         for index in layout.visible(COUNT, scroll, size.1 as f32) {
-            grid.insert(index, &thumbs[index % thumbs.len()]);
+            grid.insert(index, &thumbs[index % thumbs.len()], 1.5);
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         blank += grid.render(&mut encoder, &layout, COUNT, Some(3), scroll, target, size);

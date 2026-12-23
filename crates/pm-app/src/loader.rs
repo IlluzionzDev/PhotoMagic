@@ -14,7 +14,7 @@ use pm_raw::{PhotoInfo, Preview, RawFile};
 pub enum Loaded {
     Preview { index: usize, preview: PreviewImage, info: PhotoInfo },
     Photo { index: usize, photo: Box<Photo>, millis: f32 },
-    Thumbnail { index: usize, rgba: Vec<u8> },
+    Thumbnail { index: usize, rgba: Vec<u8>, aspect: f32 },
     Failed { index: usize, reason: String },
 }
 
@@ -55,8 +55,8 @@ impl Loader {
                         loop {
                             let next = queue.lock().expect("queue lock").pop();
                             let Some((index, path)) = next else { break };
-                            if let Ok(rgba) = thumbnail(&path) {
-                                done(Loaded::Thumbnail { index, rgba });
+                            if let Ok((rgba, aspect)) = thumbnail(&path) {
+                                done(Loaded::Thumbnail { index, rgba, aspect });
                             }
                         }
                     }
@@ -109,10 +109,32 @@ fn load(develop: &Develop, index: usize, path: &Path, report: &impl Fn(Loaded)) 
     Ok(())
 }
 
-fn thumbnail(path: &Path) -> Result<Vec<u8>> {
+/// An upright thumbnail, and the photo's true width over height.
+fn thumbnail(path: &Path) -> Result<(Vec<u8>, f32)> {
     let file = RawFile::open(path)?;
     let Some(preview) = file.preview()? else { anyhow::bail!("no preview") };
-    Ok(shrink(&preview))
+    let turns = file.quarter_turns();
+    let aspect = preview.width as f32 / preview.height as f32;
+    let aspect = if turns % 2 == 1 { 1.0 / aspect } else { aspect };
+    Ok((turned(&shrink(&preview), THUMB as usize, turns), aspect))
+}
+
+/// Turns a square image clockwise by quarter turns.
+fn turned(rgba: &[u8], size: usize, turns: u32) -> Vec<u8> {
+    let last = size - 1;
+    (0..size * size)
+        .flat_map(|i| {
+            let (x, y) = (i % size, i / size);
+            let (x, y) = match turns {
+                1 => (y, last - x),
+                2 => (last - x, last - y),
+                3 => (last - y, x),
+                _ => (x, y),
+            };
+            let at = (y * size + x) * 4;
+            [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+        })
+        .collect()
 }
 
 /// Scales a preview to fill a square atlas layer. The grid stretches it back.
@@ -143,6 +165,17 @@ fn shrink(preview: &Preview) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_is_clockwise() {
+        // Top left, top right, bottom left, bottom right.
+        let image: Vec<u8> = [1, 2, 3, 4].iter().flat_map(|v| [*v; 4]).collect();
+        let corners = |turns| turned(&image, 2, turns).into_iter().step_by(4).collect::<Vec<_>>();
+        assert_eq!(corners(0), [1, 2, 3, 4]);
+        assert_eq!(corners(1), [3, 1, 4, 2]);
+        assert_eq!(corners(2), [4, 3, 2, 1]);
+        assert_eq!(corners(3), [2, 4, 1, 3]);
+    }
 
     #[test]
     fn shrinking_keeps_the_average_colour() {

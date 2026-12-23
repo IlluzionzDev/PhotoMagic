@@ -19,7 +19,8 @@ use app::App;
 
 /// Things that wake the event loop from outside.
 pub enum Wake {
-    Loaded(loader::Loaded),
+    /// Background results are waiting in the app's queue.
+    Loaded,
     Menu(menu::Command),
 }
 

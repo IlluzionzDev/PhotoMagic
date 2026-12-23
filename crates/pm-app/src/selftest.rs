@@ -174,8 +174,38 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     app.screenshot()?.save(folder.join("7-zoomed.png"))?;
     key(app, "z");
 
-    // Scroll a 50,000-cell grid through the real window.
+    // The library, with the folder's own thumbnails.
     key(app, "g");
+    let start = Instant::now();
+    loop {
+        app.idle()?;
+        app.model.borrow_mut().dirty = true;
+        app.draw()?;
+        if app.blank_cells == 0 {
+            break;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(10), "thumbnails did not load");
+    }
+    println!(
+        "library: first screen of thumbnails in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    app.screenshot()?.save(folder.join("6-library.png"))?;
+    if app.model.borrow().files.len() > 5 {
+        // The second cell of the second row, then back with a double click.
+        let (cell, columns) = {
+            let model = app.model.borrow();
+            let layout = model.grid_layout();
+            let unit = |v: f32| v / model.scale;
+            let at = (unit(layout.cell.0 * 1.5 + layout.gap * 2.0), unit(layout.cell.1 * 1.5));
+            (at, layout.columns)
+        };
+        click(app, app.ui.get_photo_x() + cell.0, app.ui.get_photo_y() + cell.1)?;
+        println!("library: clicked photo {}, showing {}", columns + 1, app.model.borrow().index);
+        ensure!(app.model.borrow().index == columns + 1, "clicking chose the wrong photo");
+    }
+
+    // Scroll a 50,000-cell grid through the real window.
     app.model.borrow_mut().grid_count = 50_000;
     app.draw()?;
     let (layout, height) = {
@@ -194,7 +224,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
             app.ui_window.send(UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -90.0 });
             let scroll = app.model.borrow().scroll;
             for index in layout.visible(50_000, scroll, height) {
-                app.grid.insert(index, &thumb);
+                app.grid.insert(index, &thumb, 1.5);
             }
             app.draw()?;
             app.wait_for_frame();
@@ -208,7 +238,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     );
     ensure!(app.model.borrow().scroll > 1000.0, "scrolling did not move the grid");
     grid.report();
-    app.screenshot()?.save(folder.join("6-grid.png"))?;
+    app.screenshot()?.save(folder.join("8-grid.png"))?;
 
     if let Some(mb) = pm_engine::memory_in_use_mb() {
         println!("memory in use {mb} MB, with three 24 MP photos on the GPU");

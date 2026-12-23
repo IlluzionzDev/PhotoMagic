@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -56,6 +57,7 @@ pub struct App {
     pub grid: ThumbnailGrid,
     pub blank_cells: usize,
     loader: Loader,
+    results: Receiver<Loaded>,
     pub ui: ui::App,
     pub ui_window: Rc<UiWindow>,
     ui_texture: wgpu::Texture,
@@ -65,6 +67,7 @@ pub struct App {
     entries: HashMap<usize, Entry>,
     requested: Vec<usize>,
     last_frame: Option<wgpu::SubmissionIndex>,
+    launched: bool,
     /// A full-resolution texture waiting for its next photo.
     spare_detail: Option<wgpu::Texture>,
     shown_at: Instant,
@@ -141,10 +144,12 @@ impl App {
         ui.show()?;
 
         let develop = Arc::new(Develop::new(&gpu, display));
+        let (send, results) = channel();
         let loader = Loader::new(develop.clone(), {
             let proxy = proxy.clone();
             move |loaded| {
-                let _ = proxy.send_event(Wake::Loaded(loaded));
+                let _ = send.send(loaded);
+                let _ = proxy.send_event(Wake::Loaded);
             }
         });
         let model = Rc::new(RefCell::new(Model::new(find_photos(paths))));
@@ -167,6 +172,7 @@ impl App {
             entries: HashMap::new(),
             requested: Vec::new(),
             last_frame: None,
+            launched: false,
             spare_detail: None,
             shown_at: Instant::now(),
             last_input: None,
@@ -180,6 +186,7 @@ impl App {
             config,
             develop,
             loader,
+            results,
             ui,
             ui_window,
             model,
@@ -283,7 +290,8 @@ impl App {
             Wake::Menu(Command::Library) => self.model.borrow_mut().show_grid(true),
             Wake::Menu(Command::Develop) => self.model.borrow_mut().show_grid(false),
             Wake::Menu(Command::Reset) => self.model.borrow_mut().reset(),
-            Wake::Loaded(loaded) => self.loaded(loaded),
+            // Waking is enough: `idle` runs next and empties the queue.
+            Wake::Loaded => {}
         }
         Ok(())
     }
@@ -306,8 +314,8 @@ impl App {
                 }
                 index
             }
-            Loaded::Thumbnail { index, rgba } => {
-                self.grid.insert(index, &rgba);
+            Loaded::Thumbnail { index, rgba, aspect } => {
+                self.grid.insert(index, &rgba, aspect);
                 let mut model = self.model.borrow_mut();
                 model.dirty |= model.grid_view;
                 return;
@@ -481,6 +489,11 @@ impl App {
         if let Some(frame) = frame {
             self.window.pre_present_notify();
             self.gpu.queue.present(frame);
+            if !std::mem::replace(&mut self.launched, true)
+                && std::env::var_os("PM_TRACE").is_some()
+            {
+                eprintln!("first frame");
+            }
         }
         self.update_labels();
         Ok(())
@@ -586,6 +599,9 @@ impl App {
     /// Runs when there are no more events. Decides when to wake next.
     pub fn idle(&mut self) -> Result<Next> {
         slint::platform::update_timers_and_animations();
+        while let Ok(loaded) = self.results.try_recv() {
+            self.loaded(loaded);
+        }
         self.act()?;
         let detail_due = self.add_detail();
         if let Some(histogram) = self.histogram.poll() {
