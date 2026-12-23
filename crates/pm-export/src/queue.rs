@@ -5,9 +5,9 @@ use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
 use pm_edit::Settings;
-use pm_engine::{Gpu, StillRenderer, release_freed_memory};
+use pm_engine::{Develop, Gpu, StillRenderer, release_freed_memory};
 
-use crate::{ColourSpace, ExportOptions, export};
+use crate::{ExportOptions, export};
 
 pub struct Job {
     pub source: PathBuf,
@@ -30,23 +30,17 @@ pub struct Exporter {
 }
 
 impl Exporter {
-    pub fn new(gpu: &Gpu, done: impl Fn(Outcome) + Send + 'static) -> Self {
+    pub fn new(gpu: &Gpu, develop: Arc<Develop>, done: impl Fn(Outcome) + Send + 'static) -> Self {
         let (jobs, incoming) = channel::<(usize, Job)>();
         let round = Arc::new(AtomicUsize::new(0));
         let (gpu, current) = (gpu.clone(), round.clone());
         std::thread::spawn(move || {
-            // Built when first needed, then kept for the next photo.
-            let mut renderer: Option<(ColourSpace, StillRenderer)> = None;
+            let renderer = StillRenderer::new(&gpu, develop);
             for (round, Job { source, settings, options }) in incoming {
                 if round != current.load(Ordering::Relaxed) {
                     continue;
                 }
-                let (_, ready) =
-                    renderer.take_if(|(space, _)| *space == options.space).unwrap_or_else(|| {
-                        (options.space, StillRenderer::new(&gpu, options.space.into()))
-                    });
-                let result = export(&ready, &source, &settings, &options);
-                renderer = Some((options.space, ready));
+                let result = export(&renderer, &source, &settings, &options);
                 release_freed_memory();
                 done(Outcome { source, result });
             }

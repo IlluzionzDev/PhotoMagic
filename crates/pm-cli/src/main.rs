@@ -1,17 +1,20 @@
 //! PhotoMagic without a window. Run `pm` on its own for the list of commands.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
 use pm_catalog::{EditStore, PhotoId, data_folder};
-use pm_edit::{Canvas, Crop, Placement, Settings, WhiteBalance};
+use pm_edit::{Crop, Placement, Profile, Settings, WhiteBalance};
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Photo, Still, StillRenderer, THUMB,
-    ThumbnailGrid,
+    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Photo, Scene, Show, Still,
+    StillRenderer, THUMB, ThumbnailGrid, View,
 };
 use pm_export::{ColourSpace, ExportOptions, encode, export};
+use pm_preset::PresetLibrary;
+use pm_profile::ProfileLibrary;
 use pm_raw::{RawFile, RawPhoto};
 
 const HELP: &str = "\
@@ -21,7 +24,8 @@ pm export <raw>... --to <folder>    export JPEGs with the edits made in PhotoMag
     --p3                            Display P3 colour instead of sRGB
     --no-metadata                   leave out camera and exposure details
     --settings <file.json>          use these settings instead of the saved ones
-pm render <raw> <out.png>           a quick look, next to the camera's own version
+pm render <raw> <out.png> [settings.json]   a quick look, next to the camera's own version
+pm presets <file or folder>...      show what Lightroom presets would bring, without adding them
 pm check <raw>...                   confirm that exports match the screen
 pm bench <open|sliders|grid|export|all> <raw>...   measure speed";
 
@@ -30,7 +34,11 @@ fn main() -> Result<()> {
     let paths = |from: usize| args[from..].iter().map(PathBuf::from).collect::<Vec<_>>();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["export", ..] if args.len() > 1 => export_all(&args[1..]),
-        ["render", input, output] => render(Path::new(input), Path::new(output)),
+        ["render", input, output] => render(Path::new(input), Path::new(output), None),
+        ["render", input, output, settings] => {
+            render(Path::new(input), Path::new(output), Some(Path::new(settings)))
+        }
+        ["presets", _, ..] => presets(&paths(1)),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
@@ -40,6 +48,38 @@ fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The engine, with the user's own profiles.
+fn engine(gpu: &Gpu) -> Result<Arc<Develop>> {
+    let profiles = ProfileLibrary::open(data_folder()?.join("profiles"));
+    Ok(Arc::new(Develop::new(gpu, Arc::new(profiles))))
+}
+
+/// Settings from a file, which only has to name those that matter.
+fn settings_from(path: &Path) -> Result<Settings> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(Settings::default().with(&serde_json::from_str(&text)?))
+}
+
+/// Imports into a library that is thrown away again.
+fn presets(paths: &[PathBuf]) -> Result<()> {
+    let folder = std::env::temp_dir().join(format!("photomagic-presets-{}", std::process::id()));
+    let mut library = PresetLibrary::open(&folder);
+    let report = library.import(paths, &ProfileLibrary::open(folder.join("profiles")));
+    let _ = std::fs::remove_dir_all(&folder);
+    for id in &report.added {
+        println!("{id}");
+    }
+    println!("\n{} presets can be imported", report.added.len());
+    for (name, count) in &report.missing {
+        println!("  not supported in {count}: {name}");
+    }
+    for problem in &report.problems {
+        println!("  cannot use {}: {}", problem.file.display(), problem.reason);
+    }
+    Ok(())
 }
 
 fn export_all(args: &[String]) -> Result<()> {
@@ -55,10 +95,7 @@ fn export_all(args: &[String]) -> Result<()> {
             "--quality" => options.quality = value()?.parse().context("--quality")?,
             "--p3" => options.space = ColourSpace::DisplayP3,
             "--no-metadata" => options.metadata = false,
-            "--settings" => {
-                let text = std::fs::read_to_string(value()?)?;
-                settings = Some(serde_json::from_str::<Settings>(&text)?.sanitised());
-            }
+            "--settings" => settings = Some(settings_from(Path::new(value()?))?),
             other if other.starts_with("--") => bail!("unknown option {other}\n\n{HELP}"),
             _ => photos.push(PathBuf::from(arg)),
         }
@@ -67,10 +104,11 @@ fn export_all(args: &[String]) -> Result<()> {
         bail!("say which photos to export, and where with --to\n\n{HELP}");
     }
     let store = EditStore::open(data_folder()?.join("edits"))?;
-    let renderer = StillRenderer::new(&Gpu::headless()?, options.space.into());
+    let gpu = Gpu::headless()?;
+    let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
     let mut failed = 0;
     for photo in &photos {
-        let saved = || Ok(store.load(&PhotoId::of(photo)?)?.unwrap_or_default());
+        let saved = || Ok(store.load(&PhotoId::of(photo)?)?.unwrap_or_default().settings);
         let result = settings
             .clone()
             .map_or_else(saved, Ok)
@@ -96,16 +134,17 @@ fn area(size: (u32, u32)) -> [f32; 2] {
 /// Draws a view the way the window does, as 8-bit RGB.
 fn on_screen(
     gpu: &Gpu,
+    develop: &Develop,
     photo: &Photo,
     settings: &Settings,
-    placement: &Placement,
+    placement: Placement,
     size: (u32, u32),
 ) -> Result<Still> {
-    let develop = Develop::new(gpu, DisplaySpace::Srgb);
     let target = gpu.photo_target(size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let view = target.create_view(&Default::default());
-    develop.render(&mut encoder, photo, settings, placement, &view, size);
+    let scene =
+        Scene { photo, settings, placement, space: DisplaySpace::Srgb, show: Show::Picture };
+    develop.render(&mut encoder, &mut View::default(), &scene, &target);
     gpu.queue.submit([encoder.finish()]);
     let rgb = gpu
         .read_texture(&target)?
@@ -123,15 +162,21 @@ fn on_screen(
 }
 
 /// The whole picture, with its longest side at the given size.
-fn fitted(gpu: &Gpu, photo: &Photo, settings: &Settings, longest: u32) -> Result<Still> {
+fn fitted(
+    gpu: &Gpu,
+    develop: &Develop,
+    photo: &Photo,
+    settings: &Settings,
+    longest: u32,
+) -> Result<Still> {
     let canvas = photo.canvas(settings);
     let scale = longest as f32 / canvas.width.max(canvas.height);
     let size = ((canvas.width * scale).round() as u32, (canvas.height * scale).round() as u32);
-    on_screen(gpu, photo, settings, &Placement::fitted(canvas, area(size), 0.0), size)
+    on_screen(gpu, develop, photo, settings, Placement::fitted(canvas, area(size), 0.0), size)
 }
 
 /// Renders at 1600 pixels, next to the camera's own preview.
-fn render(input: &Path, output: &Path) -> Result<()> {
+fn render(input: &Path, output: &Path, settings: Option<&Path>) -> Result<()> {
     let gpu = Gpu::headless()?;
     let file = RawFile::open(input)?;
     let raw = file.decode()?;
@@ -139,9 +184,13 @@ fn render(input: &Path, output: &Path) -> Result<()> {
         "{:?}\n{}x{} cfa {:?} black {:?} white {:?} wb {:?} turns {}",
         raw.info, raw.width, raw.height, raw.cfa, raw.black, raw.white, raw.wb, raw.quarter_turns
     );
-    let photo = Develop::new(&gpu, DisplaySpace::Srgb).load(&raw);
+    let develop = engine(&gpu)?;
+    let photo = develop.load(&raw);
     println!("as shot {:?}", photo.as_shot());
-    let still = fitted(&gpu, &photo, &Settings::default(), 1600)?;
+    println!("lens    {}", photo.lens().unwrap_or("not measured"));
+    let mut settings = settings.map_or_else(|| Ok(Settings::default()), settings_from)?;
+    photo.measure_upright(&mut settings);
+    let still = fitted(&gpu, &develop, &photo, &settings, 1600)?;
     let ours = image::RgbImage::from_raw(still.width, still.height, still.rgb).context("size")?;
     ours.save(output)?;
     println!("ours   mean {:?}", mean(&ours));
@@ -164,9 +213,18 @@ fn everything(size: (u32, u32)) -> Settings {
         shadows: 50.0,
         whites: 10.0,
         blacks: 5.0,
+        texture: 30.0,
         clarity: 30.0,
+        dehaze: 20.0,
         vibrance: 25.0,
         curve: vec![[0.0, 0.0].into(), [0.25, 0.3].into(), [1.0, 1.0].into()],
+        profile: Some(Profile { name: "Warm print".into(), amount: 70.0 }),
+        mixer_saturation: [10.0, 10.0, 0.0, -20.0, 0.0, 30.0, 0.0, 0.0],
+        grade_shadows: [220.0, 20.0, 0.0],
+        grade_highlights: [40.0, 15.0, 0.0],
+        noise_luminance: 25.0,
+        perspective_vertical: 15.0,
+        vignette_amount: -25.0,
         crop: Some(Crop { width: 0.7, height: 0.7, ..Crop::FULL }.with_angle(3.0, size)),
         ..Default::default()
     }
@@ -179,30 +237,35 @@ fn everything(size: (u32, u32)) -> Settings {
 ///   photo before or after editing it changes the finest texture.
 fn check(files: &[PathBuf]) -> Result<()> {
     let gpu = Gpu::headless()?;
-    let renderer = StillRenderer::new(&gpu, DisplaySpace::Srgb);
+    let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
+    let develop = &renderer.develop;
     let mut bad = 0;
     for path in files {
         let raw = RawFile::open(path)?.decode()?;
         let mut photo = renderer.develop.load(&raw);
         renderer.develop.add_detail(&mut photo, None);
         for settings in [Settings::default(), everything(photo.size(0))] {
-            let still = renderer.render(&photo, &settings)?;
+            let still = renderer.render(&photo, &settings, DisplaySpace::Srgb)?;
 
             let size = (still.width.min(1600), still.height.min(1000));
             let canvas = photo.canvas(&settings);
             let middle = Placement::zoomed(canvas, area(size), 1.0, [0.5, 0.5]);
-            let screen = on_screen(&gpu, &photo, &settings, &middle, size)?;
+            let screen = on_screen(&gpu, develop, &photo, &settings, middle, size)?;
             let (left, top) = (-middle.origin[0] as usize, -middle.origin[1] as usize);
+            // Sharpening looks a little beyond each pixel, which the window cannot
+            // do along its own edges. Those are left out.
+            const EDGE: usize = 48;
             let mut exact = 0;
-            for y in 0..size.1 as usize {
-                let row = &still.rgb[((top + y) * still.width as usize + left) * 3..];
-                let shown = &screen.rgb[y * size.0 as usize * 3..][..size.0 as usize * 3];
+            for y in EDGE..size.1 as usize - EDGE {
+                let width = size.0 as usize - 2 * EDGE;
+                let row = &still.rgb[((top + y) * still.width as usize + left + EDGE) * 3..];
+                let shown = &screen.rgb[(y * size.0 as usize + EDGE) * 3..][..width * 3];
                 exact = shown.iter().zip(row).map(|(a, b)| a.abs_diff(*b)).fold(exact, u8::max);
             }
 
             let options =
                 ExportOptions { long_edge: Some(1600), quality: 95, ..Default::default() };
-            let screen = fitted(&gpu, &photo, &settings, 1600)?;
+            let screen = fitted(&gpu, develop, &photo, &settings, 1600)?;
             let file = image::load_from_memory(&encode(still, &raw.info, &options)?)?.into_rgb8();
             if file.dimensions() != (screen.width, screen.height) {
                 bail!("sizes differ: {:?}, {}x{}", file.dimensions(), screen.width, screen.height);
@@ -290,7 +353,7 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
     let gpu = Gpu::headless()?;
     let info = gpu.adapter.get_info();
     println!("{} ({:?})", info.name, info.backend);
-    let develop = Develop::new(&gpu, DisplaySpace::DisplayP3);
+    let develop = engine(&gpu)?;
     let runs = |name| section == name || section == "all";
     if runs("open") {
         bench_open(&gpu, &develop, files)?;
@@ -304,14 +367,14 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
         bench_grid(&gpu, &gpu.photo_target(SCREEN).create_view(&Default::default()), SCREEN);
     }
     if runs("export") {
-        bench_export(&gpu, files)?;
+        bench_export(&gpu, develop.clone(), files)?;
     }
     Ok(())
 }
 
 /// Exports to memory, so the disk does not colour the result.
-fn bench_export(gpu: &Gpu, files: &[PathBuf]) -> Result<()> {
-    let renderer = StillRenderer::new(gpu, DisplaySpace::Srgb);
+fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<()> {
+    let renderer = StillRenderer::new(gpu, develop);
     let mut steps: [Vec<f64>; 4] = Default::default();
     for long_edge in [None, Some(2048)] {
         for path in files.iter().cycle().take(files.len().max(8)) {
@@ -321,7 +384,7 @@ fn bench_export(gpu: &Gpu, files: &[PathBuf]) -> Result<()> {
             let decoded = lap();
             let mut photo = renderer.develop.load(&raw);
             renderer.develop.add_detail(&mut photo, None);
-            let still = renderer.render(&photo, &everything(photo.size(0)))?;
+            let still = renderer.render(&photo, &everything(photo.size(0)), DisplaySpace::Srgb)?;
             let rendered = lap();
             encode(still, &raw.info, &ExportOptions { long_edge, ..Default::default() })?;
             let encoded = lap();
@@ -388,32 +451,43 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     let target = gpu.photo_target(SCREEN);
     let target_view = target.create_view(&Default::default());
     let histogram = HistogramReader::new(gpu);
-    let canvas = Canvas::cropped(photo.size(0), None);
-    let straightened = Crop::FULL.with_angle(3.0, photo.size(0));
-    let straightened = Canvas::cropped(photo.size(0), Some(straightened));
-    let fit = Placement::fitted(canvas, area(SCREEN), 0.0);
-    let whole = Placement::zoomed(canvas, area(SCREEN), 1.0, [0.5, 0.5]);
-    let turned = Placement::zoomed(straightened, area(SCREEN), 1.0, [0.5, 0.5]);
-    for (name, view) in [("fit", fit), ("100%", whole), ("100%, straightened", turned)] {
-        Timings::collect(400, |i| {
-            let t = (i as f32 * 0.05).sin();
-            let settings = Settings {
-                exposure: t,
-                white_balance: Some(WhiteBalance { kelvin: 5500.0 + 1500.0 * t, tint: 5.0 }),
-                contrast: 30.0,
-                highlights: -100.0 * t,
-                shadows: 100.0 * t,
-                clarity: 50.0,
-                vibrance: 30.0,
-                ..Default::default()
-            };
-            let mut encoder = gpu.device.create_command_encoder(&Default::default());
-            develop.render(&mut encoder, &photo, &settings, &view, &target_view, SCREEN);
-            histogram.record(&mut encoder, &target_view, SCREEN);
-            gpu.queue.submit([encoder.finish()]);
-            gpu.wait();
-        })
-        .report(&format!("slider: {megapixels:.0} MP at {name}"), 16.0);
+    let busy = Settings {
+        white_balance: Some(WhiteBalance { kelvin: 5900.0, tint: 5.0 }),
+        contrast: 30.0,
+        clarity: 50.0,
+        noise_luminance: 30.0,
+        ..everything(photo.size(0))
+    };
+    let mut drawing = View::default();
+    // Sliders that belong to different stages, and so repeat more or less work.
+    type Move = fn(&mut Settings, f32);
+    let moves: [(&str, Move); 4] = [
+        ("exposure", |s, t| s.exposure = t),
+        ("vignette", |s, t| s.vignette_amount = 50.0 * t),
+        ("noise reduction", |s, t| s.noise_luminance = 50.0 + 40.0 * t),
+        ("perspective", |s, t| s.perspective_vertical = 50.0 * t),
+    ];
+    for (zoom, name) in [(None, "fit"), (Some(1.0), "100%")] {
+        for (slider, change) in moves {
+            Timings::collect(200, |i| {
+                let mut settings = busy.clone();
+                change(&mut settings, (i as f32 * 0.05).sin());
+                let canvas = photo.canvas(&settings);
+                let placement = match zoom {
+                    Some(zoom) => Placement::zoomed(canvas, area(SCREEN), zoom, [0.5, 0.5]),
+                    None => Placement::fitted(canvas, area(SCREEN), 0.0),
+                };
+                let space = DisplaySpace::DisplayP3;
+                let show = Show::Picture;
+                let scene = Scene { photo: &photo, settings: &settings, placement, space, show };
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                develop.render(&mut encoder, &mut drawing, &scene, &target);
+                histogram.record(&mut encoder, &target_view, SCREEN);
+                gpu.queue.submit([encoder.finish()]);
+                gpu.wait();
+            })
+            .report(&format!("{slider}: {megapixels:.0} MP at {name}"), 16.0);
+        }
     }
     if let Some(mb) = pm_engine::memory_in_use_mb() {
         println!("     memory in use {mb} MB with one {megapixels:.0} MP photo");

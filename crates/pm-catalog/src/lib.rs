@@ -6,4 +6,4 @@ mod saver;
 mod store;
 
 pub use saver::{SaveRequest, Saver};
-pub use store::{EditStore, PhotoId, data_folder, write_whole};
+pub use store::{Edit, EditStore, PhotoId, data_folder, write_whole};

@@ -70,7 +70,7 @@ pub fn export(
     let raw = RawFile::open(source)?.decode()?;
     let mut photo = renderer.develop.load(&raw);
     renderer.develop.add_detail(&mut photo, None);
-    let still = renderer.render(&photo, settings)?;
+    let still = renderer.render(&photo, settings, options.space.into())?;
     drop(photo);
     let info = raw.info.clone();
     drop(raw);

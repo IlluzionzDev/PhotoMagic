@@ -2,15 +2,16 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
-use pm_edit::Settings;
+use pm_edit::HistoryRecord;
 
-use crate::{EditStore, PhotoId};
+use crate::{Edit, EditStore, PhotoId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SaveRequest {
     pub id: PhotoId,
     pub photo: PathBuf,
-    pub settings: Settings,
+    pub edit: Edit,
+    pub history: HistoryRecord,
 }
 
 /// Saves edits on its own thread, so a slow disk never holds up the interface.
@@ -53,7 +54,9 @@ fn run(store: &EditStore, incoming: &Receiver<SaveRequest>, failed: &impl Fn(Str
             waiting.push(next);
         }
         for request in waiting {
-            if let Err(e) = store.save(&request.id, &request.photo, &request.settings) {
+            let SaveRequest { id, photo, edit, history } = &request;
+            let saved = store.save(id, photo, edit).and_then(|()| store.save_history(id, history));
+            if let Err(e) = saved {
                 failed(format!("Your edit could not be saved: {e:#}"));
             }
         }
@@ -64,6 +67,17 @@ fn run(store: &EditStore, incoming: &Receiver<SaveRequest>, failed: &impl Fn(Str
 mod tests {
     use super::*;
     use crate::store::tests::Scratch;
+    use pm_edit::Settings;
+
+    fn request(photo: &std::path::Path, contrast: f32) -> SaveRequest {
+        let settings = Settings { contrast, ..Default::default() };
+        SaveRequest {
+            id: PhotoId::of(photo).unwrap(),
+            photo: photo.to_owned(),
+            edit: Edit { settings, snapshots: Vec::new() },
+            history: HistoryRecord::default(),
+        }
+    }
 
     #[test]
     fn everything_is_on_disk_once_the_saver_is_dropped() {
@@ -73,17 +87,13 @@ mod tests {
         let saver = Saver::new(store.clone(), |message| panic!("{message}"));
         for step in 1..=50 {
             for photo in &photos {
-                saver.save(SaveRequest {
-                    id: PhotoId::of(photo).unwrap(),
-                    photo: photo.clone(),
-                    settings: Settings { contrast: step as f32, ..Default::default() },
-                });
+                saver.save(request(photo, step as f32));
             }
         }
         drop(saver);
         for photo in &photos {
             let saved = store.load(&PhotoId::of(photo).unwrap()).unwrap().unwrap();
-            assert_eq!(saved.contrast, 50.0);
+            assert_eq!(saved.settings.contrast, 50.0);
         }
     }
 
@@ -96,8 +106,7 @@ mod tests {
         std::fs::remove_dir(&folder).unwrap();
         let (send, messages) = channel();
         let saver = Saver::new(store, move |message| drop(send.send(message)));
-        let id = PhotoId::of(&photo).unwrap();
-        saver.save(SaveRequest { id, photo, settings: Settings::default() });
+        saver.save(request(&photo, 0.0));
         drop(saver);
         assert!(messages.recv().unwrap().contains("could not be saved"));
     }
