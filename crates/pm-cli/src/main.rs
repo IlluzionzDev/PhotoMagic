@@ -7,7 +7,10 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use half::f16;
 use pm_catalog::{EditReader, data_folder, smart_copy};
-use pm_edit::{Crop, Patch, Placement, Profile, Settings, WhiteBalance};
+use pm_edit::{
+    Combine, Crop, Dab, Local, Mask, Part, Patch, Placement, Profile, Settings, Shape, Stroke,
+    WhiteBalance,
+};
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
     StillRenderer, ThumbnailGrid, Tile, View,
@@ -28,7 +31,7 @@ pm render <raw> <out.png> [file]    a quick look with a preset or settings file,
                                     camera's own version
 pm presets <file or folder>...      show what Lightroom presets would bring, without adding them
 pm check <raw>...                   confirm that exports match the screen
-pm bench <open|sliders|grid|export|all> <raw>...   measure speed";
+pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,7 +44,7 @@ fn main() -> Result<()> {
         }
         ["presets", _, ..] => presets(&paths(1)),
         ["check", _, ..] => check(&paths(1)),
-        ["bench", section @ ("open" | "sliders" | "grid" | "export" | "all"), _, ..] => {
+        ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
         }
         _ => {
@@ -421,6 +424,10 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
         bench_sliders(&gpu, &develop, &raw);
         bench_sliders(&gpu, &develop, &enlarge(&raw, 8192, 5464));
     }
+    if runs("masks") {
+        let raw = RawFile::open(&files[0])?.decode()?;
+        bench_masks(&gpu, &develop, &enlarge(&raw, 8192, 5464));
+    }
     if runs("grid") {
         bench_grid(&gpu, &gpu.photo_target(SCREEN), SCREEN);
     }
@@ -550,6 +557,138 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     if let Some(mb) = pm_engine::memory_in_use_mb() {
         println!("     memory in use {mb} MB with one {megapixels:.0} MP photo");
     }
+}
+
+/// Ten masks of every kind, four of them painted with forty strokes each.
+fn ten_masks() -> Vec<Mask> {
+    let painted = |seed: usize| {
+        let stroke = |i: usize| {
+            let turn = (seed * 7 + i) as f32;
+            let dab = |j: usize| {
+                let t = j as f32 / 60.0;
+                let x = 0.5 + 0.45 * (turn * 1.7 + 2.0 * t).sin();
+                let y = 0.5 + 0.45 * (turn * 2.3 + 3.0 * t).cos();
+                Dab::new([x, y], 0.6 + 0.4 * (t * 9.0).sin())
+            };
+            Stroke {
+                size: 0.02 + 0.02 * (i % 5) as f32,
+                flow: 60.0,
+                erase: i % 8 == 7,
+                path: (0..60).map(dab).collect(),
+                ..Stroke::default()
+            }
+        };
+        Shape::Brush { strokes: (0..40).map(stroke).collect() }
+    };
+    let radial =
+        |x: f32| Shape::Radial { centre: [x, 0.5], radius: [0.3, 0.2], angle: 30.0, feather: 60.0 };
+    let light = Shape::Luminance { range: [50.0, 90.0], falloff: [20.0, 10.0] };
+    let colour = Shape::Colour { samples: vec![[0.6, -0.05, -0.1]; 3], range: 50.0 };
+    let shapes = [
+        painted(1),
+        painted(2),
+        painted(3),
+        painted(4),
+        Shape::Linear { from: [0.5, 0.1], to: [0.5, 0.5] },
+        Shape::Linear { from: [0.2, 0.9], to: [0.4, 0.6] },
+        radial(0.3),
+        radial(0.7),
+        light.clone(),
+        colour,
+    ];
+    let mask = |(i, shape): (usize, Shape)| {
+        let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let both = Part { how: Combine::Intersect, inverted: false, shape: light.clone() };
+        Mask {
+            parts: if i == 4 { vec![shape.into(), both] } else { vec![shape.into()] },
+            adjust: Local {
+                exposure: 0.4 * sign,
+                temperature: 20.0 * sign,
+                highlights: -30.0,
+                clarity: 20.0 * sign,
+                saturation: 15.0,
+                texture: 20.0 * sign,
+                sharpness: 20.0,
+                ..Local::default()
+            },
+            ..Mask::default()
+        }
+    };
+    shapes.into_iter().enumerate().map(mask).collect()
+}
+
+/// The whole of a strong edit with ten masks, while something about them moves.
+fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
+    let megapixels = f64::from(raw.width * raw.height) / 1e6;
+    let mut photo = develop.load(raw);
+    develop.add_detail(&mut photo, None);
+    gpu.wait();
+    let target = gpu.photo_target(SCREEN);
+    let target_view = target.create_view(&Default::default());
+    let histogram = HistogramReader::new(gpu);
+    let busy = Settings { masks: ten_masks(), ..everything(photo.size(0)) };
+    // What moves, and how fine the photo has to be: the settings, then the
+    // middle of the picture.
+    type Move = fn(&mut Settings, &mut [f32; 2], usize);
+    let moves: [(&str, Move); 8] = [
+        ("exposure, without masks", |s, _, i| {
+            s.masks.clear();
+            s.exposure = (i as f32 * 0.05).sin();
+        }),
+        ("exposure of the photo", |s, _, i| s.exposure = (i as f32 * 0.05).sin()),
+        ("exposure of a mask", |s, _, i| s.masks[3].adjust.exposure = (i as f32 * 0.05).sin()),
+        ("amount of a mask", |s, _, i| s.masks[5].amount = 50.0 + (i % 100) as f32),
+        ("texture of a mask", |s, _, i| s.masks[0].adjust.texture = (i % 100) as f32),
+        ("moving a gradient", |s, _, i| {
+            s.masks[4].parts[0].shape =
+                Shape::Linear { from: [0.5, 0.1], to: [0.5, 0.3 + 0.001 * i as f32] };
+        }),
+        ("painting", |s, _, i| {
+            let dab = |j: usize| {
+                Dab::new([0.2 + 0.003 * j as f32, 0.5 + 0.1 * (j as f32 * 0.1).sin()], 1.0)
+            };
+            let path = (0..=i).map(dab).collect();
+            if let Shape::Brush { strokes } = &mut s.masks[1].parts[0].shape {
+                strokes.push(Stroke { size: 0.06, path, ..Stroke::default() });
+            }
+        }),
+        ("panning", |_, middle, i| middle[0] = 0.5 + 0.2 * (i as f32 * 0.05).sin()),
+    ];
+    let mut drawing = View::default();
+    for (zoom, name) in [(None, "fit"), (Some(1.0), "100%")] {
+        for (what, change) in moves {
+            if what == "panning" && zoom.is_none() {
+                continue;
+            }
+            let mut frame = |i: usize| {
+                let mut settings = busy.clone();
+                let mut middle = [0.5; 2];
+                change(&mut settings, &mut middle, i);
+                let canvas = photo.canvas(&settings);
+                let placement = match zoom {
+                    Some(zoom) => Placement::zoomed(canvas, area(SCREEN), zoom, middle),
+                    None => Placement::fitted(canvas, area(SCREEN), 0.0),
+                };
+                let space = DisplaySpace::DisplayP3;
+                let show = Show::Picture;
+                let scene = Scene { photo: &photo, settings: &settings, placement, space, show };
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                develop.render(&mut encoder, &mut drawing, &scene, &target);
+                histogram.record(&mut encoder, &target_view, SCREEN);
+                gpu.queue.submit([encoder.finish()]);
+                gpu.wait();
+            };
+            // The first frame does whatever the last test left to do. When the masks
+            // appear, it paints them all.
+            let first = Timings::collect(1, &mut frame).at(0.0);
+            let timings = Timings::collect(80, &mut frame);
+            timings.report(&format!("{what}: {megapixels:.0} MP at {name}"), 16.0);
+            if what == "exposure of the photo" {
+                println!("     the first frame took {first:.0} ms");
+            }
+        }
+    }
+    println!("     {} MB for the picture and its masks", drawing.bytes() / 1_000_000);
 }
 
 /// Repeats a photo to stand in for a larger sensor. Copying by whole Bayer

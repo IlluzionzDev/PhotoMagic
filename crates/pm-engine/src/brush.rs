@@ -35,8 +35,10 @@ pub(crate) struct BrushMaps {
     pub buffer: Option<wgpu::Buffer>,
     /// The strokes that each map holds at the moment.
     held: Vec<Vec<Stroke>>,
-    /// Goes up whenever a map is painted in.
-    pub version: u64,
+    /// Goes up whenever something is painted.
+    paints: u32,
+    /// What it was when each map was last painted in.
+    painted: Vec<u32>,
 }
 
 /// A range of cells: left, top, right, bottom.
@@ -70,21 +72,22 @@ impl BrushMaps {
         self.size.0 * self.size.1 / 2
     }
 
-    /// Makes sure there is a map for each brush. Returns which one that is.
+    /// Makes sure there is a map for each brush. Returns which one that is, and
+    /// a number that changes whenever the map does.
     pub fn update(
         &mut self,
         develop: &Develop,
         encoder: &mut wgpu::CommandEncoder,
         brushes: &[&[Stroke]],
         half: [f64; 2],
-    ) -> Vec<u32> {
+    ) -> Vec<[u32; 2]> {
         if brushes.is_empty() {
-            *self = Self { version: self.version, ..Self::default() };
+            *self = Self { paints: self.paints, ..Self::default() };
             return Vec::new();
         }
         let size = map_size(brushes, half);
         if self.size != size {
-            *self = Self { size, version: self.version, ..Self::default() };
+            *self = Self { size, paints: self.paints, ..Self::default() };
         }
         let places = self.assign(brushes);
         self.make_room(&develop.gpu, encoder, places.iter().max().map_or(0, |p| p + 1));
@@ -97,11 +100,12 @@ impl BrushMaps {
                 self.held[*place] = brush.to_vec();
                 if let Some(region) = region {
                     self.paint(develop, encoder, *place, region, scale);
-                    self.version += 1;
+                    self.paints += 1;
+                    self.painted[*place] = self.paints;
                 }
             }
         }
-        places.into_iter().map(|p| p as u32).collect()
+        places.into_iter().map(|p| [p as u32, self.painted[p]]).collect()
     }
 
     /// Gives every brush the map that already looks most like it.
@@ -150,6 +154,7 @@ impl BrushMaps {
         }
         if self.held.len() < count {
             self.held.resize(count, Vec::new());
+            self.painted.resize(count, self.paints);
         }
     }
 

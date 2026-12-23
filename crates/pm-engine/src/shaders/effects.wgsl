@@ -16,7 +16,7 @@ struct Params {
     show: u32,              // 1 = where sharpening applies, 2 = a mask on top
     width: u32,
     flags: u32,             // 1 = sharpen, 2 = defringe, 4 = convert colours, 8 = dust
-    sharper: f32,           // how much masks can sharpen
+    sharper: f32,           // how much masks can sharpen, or 0 if none do
     limit: f32,             // how much dust has to stand out
     mask: u32,              // which one to show
     pad: u32,
@@ -24,7 +24,7 @@ struct Params {
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var photo: texture_2d<f32>;
-@group(0) @binding(2) var<storage, read_write> blurred: array<vec2u>;
+@group(0) @binding(2) var<storage, read_write> blurred: array<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
 
 fn encode(x: vec3f) -> vec3f {
@@ -63,11 +63,11 @@ fn blur(@builtin(global_invocation_id) id: vec3u) {
         sum += luma_at(vec2i(id.xy) + vec2i(i, 0), last) * w;
         weight += w;
     }
-    blurred[id.y * p.width + id.x] = vec2u(bitcast<u32>(sum / weight), 0u);
+    blurred[id.y * p.width + id.x] = sum / weight;
 }
 
 fn blurred_at(x: i32, y: i32, last: vec2i) -> f32 {
-    return bitcast<f32>(blurred[u32(clamp(y, 0, last.y)) * p.width + u32(x)].x);
+    return blurred[u32(clamp(y, 0, last.y)) * p.width + u32(x)];
 }
 
 // How much brighter than its surroundings a pixel is.
@@ -86,7 +86,7 @@ fn stands_out(rgb: vec3f, id: vec2i, last: vec2i) -> f32 {
 fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
     var detail = stands_out(rgb, id, last);
     var amount = p.sharpen.x;
-    if locals.count.x > 0u { amount += local_at(vec2u(id)).balance.w * p.sharper; }
+    if p.sharper > 0.0 { amount += local_sharpness(vec2u(id)) * p.sharper; }
     // Less than no sharpening softens.
     if amount < 0.0 { return rgb + detail * max(amount, -1.0); }
     // Low "detail" holds back strong edges, which prevents halos.

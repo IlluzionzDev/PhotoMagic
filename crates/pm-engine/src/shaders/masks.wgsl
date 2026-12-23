@@ -18,7 +18,7 @@ struct Params {
     half: vec2f,        // half the photo's size, in half diagonals
     map: vec2f,         // the size of a brush map
     map_words: u32,
-    masks: u32,
+    layer: u32,         // which four masks these are
 }
 
 struct Mask { first: u32, count: u32, inverted: u32, pad: u32 }
@@ -37,7 +37,7 @@ struct Part {
 @group(0) @binding(2) var photo: texture_2d<f32>;
 @group(0) @binding(3) var local: texture_2d<f32>;
 @group(0) @binding(4) var<uniform> p: Params;
-@group(0) @binding(5) var<storage, read> masks: array<Mask>;
+@group(0) @binding(5) var<uniform> masks: array<Mask, 4>;
 @group(0) @binding(6) var<storage, read> parts: array<Part>;
 @group(0) @binding(7) var<storage, read> samples: array<vec4f>;
 @group(0) @binding(8) var<storage, read> maps: array<u32>;
@@ -149,14 +149,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let i = min(u32(at), 254u);
         place *= mix(lens[i], lens[i + 1u], at - f32(i)).y;
     }
-    for (var layer = 0u; layer * 4u < p.masks; layer++) {
-        var v = vec4f(0.0);
-        for (var i = 0u; i < 4u && layer * 4u + i < p.masks; i++) {
-            v[i] = cover(masks[layer * 4u + i], vec2i(id.xy), place);
-        }
-        // A little noise hides the steps between bytes in wide gradients.
-        // Nothing and everything stay exactly that.
-        v += (random(id.xy, layer) - 0.5) * 0.99 / 255.0;
-        textureStore(covers, id.xy, layer, clamp(v, vec4f(0.0), vec4f(1.0)));
-    }
+    var v = vec4f(0.0);
+    for (var i = 0u; i < 4u; i++) { v[i] = cover(masks[i], vec2i(id.xy), place); }
+    // A little noise hides the steps between bytes in wide gradients. Nothing and
+    // everything stay exactly that.
+    v += (random(id.xy, p.layer) - 0.5) * 0.99 / 255.0;
+    textureStore(covers, id.xy, p.layer, clamp(v, vec4f(0.0), vec4f(1.0)));
 }

@@ -9,9 +9,19 @@ struct Local {
     tint: vec4f,        // a colour laid over it, as gains in stops
 }
 
+// Four masks at a time, one to a column. Multiplying by how much each of them
+// covers a pixel then adds them up.
+struct Four {
+    light: mat4x4f,
+    ends: mat4x4f,
+    colour: mat4x4f,
+    balance: mat4x4f,
+    tint: mat4x4f,
+}
+
 struct Locals {
-    count: vec4u,
-    masks: array<Local, 32>,
+    layers: vec4u,
+    masks: array<Four, 8>,
 }
 
 @group(0) @binding(20) var<uniform> locals: Locals;
@@ -19,18 +29,34 @@ struct Locals {
 
 fn local_at(id: vec2u) -> Local {
     var sum = Local();
-    for (var layer = 0u; layer * 4u < locals.count.x; layer++) {
+    for (var layer = 0u; layer < locals.layers.x; layer++) {
         let cover = textureLoad(covers, id, layer, 0);
-        for (var i = 0u; i < 4u && layer * 4u + i < locals.count.x; i++) {
-            let mask = locals.masks[layer * 4u + i];
-            sum.light += mask.light * cover[i];
-            sum.ends += mask.ends * cover[i];
-            sum.colour += mask.colour * cover[i];
-            sum.balance += mask.balance * cover[i];
-            sum.tint += mask.tint * cover[i];
-        }
+        if all(cover == vec4f(0.0)) { continue; }
+        sum.light += locals.masks[layer].light * cover;
+        sum.ends += locals.masks[layer].ends * cover;
+        sum.colour += locals.masks[layer].colour * cover;
+        sum.balance += locals.masks[layer].balance * cover;
+        sum.tint += locals.masks[layer].tint * cover;
     }
     return sum;
+}
+
+// Only texture and noise reduction.
+fn local_detail(id: vec2u) -> vec2f {
+    var sum = vec4f(0.0);
+    for (var layer = 0u; layer < locals.layers.x; layer++) {
+        sum += locals.masks[layer].colour * textureLoad(covers, id, layer, 0);
+    }
+    return sum.zw;
+}
+
+// Only sharpness.
+fn local_sharpness(id: vec2u) -> f32 {
+    var sum = vec4f(0.0);
+    for (var layer = 0u; layer < locals.layers.x; layer++) {
+        sum += locals.masks[layer].balance * textureLoad(covers, id, layer, 0);
+    }
+    return sum.w;
 }
 
 fn cover_of(mask: u32, id: vec2u) -> f32 {
