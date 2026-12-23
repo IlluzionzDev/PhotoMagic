@@ -175,6 +175,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "many" {
         return many_photos(app, folder);
     }
+    if part == "edit" {
+        return edit_until_killed(app);
+    }
     command(app, Command::Develop)?;
     wait_until(app, "loading the first photo", |app| app.photo_ready())?;
     screenshot(app, folder, "01-develop")?;
@@ -1009,6 +1012,30 @@ fn folders(app: &mut App) -> Result<()> {
     ensure!(app.model.borrow().query.source == source, "clicking did not go back to the folder");
     ensure!(app.model.borrow().photos.len() == count, "coming back did not find the photos");
     println!("folders: {everything} photos in all, {count} in the folder");
+    Ok(())
+}
+
+/// Keeps editing and rating, and says what should be safe by now. Another
+/// program ends this at any moment, and checks what is on disk.
+fn edit_until_killed(app: &mut App) -> Result<()> {
+    command(app, Command::Develop)?;
+    wait_until(app, "loading the first photo", |app| app.photo_ready())?;
+    let (x, y) = slider_at(app, Slider::Exposure)?;
+    for turn in 1.. {
+        let to = x + (turn as f32 * 0.7).sin() * 60.0;
+        drag(app, (x, y), (to, y))?;
+        app.model.borrow_mut().rate((turn % 5) as u8 + 1, false);
+        app.act()?;
+        app.idle()?;
+        // As long as it takes to reach for the power button.
+        std::thread::sleep(Duration::from_millis(30));
+        let model = app.model.borrow();
+        let id = model.current().context("no photo")?.0;
+        let steps = model.open_document().map_or(0, |d| d.history.steps().len());
+        println!("safe {steps} {id} {} {}", model.settings().exposure, turn % 5 + 1);
+        use std::io::Write as _;
+        std::io::stdout().flush()?;
+    }
     Ok(())
 }
 

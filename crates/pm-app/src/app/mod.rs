@@ -125,7 +125,8 @@ pub struct App {
     /// A full-resolution texture waiting for its next photo.
     spare_detail: Option<wgpu::Texture>,
     last_frame: Option<wgpu::SubmissionIndex>,
-    launched: bool,
+    /// The steps of starting up that were reached, for measuring.
+    reached: Vec<&'static str>,
     shown_at: Instant,
     last_input: Option<Instant>,
     label_updated: Instant,
@@ -297,7 +298,7 @@ impl App {
             left_photo: None,
             spare_detail: None,
             last_frame: None,
-            launched: false,
+            reached: Vec::new(),
             shown_at: Instant::now(),
             last_input: None,
             label_updated: Instant::now(),
@@ -465,6 +466,8 @@ impl App {
                     self.ui_window.resized(size.width, size.height);
                 }
             }
+            // Nothing reached the screen while the window was hidden.
+            WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::DroppedFile(path) if actions::can_import(path) => {
                 self.import(std::slice::from_ref(path));
             }
@@ -588,6 +591,11 @@ impl App {
                 self.window.request_redraw();
                 None
             }
+            Current::Timeout => {
+                self.window.request_redraw();
+                None
+            }
+            // Hidden: drawn again when the window can be seen.
             _ => None,
         };
         if let Some(frame) = &frame {
@@ -610,11 +618,13 @@ impl App {
         if let Some(frame) = frame {
             self.window.pre_present_notify();
             self.gpu.queue.present(frame);
-            if !std::mem::replace(&mut self.launched, true) && tracing() {
-                eprintln!("first frame");
-            }
+            self.reach("first frame");
         }
         if tracing() {
+            self.reach("first drawing");
+            if self.blank_cells == 0 && !self.model.borrow().photos.is_empty() {
+                self.reach("screen filled");
+            }
             self.show_timings();
         }
         Ok(())
@@ -704,6 +714,17 @@ impl App {
             _ => pictures::clear(encoder, target),
         }
         false
+    }
+
+    /// Reports a step of starting up once the GPU is done with it. This also
+    /// works while the screen is locked, when no frame can be shown.
+    fn reach(&mut self, step: &'static str) {
+        if tracing() && !self.reached.contains(&step) {
+            let submission_index = self.last_frame.clone();
+            let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index, timeout: None });
+            eprintln!("{step}");
+            self.reached.push(step);
+        }
     }
 
     fn show_timings(&mut self) {

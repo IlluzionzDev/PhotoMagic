@@ -351,6 +351,12 @@ impl Work {
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
+            // Moved already, before this import was cut short.
+            let folder_is_there = || file.parent().is_some_and(Path::is_dir);
+            if plan.handling == Handling::Move && !file.exists() && folder_is_there() {
+                self.skipped += 1;
+                continue;
+            }
             match self.copy_one(&plan, i, file) {
                 Ok(Some((arrival, original))) => {
                     self.known.contents.insert(arrival.facts.content);
