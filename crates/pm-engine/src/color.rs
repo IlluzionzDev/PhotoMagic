@@ -1,5 +1,7 @@
 //! Colour space maths. Matrices are row-major and act on column vectors.
 
+use pm_edit::WhiteBalance;
+
 pub type Mat3 = [[f64; 3]; 3];
 
 const D65: [f64; 3] = [0.95047, 1.0, 1.08883];
@@ -79,6 +81,70 @@ pub fn camera_to_work(xyz_to_cam: &[[f32; 3]; 3]) -> Mat3 {
     invert(&normalised)
 }
 
+/// The colour of a perfect radiator in CIE 1960 (u, v), after Krystek (1985).
+fn planckian(kelvin: f64) -> [f64; 2] {
+    let (t, t2) = (kelvin, kelvin * kelvin);
+    [
+        (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t2)
+            / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t2),
+        (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t2)
+            / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t2),
+    ]
+}
+
+/// The direction away from the radiator curve, towards green.
+fn towards_green(kelvin: f64) -> [f64; 2] {
+    let (a, b) = (planckian(kelvin * 0.999), planckian(kelvin * 1.001));
+    let (du, dv) = (b[0] - a[0], b[1] - a[1]);
+    let length = du.hypot(dv);
+    // Hotter is towards blue (smaller u), so this normal has v increasing.
+    [dv / length, -du / length]
+}
+
+/// Tint units per step in (u, v). The scale most RAW editors use.
+const TINT_SCALE: f64 = 3000.0;
+
+/// The XYZ colour of a light, with a luminance of 1.
+fn light_to_xyz(wb: WhiteBalance) -> [f64; 3] {
+    let kelvin = f64::from(wb.kelvin).clamp(1000.0, 50000.0);
+    let (base, green) = (planckian(kelvin), towards_green(kelvin));
+    let offset = f64::from(wb.tint) / TINT_SCALE;
+    let (u, v) = (base[0] + green[0] * offset, base[1] + green[1] * offset);
+    [1.5 * u / v, 1.0, (4.0 - u - 10.0 * v) / (2.0 * v)]
+}
+
+fn xyz_to_light(xyz: [f64; 3]) -> WhiteBalance {
+    let sum = xyz[0] + 15.0 * xyz[1] + 3.0 * xyz[2];
+    let (u, v) = (4.0 * xyz[0] / sum, 6.0 * xyz[1] / sum);
+    // The nearest point on the curve. Distance along it is smooth in mireds.
+    let distance = |mired: f64| {
+        let [a, b] = planckian(1e6 / mired);
+        (a - u).hypot(b - v)
+    };
+    let (mut low, mut high) = (20.0, 1000.0);
+    for _ in 0..80 {
+        let (a, b) = (low + (high - low) * 0.382, low + (high - low) * 0.618);
+        if distance(a) < distance(b) { high = b } else { low = a }
+    }
+    let kelvin = 1e6 / ((low + high) / 2.0);
+    let (base, green) = (planckian(kelvin), towards_green(kelvin));
+    let offset = (u - base[0]) * green[0] + (v - base[1]) * green[1];
+    WhiteBalance { kelvin: kelvin as f32, tint: (offset * TINT_SCALE) as f32 }
+}
+
+/// The light a camera was balanced for, from its channel gains.
+pub fn gains_to_light(xyz_to_cam: &[[f32; 3]; 3], gains: [f32; 3]) -> WhiteBalance {
+    let neutral = gains.map(|g| 1.0 / f64::from(g).max(1e-3));
+    xyz_to_light(apply(&invert(&xyz_to_cam.map(|row| row.map(f64::from))), neutral))
+}
+
+/// The channel gains that make a light look white, with green at 1.
+pub fn light_to_gains(xyz_to_cam: &[[f32; 3]; 3], light: WhiteBalance) -> [f32; 3] {
+    let neutral =
+        apply(&xyz_to_cam.map(|row| row.map(f64::from)), light_to_xyz(light)).map(|v| v.max(1e-3));
+    neutral.map(|v| (neutral[1] / v) as f32)
+}
+
 /// Contribution of each working-space channel to luminance.
 pub fn work_luma() -> [f64; 3] {
     work_to_xyz_d65()[1]
@@ -123,14 +189,46 @@ mod tests {
         close(red, [0.8225, 0.0332, 0.0171], 1e-3);
     }
 
+    /// Matrix for a Canon APS-C sensor.
+    const CANON: [[f32; 3]; 3] =
+        [[0.8532, -0.0701, -0.1167], [-0.4095, 1.1879, 0.2508], [-0.0797, 0.2424, 0.7010]];
+
+    #[test]
+    fn known_lights_have_the_right_temperature() {
+        // Standard illuminants: A (tungsten), D50 and D65 (daylight).
+        for (xyz, kelvin) in [([1.0985, 1.0, 0.3558], 2856.0), (D50, 5003.0), (D65, 6504.0)] {
+            let light = xyz_to_light(xyz);
+            let error = (f64::from(light.kelvin) - kelvin).abs() / kelvin;
+            assert!(error < 0.01, "{light:?} should be {kelvin}");
+        }
+        // Daylight is slightly greener than a radiator; tungsten is one.
+        assert!((5.0..15.0).contains(&xyz_to_light(D65).tint));
+        assert!(xyz_to_light([1.0985, 1.0, 0.3558]).tint.abs() < 1.0);
+    }
+
+    #[test]
+    fn temperature_and_gains_are_inverses() {
+        for (kelvin, tint) in [(2500.0, -20.0), (5200.0, 0.0), (6500.0, 12.0), (12000.0, 40.0)] {
+            let light = WhiteBalance { kelvin, tint };
+            let back = gains_to_light(&CANON, light_to_gains(&CANON, light));
+            assert!((back.kelvin / kelvin - 1.0).abs() < 0.002, "{light:?} {back:?}");
+            assert!((back.tint - tint).abs() < 0.2, "{light:?} {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_higher_temperature_warms_the_picture() {
+        let at = |kelvin| light_to_gains(&CANON, WhiteBalance { kelvin, tint: 0.0 });
+        let (cool, warm) = (at(4000.0), at(8000.0));
+        assert!(warm[0] > cool[0] && warm[2] < cool[2]);
+        // More tint means more magenta, so less green next to red and blue.
+        let magenta = light_to_gains(&CANON, WhiteBalance { kelvin: 5000.0, tint: 50.0 });
+        assert!(magenta[0] > at(5000.0)[0]);
+    }
+
     #[test]
     fn camera_white_maps_to_working_white() {
-        // Matrix for a Canon APS-C sensor.
-        let m = camera_to_work(&[
-            [0.8532, -0.0701, -0.1167],
-            [-0.4095, 1.1879, 0.2508],
-            [-0.0797, 0.2424, 0.7010],
-        ]);
+        let m = camera_to_work(&CANON);
         close(apply(&m, [1.0; 3]), [1.0; 3], 1e-9);
     }
 }

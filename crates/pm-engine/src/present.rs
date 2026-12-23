@@ -53,6 +53,14 @@ struct Params {
     ui_to_display: [[f32; 4]; 3],
     photo_rect: [f32; 4],
     surround: [f32; 4],
+    warnings: [f32; 4],
+}
+
+/// Which clipped areas to mark on the photo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Warnings {
+    pub highlights: bool,
+    pub shadows: bool,
 }
 
 /// Draws the photo and the interface into the window in one pass.
@@ -90,11 +98,13 @@ impl Presenter {
         Self { params: gpu.uniform(&Params::zeroed()), pipeline, display, gpu: gpu.clone() }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         photo: &wgpu::TextureView,
         photo_rect: [f32; 4],
+        warnings: Warnings,
         ui: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
@@ -105,6 +115,12 @@ impl Presenter {
                 ui_to_display: to_gpu(&self.display.srgb_to_display()),
                 photo_rect,
                 surround: [0.115, 0.115, 0.115, 1.0],
+                warnings: [
+                    f32::from(u8::from(warnings.highlights)),
+                    f32::from(u8::from(warnings.shadows)),
+                    0.0,
+                    0.0,
+                ],
             }),
         );
         let group = self.gpu.bind(

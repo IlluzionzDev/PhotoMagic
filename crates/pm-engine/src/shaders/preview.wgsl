@@ -4,6 +4,7 @@ struct Params {
     srgb_to_display: mat3x3f,
     to_photo_x: vec4f,
     to_photo_y: vec4f,
+    area: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -24,7 +25,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= textureDimensions(output)) { return; }
     let pixel = vec3f(vec2f(id.xy) + 0.5, 1.0);
     let uv = vec2f(dot(p.to_photo_x.xyz, pixel), dot(p.to_photo_y.xyz, pixel));
-    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
+    let outside = any(pixel.xy < p.area.xy) || any(pixel.xy > p.area.zw);
+    if outside || any(uv < vec2f(-1e-4)) || any(uv > vec2f(1.0001)) {
         textureStore(output, id.xy, vec4f(0.0));
         return;
     }

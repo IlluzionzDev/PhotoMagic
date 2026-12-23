@@ -1,8 +1,23 @@
+use serde::{Deserialize, Serialize};
+
 /// A point on the tone curve. Both axes run from 0 to 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[f32; 2]", into = "[f32; 2]")]
 pub struct CurvePoint {
     pub x: f32,
     pub y: f32,
+}
+
+impl From<[f32; 2]> for CurvePoint {
+    fn from([x, y]: [f32; 2]) -> Self {
+        Self { x, y }
+    }
+}
+
+impl From<CurvePoint> for [f32; 2] {
+    fn from(p: CurvePoint) -> Self {
+        [p.x, p.y]
+    }
 }
 
 /// The curve that changes nothing.

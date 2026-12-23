@@ -34,12 +34,10 @@ fn level(c: vec2i) -> f32 {
     return clamp((f32(textureLoad(raw, q, 0).r) - p.black[i]) * p.scale[i], -0.05, 1.0);
 }
 
-// Channels clip at different levels once balanced, which tints blown
-// highlights. Fade towards neutral as the sensor saturates.
+// Alpha records how close the sensor came to saturating, because a clipped
+// channel makes the colour meaningless. See `neutralise` in tone.wgsl.
 fn finish(rgb: vec3f, saturation: f32) -> vec4f {
-    let peak = max(rgb.x, max(rgb.y, rgb.z));
-    let neutral = mix(rgb, vec3f(peak), smoothstep(0.9, 0.99, saturation));
-    return vec4f(max(neutral, vec3f(-0.05)), 1.0);
+    return vec4f(max(rgb, vec3f(-0.05)), smoothstep(0.9, 0.99, saturation));
 }
 
 @compute @workgroup_size(8, 8)

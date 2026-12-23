@@ -1,0 +1,21 @@
+[package]
+name = "pm-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Turns edited photos into finished files"
+
+[dependencies]
+anyhow.workspace = true
+fast_image_resize.workspace = true
+image.workspace = true
+moxcms.workspace = true
+pm-edit.workspace = true
+pm-engine.workspace = true
+pm-raw.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

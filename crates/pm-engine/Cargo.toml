@@ -11,6 +11,7 @@ description = "GPU image pipeline. Knows nothing about the interface."
 anyhow.workspace = true
 bytemuck.workspace = true
 half.workspace = true
+pm-edit.workspace = true
 pm-raw.workspace = true
 pollster.workspace = true
 wgpu.workspace = true

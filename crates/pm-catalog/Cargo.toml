@@ -1,0 +1,15 @@
+[package]
+name = "pm-catalog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Where edits and app state are kept"
+
+[dependencies]
+anyhow.workspace = true
+pm-edit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

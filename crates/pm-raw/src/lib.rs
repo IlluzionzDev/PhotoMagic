@@ -44,6 +44,25 @@ pub struct PhotoInfo {
     pub shutter: Option<String>,
     pub aperture: Option<f32>,
     pub focal_length: Option<f32>,
+    pub capture: Capture,
+}
+
+/// How a photo was taken, exactly as the camera recorded it. Location, owner
+/// and serial numbers are left out on purpose, so exports cannot leak them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Capture {
+    pub make: String,
+    pub model: String,
+    /// `YYYY:MM:DD HH:MM:SS`, in the camera's local time.
+    pub taken: Option<String>,
+    /// Offset from UTC, such as `+13:00`.
+    pub utc_offset: Option<String>,
+    pub exposure_time: Option<(u32, u32)>,
+    pub aperture: Option<(u32, u32)>,
+    pub exposure_bias: Option<(i32, i32)>,
+    pub focal_length: Option<(u32, u32)>,
+    pub artist: Option<String>,
+    pub copyright: Option<String>,
 }
 
 /// An 8-bit sRGB image, used for the previews embedded in RAW files.
@@ -106,6 +125,18 @@ impl RawFile {
             shutter: exif.exposure_time.as_ref().and_then(|t| ratio(t.n, t.d)).map(shutter_text),
             aperture: exif.fnumber.as_ref().and_then(|f| ratio(f.n, f.d)),
             focal_length: exif.focal_length.as_ref().and_then(|f| ratio(f.n, f.d)),
+            capture: Capture {
+                make: meta.make.clone(),
+                model: meta.model.clone(),
+                taken: exif.date_time_original.clone(),
+                utc_offset: exif.offset_time_original.clone(),
+                exposure_time: exif.exposure_time.as_ref().map(|r| (r.n, r.d)),
+                aperture: exif.fnumber.as_ref().map(|r| (r.n, r.d)),
+                exposure_bias: exif.exposure_bias.as_ref().map(|r| (r.n, r.d)),
+                focal_length: exif.focal_length.as_ref().map(|r| (r.n, r.d)),
+                artist: exif.artist.clone(),
+                copyright: exif.copyright.clone(),
+            },
         })
     }
 
@@ -113,7 +144,8 @@ impl RawFile {
         let raw = guard(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
         })?;
-        convert(raw, self.info().unwrap_or_default())
+        // The decoder leaves `raw.orientation` unset, so take it from the metadata.
+        convert(raw, self.info().unwrap_or_default(), self.quarter_turns())
     }
 }
 
@@ -143,7 +175,7 @@ fn shutter_text(seconds: f32) -> String {
     }
 }
 
-fn convert(raw: RawImage, info: PhotoInfo) -> Result<RawPhoto> {
+fn convert(raw: RawImage, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhoto> {
     let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
         bail!("only Bayer sensors are supported so far");
     };
@@ -198,8 +230,6 @@ fn convert(raw: RawImage, info: PhotoInfo) -> Result<RawPhoto> {
         .context("no colour matrix is known for this camera")?;
     let xyz_to_cam = std::array::from_fn(|r| std::array::from_fn(|c| matrix[r * 3 + c]));
 
-    let quarter_turns = turns(raw.orientation);
-
     Ok(RawPhoto {
         width: width as u32,
         height: height as u32,
@@ -222,6 +252,13 @@ mod tests {
     fn shutter_speeds_read_naturally() {
         assert_eq!(shutter_text(1.0 / 250.0), "1/250s");
         assert_eq!(shutter_text(2.5), "2.5s");
+    }
+
+    #[test]
+    fn orientation_becomes_clockwise_turns() {
+        // The values cameras write: upright, upside down, and the two portraits.
+        let turned = [1, 3, 6, 8].map(|v| turns(rawler::Orientation::from_u16(v)));
+        assert_eq!(turned, [0, 2, 1, 3]);
     }
 
     #[test]

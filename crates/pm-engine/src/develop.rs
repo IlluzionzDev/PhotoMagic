@@ -1,63 +1,12 @@
 use bytemuck::{Pod, Zeroable};
+use half::f16;
+use pm_edit::{Canvas, Placement, Settings, WhiteBalance, curve_table};
 use pm_raw::{Preview, RawPhoto};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
 use crate::color::{self, to_gpu, vec4};
-use crate::{DisplaySpace, Gpu, curve_table};
-
-/// Everything the sliders control. All values are neutral at zero.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Settings {
-    /// Stops, from -5 to 5.
-    pub exposure: f32,
-    // The rest run from -1 to 1.
-    pub temperature: f32,
-    pub tint: f32,
-    pub contrast: f32,
-    pub highlights: f32,
-    pub shadows: f32,
-    pub whites: f32,
-    pub blacks: f32,
-    pub clarity: f32,
-    pub vibrance: f32,
-    pub saturation: f32,
-    pub curve: [f32; 256],
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            exposure: 0.0,
-            temperature: 0.0,
-            tint: 0.0,
-            contrast: 0.0,
-            highlights: 0.0,
-            shadows: 0.0,
-            whites: 0.0,
-            blacks: 0.0,
-            clarity: 0.0,
-            vibrance: 0.0,
-            saturation: 0.0,
-            curve: curve_table(&[]),
-        }
-    }
-}
-
-/// Which part of the photo is visible.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View {
-    /// Screen pixels per photo pixel, or `None` to fit the photo to the view.
-    pub zoom: Option<f32>,
-    /// The upright photo position shown at the centre, from 0 to 1.
-    pub centre: [f32; 2],
-}
-
-impl Default for View {
-    fn default() -> Self {
-        Self { zoom: None, centre: [0.5, 0.5] }
-    }
-}
+use crate::{DisplaySpace, Gpu};
 
 /// Dimensions as stored, and the turns needed to show the photo upright.
 #[derive(Clone, Copy, Debug)]
@@ -87,12 +36,14 @@ pub struct Photo {
     analysis: wgpu::TextureView,
     camera_to_work: color::Mat3,
     luma_camera: [f32; 4],
+    wb: [f32; 3],
+    xyz_to_cam: [[f32; 3]; 3],
 }
 
 impl Photo {
-    /// Size once turned upright.
-    pub fn size(&self) -> (u32, u32) {
-        self.frame.size()
+    /// Size once turned upright, plus any extra quarter turns.
+    pub fn size(&self, turns: u32) -> (u32, u32) {
+        self.frame.turned(turns).size()
     }
 
     pub fn has_detail(&self) -> bool {
@@ -104,13 +55,45 @@ impl Photo {
         self.detail.take()
     }
 
-    /// The zoom at which the whole photo just fits.
-    pub fn fit_zoom(&self, view: (u32, u32)) -> f32 {
-        self.frame.fit_zoom(view)
+    /// GPU memory in use, or needed once full resolution is added.
+    pub fn bytes(&self, with_detail: bool) -> u64 {
+        let pixels = u64::from(self.frame.width) * u64::from(self.frame.height);
+        // The mosaic, then a quarter of the pixels plus a third for its mips.
+        pixels * 2 + pixels / 4 * 8 * 4 / 3 + if with_detail { pixels * 8 } else { 0 }
+    }
+
+    /// The white balance chosen by the camera.
+    pub fn as_shot(&self) -> WhiteBalance {
+        color::gains_to_light(&self.xyz_to_cam, self.wb)
+    }
+
+    /// Channel gains relative to the camera's own white balance.
+    fn balance(&self, wanted: Option<WhiteBalance>) -> [f32; 3] {
+        let Some(light) = wanted else { return [1.0; 3] };
+        let gains = color::light_to_gains(&self.xyz_to_cam, light);
+        std::array::from_fn(|i| gains[i] / self.wb[i])
+    }
+
+    /// The white balance that would turn a colour from this photo grey.
+    fn neutral_light(&self, rgb: [f32; 3]) -> Option<WhiteBalance> {
+        if rgb.iter().any(|v| *v < 1e-4) {
+            return None;
+        }
+        let gains = std::array::from_fn(|i| self.wb[i] * rgb[1] / rgb[i]);
+        Some(color::gains_to_light(&self.xyz_to_cam, gains))
+    }
+
+    /// The whole picture, or the cropped part of it, ready to be placed.
+    pub fn canvas(&self, settings: &Settings) -> Canvas {
+        Canvas::cropped(self.size(settings.turns), settings.crop)
     }
 }
 
 impl Frame {
+    fn turned(self, turns: u32) -> Self {
+        Self { quarter_turns: (self.quarter_turns + turns) % 4, ..self }
+    }
+
     fn size(&self) -> (u32, u32) {
         if self.quarter_turns % 2 == 1 {
             (self.height, self.width)
@@ -119,28 +102,21 @@ impl Frame {
         }
     }
 
-    fn fit_zoom(&self, (width, height): (u32, u32)) -> f32 {
-        let (w, h) = self.size();
-        (width as f32 / w as f32).min(height as f32 / h as f32)
-    }
-
     /// Maps output pixels to stored photo coordinates, as two affine rows.
-    fn mapping(&self, view: &View, target: (u32, u32)) -> ([f32; 4], [f32; 4], f32) {
-        let zoom = view.zoom.unwrap_or_else(|| self.fit_zoom(target));
-        let centre = if view.zoom.is_some() { view.centre } else { [0.5, 0.5] };
+    fn mapping(&self, placement: &Placement) -> [[f32; 4]; 2] {
         let (w, h) = self.size();
-        // Upright coordinates: u = ax * x + cx, v = ay * y + cy.
-        let (ax, ay) = (1.0 / (w as f32 * zoom), 1.0 / (h as f32 * zoom));
-        let cx = centre[0] - ax * target.0 as f32 / 2.0;
-        let cy = centre[1] - ay * target.1 as f32 / 2.0;
-        // Undo the rotation to reach the stored, unrotated photo.
-        let (x, y) = match self.quarter_turns {
-            1 => ([0.0, ay, cy, 0.0], [-ax, 0.0, 1.0 - cx, 0.0]),
-            2 => ([-ax, 0.0, 1.0 - cx, 0.0], [0.0, -ay, 1.0 - cy, 0.0]),
-            3 => ([0.0, -ay, 1.0 - cy, 0.0], [ax, 0.0, cx, 0.0]),
-            _ => ([ax, 0.0, cx, 0.0], [0.0, ay, cy, 0.0]),
+        let [x, y] = placement.output_to_photo();
+        let u = x.map(|v| v / f64::from(w));
+        let v = y.map(|v| v / f64::from(h));
+        let flip = |row: [f64; 3]| [-row[0], -row[1], 1.0 - row[2]];
+        // Undo the turns to reach the stored photo.
+        let rows = match self.quarter_turns {
+            1 => [v, flip(u)],
+            2 => [flip(u), flip(v)],
+            3 => [flip(v), u],
+            _ => [u, v],
         };
-        (x, y, zoom)
+        rows.map(|row| [row[0] as f32, row[1] as f32, row[2] as f32, 0.0])
     }
 }
 
@@ -171,6 +147,7 @@ struct ToneParams {
     to_photo_y: [f32; 4],
     luma_camera: [f32; 4],
     luma_work: [f32; 4],
+    area: [f32; 4],
     balance: [f32; 4],
     light: [f32; 4],
     ends: [f32; 4],
@@ -183,6 +160,7 @@ struct PreviewParams {
     srgb_to_display: [[f32; 4]; 3],
     to_photo_x: [f32; 4],
     to_photo_y: [f32; 4],
+    area: [f32; 4],
 }
 
 /// Long side of the small copy used for local analysis.
@@ -295,7 +273,7 @@ impl Develop {
         });
         let half_size = (raw.width / 2, raw.height / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
-        let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
+        let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
         let half = gpu.texture("half", half_size, mips, wgpu::TextureFormat::Rgba16Float, usage);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.pass(
@@ -338,6 +316,8 @@ impl Develop {
             analysis,
             camera_to_work,
             luma_camera: vec4(luma_camera),
+            wb: raw.wb,
+            xyz_to_cam: raw.xyz_to_cam,
         }
     }
 
@@ -390,18 +370,24 @@ impl Develop {
         }
     }
 
+    /// Draws a preview fitted to the view, cropped like the finished photo.
     pub fn render_preview(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         preview: &PreviewImage,
+        settings: &Settings,
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        let (to_photo_x, to_photo_y, _) = preview.frame.mapping(&View::default(), size);
+        let frame = preview.frame.turned(settings.turns);
+        let canvas = Canvas::cropped(frame.size(), settings.crop);
+        let placement = Placement::fitted(canvas, [size.0 as f32, size.1 as f32], 0.0);
+        let [to_photo_x, to_photo_y] = frame.mapping(&placement);
         let params = self.gpu.uniform(&PreviewParams {
             srgb_to_display: to_gpu(&self.display.srgb_to_display()),
             to_photo_x,
             to_photo_y,
+            area: placement.bounds(),
         });
         self.pass(
             encoder,
@@ -462,24 +448,27 @@ impl Develop {
         result
     }
 
-    /// Records the merged adjustment pass for the visible area.
+    /// Records the merged adjustment pass for whatever `placement` shows.
     pub fn render(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         photo: &Photo,
         settings: &Settings,
-        view: &View,
+        placement: &Placement,
         target: &wgpu::TextureView,
         size: (u32, u32),
     ) {
-        let (to_photo_x, to_photo_y, zoom) = photo.frame.mapping(view, size);
-        let warmth = settings.temperature * 0.6;
-        // Half size is sharp enough until pixels are shown at over half scale.
-        let detail = photo.detail.as_ref().filter(|_| zoom > 0.5).map(crate::develop::view);
+        let zoom = placement.zoom;
+        let [to_photo_x, to_photo_y] = photo.frame.turned(settings.turns).mapping(placement);
+        let detail = photo.detail.as_ref().filter(|_| needs_detail(zoom)).map(view);
         let (source, level) = match &detail {
             Some(detail) => (detail, 0.0),
             None => (&photo.half, (0.5 / zoom).log2().max(0.0)),
         };
+        let sharp = detail.is_some() && !placement.canvas.is_straight();
+        let balance = photo.balance(settings.white_balance);
+        // Sliders run from -100 to 100; the shader works from -1 to 1.
+        let unit = |v: f32| v / 100.0;
         let params = ToneParams {
             camera_to_work: to_gpu(&photo.camera_to_work),
             work_to_display: to_gpu(&self.display.work_to_display()),
@@ -487,13 +476,28 @@ impl Develop {
             to_photo_y,
             luma_camera: photo.luma_camera,
             luma_work: vec4(color::work_luma()),
-            balance: [warmth.exp2(), (-settings.tint * 0.4).exp2(), (-warmth).exp2(), level],
-            light: [settings.exposure, settings.contrast, settings.highlights, settings.shadows],
-            ends: [settings.whites, settings.blacks, settings.clarity, 0.0],
-            colour: [settings.vibrance, settings.saturation, 0.0, 0.0],
+            area: placement.bounds(),
+            balance: [balance[0], balance[1], balance[2], level],
+            light: [
+                settings.exposure,
+                unit(settings.contrast),
+                unit(settings.highlights),
+                unit(settings.shadows),
+            ],
+            ends: [
+                unit(settings.whites),
+                unit(settings.blacks),
+                unit(settings.clarity),
+                f32::from(u8::from(sharp)),
+            ],
+            colour: [unit(settings.vibrance), unit(settings.saturation), 0.0, 0.0],
         };
         self.gpu.queue.write_buffer(&self.tone_params, 0, bytemuck::bytes_of(&params));
-        self.gpu.queue.write_buffer(&self.curve, 0, bytemuck::cast_slice(&settings.curve));
+        self.gpu.queue.write_buffer(
+            &self.curve,
+            0,
+            bytemuck::cast_slice(&curve_table(&settings.curve)),
+        );
         self.pass(
             encoder,
             &self.tone,
@@ -508,29 +512,82 @@ impl Develop {
             size,
         );
     }
+
+    /// Finds the white balance that makes one spot of the photo grey. `at` is in
+    /// pixels of the upright photo. Waits for the GPU, so use it for clicks only.
+    pub fn pick_neutral(
+        &self,
+        photo: &Photo,
+        turns: u32,
+        at: [f32; 2],
+    ) -> anyhow::Result<Option<WhiteBalance>> {
+        const SPOT: u32 = 6;
+        let frame = photo.frame.turned(turns);
+        let (w, h) = frame.size();
+        let (u, v) = (at[0] / w as f32, at[1] / h as f32);
+        let (x, y) = match frame.quarter_turns {
+            1 => (v, 1.0 - u),
+            2 => (1.0 - u, 1.0 - v),
+            3 => (1.0 - v, u),
+            _ => (u, v),
+        };
+        let corner = |at: f32, size: u32| {
+            let size = size / 2;
+            ((at * size as f32) as i64 - i64::from(SPOT / 2)).clamp(0, i64::from(size - SPOT))
+                as u32
+        };
+        let origin = wgpu::Origin3d {
+            x: corner(x, photo.frame.width),
+            y: corner(y, photo.frame.height),
+            z: 0,
+        };
+        let half = photo.half.texture();
+        let spot =
+            self.gpu.texture("spot", (SPOT, SPOT), 1, half.format(), Use::COPY_DST | Use::COPY_SRC);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { origin, ..half.as_image_copy() },
+            spot.as_image_copy(),
+            spot.size(),
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        let bytes = self.gpu.read_texture(&spot)?;
+        let texels: Vec<[f32; 4]> = bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|p| [0, 2, 4, 6].map(|i| f16::from_le_bytes([p[i], p[i + 1]]).to_f32()))
+            .collect();
+        // A blown-out spot has no colour left to measure.
+        if texels.iter().any(|t| t[3] > 0.01) {
+            return Ok(None);
+        }
+        let mean =
+            std::array::from_fn(|c| texels.iter().map(|t| t[c]).sum::<f32>() / texels.len() as f32);
+        Ok(photo.neutral_light(mean))
+    }
+}
+
+/// Whether a zoom shows more than the half-size image holds.
+pub fn needs_detail(zoom: f32) -> bool {
+    zoom > 0.5
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn at(rows: ([f32; 4], [f32; 4], f32), x: f32, y: f32) -> (f32, f32) {
-        let row = |r: [f32; 4]| r[0] * x + r[1] * y + r[2];
-        (row(rows.0), row(rows.1))
-    }
-
     #[test]
     fn rotated_photos_map_to_the_right_corner() {
-        let size = (300, 300);
         // Upright size is 100x150 for odd turns, so it fits at 2x with side bars.
         for (turns, corner) in [(0, (0.0, 0.0)), (1, (0.0, 1.0)), (2, (1.0, 1.0)), (3, (1.0, 0.0))]
         {
             let frame = Frame { width: 150, height: 100, quarter_turns: turns };
-            let (w, h) = frame.size();
-            let zoom = frame.fit_zoom(size);
-            let left = (300.0 - w as f32 * zoom) / 2.0;
-            let top = (300.0 - h as f32 * zoom) / 2.0;
-            let (u, v) = at(frame.mapping(&View::default(), size), left, top);
+            let canvas = Canvas::cropped(frame.size(), None);
+            let placement = Placement::fitted(canvas, [300.0, 300.0], 0.0);
+            let [left, top, ..] = placement.bounds();
+            let rows = frame.mapping(&placement);
+            let [u, v] = rows.map(|r| r[0] * left + r[1] * top + r[2]);
             assert!((u - corner.0).abs() < 1e-4 && (v - corner.1).abs() < 1e-4, "{turns}: {u} {v}");
         }
     }
