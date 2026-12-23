@@ -15,3 +15,6 @@
 *.[tT][iI][fF][fF]
 /testdata/raw/
 /out/
+
+# Part of the program, whatever the settings of this computer say.
+!/assets/lensfun/lensfun-db.xml.gz
