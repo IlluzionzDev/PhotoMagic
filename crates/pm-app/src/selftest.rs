@@ -133,6 +133,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     next_photo(app, folder)?;
     library(app, folder)?;
     saved(app)?;
+    folders(app)?;
     many_photos(app, folder)?;
     println!("self-test passed");
     Ok(())
@@ -197,6 +198,34 @@ fn sliders(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(app.model.borrow().warnings.highlights, "the keyboard did not return to the photo");
     screenshot(app, folder, "03-clipping")?;
     key(app, "j");
+
+    // Clicking somewhere else keeps what was typed.
+    click(app, x + 118.0, y - 12.0)?;
+    key(app, "7");
+    let photo = (app.ui.get_photo_x() + 40.0, app.ui.get_photo_y() + 4.0);
+    click(app, photo.0, photo.1)?;
+    ensure!(settings(app).shadows == 7.0, "clicking away lost the typed value");
+
+    // Scrolling the panel must not touch the sliders.
+    let before = settings(app);
+    let position = at(x, y);
+    app.ui_window.send(UiEvent::PointerMoved { position });
+    app.ui_window.send(UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -200.0 });
+    settle(app)?;
+    ensure!(settings(app) == before, "scrolling the panel changed a slider");
+    ensure!(slider_at(app, Slider::Shadows).1 < y - 100.0, "the panel did not scroll");
+    app.ui_window.send(UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 900.0 });
+    settle(app)?;
+
+    // White balance: W, then click the middle of the photo.
+    key(app, "w");
+    let middle = (app.ui.get_photo_width() / 2.0, app.ui.get_photo_height() / 2.0);
+    click(app, app.ui.get_photo_x() + middle.0, app.ui.get_photo_y() + middle.1)?;
+    let light = settings(app).white_balance.context("the picker did nothing")?;
+    println!("picker: {:.0} K, tint {:+.0}", light.kelvin, light.tint);
+    ensure!(app.model.borrow().tool == Tool::None, "the picker stayed on");
+    app.model.borrow_mut().use_as_shot();
+    settle(app)?;
 
     // A curve and a few more adjustments.
     {
@@ -346,6 +375,33 @@ fn saved(app: &mut App) -> Result<()> {
     ensure!(expected != Settings::default(), "there was no edit to save");
     println!("autosave: the edit on disk matches the screen");
     Ok(())
+}
+
+/// Up a level and back again, by clicking the folder panel.
+fn folders(app: &mut App) -> Result<()> {
+    let (folder, count) = {
+        let model = app.model.borrow();
+        (model.folder.clone().context("no folder")?, model.files.len())
+    };
+    let row = |app: &App, index: usize| (60.0, app.ui.get_folders_y() + 24.0 * index as f32 + 12.0);
+    let (x, y) = row(app, 0);
+    click(app, x, y)?;
+    let parent = app.model.borrow().folder.clone().context("no folder")?;
+    ensure!(Some(parent.as_path()) == folder.parent(), "the first row did not go up a level");
+    // The folders inside come after the parent and the folder itself.
+    let inside = crate::folders::list(&parent)?.folders;
+    let index = inside.iter().position(|f| *f == folder).context("the folder is not listed")?;
+    if index < 15 {
+        let (x, y) = row(app, index + 2);
+        click(app, x, y)?;
+    } else {
+        app.open(&folder, None);
+    }
+    ensure!(app.model.borrow().files.len() == count, "coming back did not find the photos");
+    wait_until(app, "finding saved edits", |app| app.model.borrow().is_edited(0))?;
+    println!("folders: up and back, {count} photos, and the edit is still there");
+    app.model.borrow_mut().show_grid(true);
+    settle(app)
 }
 
 fn many_photos(app: &mut App, folder: &Path) -> Result<()> {

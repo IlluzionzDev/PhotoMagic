@@ -65,12 +65,12 @@ export component App inherits Window {
     out property <length> photo-height: middle.height;
     // Where the self-test should click.
     out property <length> sliders-y: sliders-start.absolute-position.y;
+    out property <length> folders-y: folders-start.absolute-position.y;
     out property <length> ratio-y: ratio-box.absolute-position.y + ratio-box.height / 2;
 
     callback row-grab(int);
     callback row-drag(float);
     callback let-go;
-    callback row-scroll(int, float);
     callback row-reset(int);
     callback row-type(int, string);
     callback curve-press(float, float);
@@ -178,7 +178,7 @@ export component App inherits Window {
                         ScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
-                            VerticalLayout {
+                            folders-start := VerticalLayout {
                                 alignment: start;
                                 for folder[index] in root.folders: Rectangle {
                                     height: 24px;
@@ -347,7 +347,6 @@ export component App inherits Window {
                                     grab => { root.row-grab(root.sliders.length); }
                                     slide(by) => { root.row-drag(by); }
                                     let-go => { root.let-go(); }
-                                    scrolled(by) => { root.row-scroll(root.sliders.length, by); }
                                     reset => { root.row-reset(root.sliders.length); }
                                     typed(text) => { root.row-type(root.sliders.length, text); }
                                     finished-typing => { keys.focus(); }
@@ -373,7 +372,6 @@ export component App inherits Window {
                                         grab => { root.row-grab(index); }
                                         slide(by) => { root.row-drag(by); }
                                         let-go => { root.let-go(); }
-                                        scrolled(by) => { root.row-scroll(index, by); }
                                         reset => { root.row-reset(index); }
                                         typed(text) => { root.row-type(index, text); }
                                         finished-typing => { keys.focus(); }

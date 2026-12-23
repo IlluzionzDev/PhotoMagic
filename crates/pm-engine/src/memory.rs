@@ -23,3 +23,16 @@ pub fn memory_in_use_mb() -> Option<u64> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     None
 }
+
+/// Asks the system to take back memory that has been freed. macOS otherwise
+/// keeps it charged to us for a long time after large photos have been closed.
+pub fn release_freed_memory() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means all of them, and a goal of 0 as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}

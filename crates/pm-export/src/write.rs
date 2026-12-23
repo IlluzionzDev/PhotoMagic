@@ -155,7 +155,7 @@ mod tests {
     fn checks(width: u32, height: u32) -> Still {
         // Black and white pixels alternate, so the average light is one half.
         let rgb = (0..width * height)
-            .flat_map(|i| [if (i % width + i / width) % 2 == 0 { 255 } else { 0 }; 3])
+            .flat_map(|i| [if (i % width + i / width).is_multiple_of(2) { 255 } else { 0 }; 3])
             .collect();
         Still { width, height, rgb }
     }

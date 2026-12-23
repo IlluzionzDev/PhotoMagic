@@ -5,7 +5,7 @@ use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
 use pm_edit::Settings;
-use pm_engine::{Gpu, StillRenderer};
+use pm_engine::{Gpu, StillRenderer, release_freed_memory};
 
 use crate::{ColourSpace, ExportOptions, export};
 
@@ -47,6 +47,7 @@ impl Exporter {
                     });
                 let result = export(&ready, &source, &settings, &options);
                 renderer = Some((options.space, ready));
+                release_freed_memory();
                 done(Outcome { source, result });
             }
         });

@@ -11,14 +11,13 @@ export struct SliderRow {
     selected: bool,
 }
 
-// Drag anywhere on the row, scroll over it, double-click to reset, or click the
-// number to type one.
+// Drag anywhere on the row, double-click to reset, or click the number to type
+// one. Scrolling is left to the panel, so it can never change a value.
 export component AdjustmentSlider inherits Rectangle {
     in property <SliderRow> data;
     callback grab;
     callback slide(float);
     callback let-go;
-    callback scrolled(float);
     callback reset;
     callback typed(string);
     callback finished-typing;
@@ -75,10 +74,6 @@ export component AdjustmentSlider inherits Rectangle {
         // Relative dragging: grabbing the row never makes the value jump.
         moved => { root.slide((self.mouse-x - self.pressed-x) / root.span); }
         double-clicked => { root.reset(); }
-        scroll-event(event) => {
-            root.scrolled(event.delta-y / 1px / 2000);
-            accept
-        }
     }
     if !root.typing: Text {
         x: root.width - self.width - root.inset;
@@ -120,11 +115,17 @@ export component AdjustmentSlider inherits Rectangle {
                 reject
             }
             accepted => {
-                root.typed(self.text);
-                root.typing = false;
+                self.keep();
                 root.finished-typing();
             }
-            changed has-focus => { if (!self.has-focus) { root.typing = false; } }
+            // Clicking elsewhere keeps what was typed. Escape does not.
+            changed has-focus => { if (!self.has-focus) { self.keep(); } }
+            function keep() {
+                if (root.typing) {
+                    root.typing = false;
+                    if (self.text != data.text) { root.typed(self.text); }
+                }
+            }
         }
     }
 }

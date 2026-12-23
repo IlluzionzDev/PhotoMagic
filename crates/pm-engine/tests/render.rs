@@ -214,3 +214,43 @@ fn the_screen_and_the_export_agree() {
         assert!(worst <= 2, "turned {turns}: differs by up to {worst} levels");
     }
 }
+
+/// Rings that get finer towards the edge. They are pure grey, so any colour in
+/// the result was invented while filling in the sensor's mosaic.
+fn rings(x: u32, y: u32) -> [f32; 3] {
+    let (x, y) = (x as f32 - 300.0, y as f32 - 200.0);
+    let grey = 0.2 + 0.12 * ((x * x + y * y) * std::f32::consts::PI * 0.32 / 300.0).cos();
+    [grey; 3]
+}
+
+#[test]
+fn fine_grey_detail_stays_grey_and_sharp() {
+    let Some(gpu) = gpu() else { return };
+    let renderer = StillRenderer::new(&gpu, DisplaySpace::Srgb);
+    let photo = load(&renderer, &photo_of(rings, 0));
+    let still = renderer.render(&photo, &Settings::default()).unwrap();
+    // What each level of grey becomes, from a flat photo of it.
+    let expected: Vec<i32> = [0.08, 0.14, 0.20, 0.26, 0.32]
+        .map(|grey| {
+            let flat = load(&renderer, &photo_of(|_, _| [grey; 3], 0));
+            pixel(&renderer.render(&flat, &Settings::default()).unwrap().rgb, SIZE.0, 300, 200)[1]
+        })
+        .into();
+    let expected = |grey: f32| {
+        let at = ((grey - 0.08) / 0.06).clamp(0.0, 3.999);
+        let (i, f) = (at as usize, at.fract());
+        expected[i] as f32 * (1.0 - f) + expected[i + 1] as f32 * f
+    };
+    let (mut colour, mut error, mut count) = (0.0, 0.0, 0.0);
+    for y in 8..SIZE.1 - 8 {
+        for x in 8..SIZE.0 - 8 {
+            let [r, g, b] = pixel(&still.rgb, SIZE.0, x, y).map(|v| v as f32);
+            colour += (r - g).abs() + (b - g).abs();
+            error += (g - expected(rings(x, y)[1])).abs();
+            count += 1.0;
+        }
+    }
+    // The simpler filters used before scored 17.6 and 4.5.
+    let (colour, error) = (colour / count, error / count);
+    assert!(colour < 9.0 && error < 2.7, "false colour {colour:.2}, error in green {error:.2}");
+}

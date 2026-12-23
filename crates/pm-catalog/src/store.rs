@@ -171,7 +171,7 @@ pub(crate) mod tests {
     fn edits_follow_a_photo_when_it_moves_or_its_header_changes() {
         let scratch = Scratch::new("follow");
         let store = EditStore::open(scratch.0.join("edits")).unwrap();
-        let sensor: Vec<u8> = (0..400_000u32).map(|i| (i * 7919 >> 5) as u8).collect();
+        let sensor: Vec<u8> = (0..400_000u32).map(|i| ((i * 7919) >> 5) as u8).collect();
         let first = scratch.photo("a.cr3", &[b"header".as_slice(), &sensor].concat());
         let moved = scratch.photo("b.cr3", &[b"rated 5 stars".as_slice(), &sensor].concat());
         let other = scratch.photo("c.cr3", &[b"header".as_slice(), &sensor[..399_999]].concat());

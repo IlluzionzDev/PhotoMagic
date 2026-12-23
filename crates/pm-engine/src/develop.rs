@@ -163,6 +163,11 @@ struct PreviewParams {
     area: [f32; 4],
 }
 
+/// Rows demosaiced at a time, and the extra pixels around them that the shader
+/// needs. The margin must match `MARGIN` in detail.wgsl.
+const DETAIL_STRIP: u32 = 256;
+const DETAIL_MARGIN: u32 = 8;
+
 /// Long side of the small copy used for local analysis.
 const ANALYSIS_SIZE: u32 = 512;
 
@@ -172,7 +177,8 @@ pub struct Develop {
     display: DisplaySpace,
     sampler: wgpu::Sampler,
     demosaic_half: wgpu::ComputePipeline,
-    demosaic_full: wgpu::ComputePipeline,
+    /// The four steps of full-resolution demosaicing.
+    detail: [wgpu::ComputePipeline; 4],
     mip: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
@@ -199,6 +205,7 @@ fn mip_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
 impl Develop {
     pub fn new(gpu: &Gpu, display: DisplaySpace) -> Self {
         let demosaic = gpu.shader("demosaic", include_str!("shaders/demosaic.wgsl"));
+        let detail = gpu.shader("detail", include_str!("shaders/detail.wgsl"));
         let mip = gpu.shader("mip", include_str!("shaders/mip.wgsl"));
         let analyse = gpu.shader("analyse", include_str!("shaders/analyse.wgsl"));
         let tone = gpu.shader("tone", include_str!("shaders/tone.wgsl"));
@@ -207,7 +214,8 @@ impl Develop {
             display,
             sampler: gpu.sampler(),
             demosaic_half: gpu.compute(&demosaic, "half"),
-            demosaic_full: gpu.compute(&demosaic, "full"),
+            detail: ["differences", "choose", "refine", "colours"]
+                .map(|step| gpu.compute(&detail, step)),
             mip: gpu.compute(&mip, "main"),
             prepare: gpu.compute(&analyse, "prepare"),
             blur: gpu.compute(&analyse, "blur"),
@@ -330,18 +338,33 @@ impl Develop {
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
             self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
         });
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.pass(
-            &mut encoder,
-            &self.demosaic_full,
-            &[
-                (0, photo.demosaic_params.as_entire_binding()),
-                (1, Res::TextureView(&photo.mosaic)),
-                (2, Res::TextureView(&view(&detail))),
-            ],
-            size,
-        );
-        self.gpu.queue.submit([encoder.finish()]);
+        let scratch: [_; 2] = std::array::from_fn(|_| {
+            let size = (size.0 + 2 * DETAIL_MARGIN, DETAIL_STRIP + 2 * DETAIL_MARGIN);
+            let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
+            view(&self.gpu.texture("scratch", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
+        });
+        let whole = view(&detail);
+        for top in (0..size.1).step_by(DETAIL_STRIP as usize) {
+            let height = DETAIL_STRIP.min(size.1 - top);
+            let strip = self.gpu.uniform(&[top, height, 0, 0]);
+            let params = (0, photo.demosaic_params.as_entire_binding());
+            let strip = (2, strip.as_entire_binding());
+            let input = |i: usize| (3, Res::TextureView(&scratch[i]));
+            let output = |i: usize| (4, Res::TextureView(&scratch[i]));
+            let around = (size.0 + 2 * DETAIL_MARGIN, height + 2 * DETAIL_MARGIN);
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            let mut step = |step: usize, entries: &[_], size| {
+                self.pass(&mut encoder, &self.detail[step], entries, size);
+            };
+            let mosaic = (1, Res::TextureView(&photo.mosaic));
+            step(0, &[params.clone(), mosaic, strip.clone(), output(0)], around);
+            step(1, &[params.clone(), strip.clone(), input(0), output(1)], around);
+            step(2, &[params.clone(), strip.clone(), input(1), output(0)], around);
+            let result = (4, Res::TextureView(&whole));
+            step(3, &[params, strip, input(0), result], (size.0, height));
+            // One at a time, so other drawing can slip in between.
+            self.gpu.queue.submit([encoder.finish()]);
+        }
         photo.detail = Some(detail);
     }
 

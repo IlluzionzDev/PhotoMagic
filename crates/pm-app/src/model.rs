@@ -463,18 +463,6 @@ impl Model {
         self.finish_drag();
     }
 
-    /// Moves a row by a fraction of its length, for scrolling over it.
-    pub fn row_scroll(&mut self, index: usize, by: f32) {
-        let Some(row) = Row::at(index) else { return };
-        let Some(value) = self.value(row) else { return };
-        let at = (Self::position(row, value) + by).clamp(0.0, 1.0);
-        let wanted = match row {
-            Row::Slider(slider) => slider.value_at(at),
-            Row::Angle => (at - 0.5) * 2.0 * Crop::MAX_ANGLE,
-        };
-        self.nudge(row, wanted);
-    }
-
     /// Small changes close together count as one step.
     fn nudge(&mut self, row: Row, value: f32) {
         let recent = self.last_nudge.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
@@ -1137,7 +1125,7 @@ mod tests {
         m.row_grab(row(Slider::Contrast));
         m.row_drag(0.1);
         m.show(1);
-        assert!(matches!(&m.actions[..], [Action::Save(s)] if s.photo == PathBuf::from("a.cr3")));
+        assert!(matches!(&m.actions[..], [Action::Save(s)] if s.photo.ends_with("a.cr3")));
         assert!(m.is_edited(0) && !m.is_edited(1));
         assert_eq!(m.edited(), [0]);
     }

@@ -1,7 +1,8 @@
 //! The PhotoMagic desktop app.
 //!
 //! `photomagic [folder or photo]` opens something in particular; otherwise it
-//! carries on where it was last closed. Set `PM_TRACE=1` to see timings.
+//! carries on where it was last closed. `--data <folder>` keeps edits somewhere
+//! other than the usual place. Set `PM_TRACE=1` to see timings.
 
 mod app;
 mod folders;
@@ -128,6 +129,8 @@ fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         if arg == "--self-test" {
             start.self_test = args.next().map(PathBuf::from);
+        } else if arg == "--data" {
+            start.data = args.next().map(PathBuf::from).unwrap_or_default();
         } else if arg == "--chart" {
             start.chart = true;
         } else {
@@ -141,7 +144,12 @@ fn main() -> Result<()> {
         std::fs::remove_dir_all(&start.data)?;
         return result;
     }
-    let result = pm_catalog::data_folder().and_then(|data| run(Start { data, ..start }));
+    let data = if start.data.as_os_str().is_empty() {
+        pm_catalog::data_folder()
+    } else {
+        Ok(start.data.clone())
+    };
+    let result = data.and_then(|data| run(Start { data, ..start }));
     if let Err(e) = &result {
         // Started from an icon, there is no terminal to read the error in.
         rfd::MessageDialog::new()

@@ -284,7 +284,6 @@ impl App {
         on!(on_row_grab, |m, index| m.row_grab(index as usize));
         on!(on_row_drag, |m, by| m.row_drag(by));
         on!(on_let_go, |m| m.let_go());
-        on!(on_row_scroll, |m, index, by| m.row_scroll(index as usize, by));
         on!(on_row_reset, |m, index| m.row_reset(index as usize));
         on!(on_row_type, |m, index, text| m.row_type(index as usize, &text));
         on!(on_curve_press, |m, x, y| m.curve_press(x, y));
@@ -515,7 +514,7 @@ impl App {
             Loaded::Preview { index, preview, info } => {
                 if let Some(entry) = self.entries.get_mut(&index) {
                     entry.preview = Some(preview);
-                    entry.info = info;
+                    entry.info = *info;
                 }
                 index
             }

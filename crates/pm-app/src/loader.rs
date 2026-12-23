@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::Result;
 use pm_catalog::{EditStore, PhotoId};
 use pm_edit::Settings;
-use pm_engine::{Develop, Photo, PreviewImage, THUMB};
+use pm_engine::{Develop, Photo, PreviewImage, THUMB, release_freed_memory};
 use pm_raw::{PhotoInfo, Preview, RawFile};
 
 pub enum Loaded {
@@ -27,7 +27,7 @@ pub enum Loaded {
     Preview {
         index: usize,
         preview: PreviewImage,
-        info: PhotoInfo,
+        info: Box<PhotoInfo>,
     },
     Photo {
         index: usize,
@@ -117,7 +117,13 @@ impl Loader {
                 if let Err(e) = load(&develop, &edits, index, &path, &wanted, &report) {
                     report(Loaded::Failed { index, reason: format!("{e:#}") });
                 }
-                work.work().busy = None;
+                let mut queue = work.work();
+                queue.busy = None;
+                let resting = queue.photos.is_empty();
+                drop(queue);
+                if resting {
+                    release_freed_memory();
+                }
             }
         });
 
@@ -129,6 +135,10 @@ impl Loader {
                     let (round, (index, path)) = work.next(|w| w.thumbnails.pop());
                     if let Ok((rgba, aspect)) = thumbnail(&path) {
                         done(round, Loaded::Thumbnail { index, rgba, aspect });
+                    }
+                    let resting = work.work().thumbnails.is_empty();
+                    if resting {
+                        release_freed_memory();
                     }
                 }
             });
@@ -211,7 +221,7 @@ fn load(
         report(Loaded::Edit { index, id, settings: settings.unwrap_or_default() });
     }
     let file = RawFile::open(path)?;
-    let info = file.info().unwrap_or_default();
+    let info = Box::new(file.info().unwrap_or_default());
     trace("opened");
     if let Ok(Some(preview)) = file.preview() {
         let preview = develop.load_preview(&preview, file.quarter_turns());

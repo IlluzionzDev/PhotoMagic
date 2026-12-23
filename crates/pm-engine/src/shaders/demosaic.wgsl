@@ -1,9 +1,7 @@
-// Turns the sensor's one-colour-per-pixel mosaic into white-balanced camera RGB.
-//
-// `half` merges each 2x2 tile into one pixel. It is quick, needs no guessing,
-// and is all that a photo fitted to the screen can show.
-// `full` keeps every pixel, using the 5x5 gradient-corrected filters of Malvar,
-// He and Cutler (2004).
+// Turns the sensor's one-colour-per-pixel mosaic into white-balanced camera RGB
+// at half size, by merging each 2x2 tile into one pixel. It is quick, needs no
+// guessing, and is all that a photo fitted to the screen can show. For full size
+// see detail.wgsl.
 
 struct Params {
     black: vec4f,
@@ -53,44 +51,4 @@ fn half(@builtin(global_invocation_id) id: vec3u) {
         count[p.cfa[i]] += 1.0;
     }
     textureStore(output, id.xy, finish(sum / count * p.wb.rgb, saturation));
-}
-
-@compute @workgroup_size(8, 8)
-fn full(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= p.size.xy) { return; }
-    let c = vec2i(id.xy);
-
-    // 5x5 neighbourhood, balanced so that every colour shares one scale.
-    var v: array<f32, 25>;
-    var saturation = 0.0;
-    for (var y = 0; y < 5; y++) {
-        for (var x = 0; x < 5; x++) {
-            let at = c + vec2i(x - 2, y - 2);
-            let value = level(at);
-            if x > 0 && x < 4 && y > 0 && y < 4 { saturation = max(saturation, value); }
-            v[y * 5 + x] = value * p.wb[p.cfa[tile(mirror(at))]];
-        }
-    }
-
-    let here = v[12];
-    let near_h = v[11] + v[13];
-    let near_v = v[7] + v[17];
-    let far_h = v[10] + v[14];
-    let far_v = v[2] + v[22];
-    let diagonal = v[6] + v[8] + v[16] + v[18];
-
-    let colour = p.cfa[tile(c)];
-    var rgb = vec3f(here);
-    if colour == 1u {
-        let beside = (5.0 * here + 4.0 * near_h - far_h - diagonal + 0.5 * far_v) / 8.0;
-        let above = (5.0 * here + 4.0 * near_v - far_v - diagonal + 0.5 * far_h) / 8.0;
-        let row_colour = p.cfa[tile(c + vec2i(1, 0))];
-        rgb[row_colour] = beside;
-        rgb[2u - row_colour] = above;
-    } else {
-        rgb.y = (4.0 * here + 2.0 * (near_h + near_v) - far_h - far_v) / 8.0;
-        rgb[2u - colour] = (6.0 * here + 2.0 * diagonal - 1.5 * (far_h + far_v)) / 8.0;
-    }
-
-    textureStore(output, id.xy, finish(rgb, saturation));
 }

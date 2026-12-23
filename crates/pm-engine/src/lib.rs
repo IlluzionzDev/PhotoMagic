@@ -13,7 +13,7 @@ pub use develop::{Develop, Photo, PreviewImage, needs_detail};
 pub use gpu::Gpu;
 pub use grid::{GridLayout, THUMB, ThumbnailGrid};
 pub use histogram::{Histogram, HistogramReader};
-pub use memory::memory_in_use_mb;
+pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use present::{DisplaySpace, Presenter, Warnings, choose_surface};
 pub use still::{Still, StillRenderer};
 
