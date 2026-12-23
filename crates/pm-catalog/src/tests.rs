@@ -402,6 +402,7 @@ fn a_damaged_catalog_is_replaced_by_its_backup() {
     let scratch = Scratch::new("damaged");
     let (mut library, _) = busy();
     let opened = open(&scratch.0);
+    assert!(back_up(opened.catalog.path(), false).unwrap().is_none(), "there is nothing in it");
     opened.catalog.write(std::mem::take(&mut library.writes));
     let (done, saved) = channel();
     opened.catalog.write(vec![Write::Sync(done)]);

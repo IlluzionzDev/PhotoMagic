@@ -151,6 +151,8 @@ pub struct App {
     searching: Arc<AtomicI64>,
     /// When folders were last looked at.
     checked_at: Instant,
+    /// When a backup was last considered.
+    looked_after: Instant,
     smart: SmartPreviews,
     smart_left: usize,
     /// Thumbnails still to be made ahead of time.
@@ -319,6 +321,7 @@ impl App {
             awaited: None,
             searching: Arc::default(),
             checked_at: Instant::now(),
+            looked_after: Instant::now(),
             smart,
             smart_left: 0,
             ahead_left: 0,
@@ -480,6 +483,11 @@ impl App {
             WindowEvent::DroppedFile(path) => self.open(path, None),
             // Files may have changed while another app was in front.
             WindowEvent::Focused(true) if self.checked_at.elapsed().as_secs() > 3 => {
+                // The app may stay open for weeks.
+                if self.looked_after.elapsed().as_secs() > 3600 {
+                    self.looked_after = Instant::now();
+                    self.look_after(false);
+                }
                 self.check_folders();
             }
             WindowEvent::PinchGesture { delta, .. } => {

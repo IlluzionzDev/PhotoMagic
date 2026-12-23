@@ -667,9 +667,10 @@ impl Model {
             }
             Some(Done::Together(photos)) => {
                 let photos = self.retrace_all(photos, step);
+                let how = if redo { "changed again" } else { "changed back" };
                 self.say(match photos.len() {
-                    1 => "1 photo changed back".into(),
-                    n => format!("{n} photos changed back"),
+                    1 => format!("1 photo {how}"),
+                    n => format!("{n} photos {how}"),
                 });
                 moved = Some(Done::Together(photos));
             }

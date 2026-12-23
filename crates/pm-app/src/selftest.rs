@@ -180,6 +180,19 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     command(app, Command::Develop)?;
     wait_until(app, "loading the first photo", |app| app.photo_ready())?;
+    // By itself, without anything being touched.
+    app.draw()?;
+    let start = Instant::now();
+    let drawn = |app: &App| {
+        let picture = app.ui.global::<ui::Adjust>().get_histogram().to_rgba8();
+        picture.is_some_and(|p| p.as_slice().iter().any(|p| p.a > 0 && p.r.max(p.g).max(p.b) > 60))
+    };
+    while !drawn(app) {
+        ensure!(start.elapsed() < Duration::from_secs(1), "there is no histogram");
+        app.idle()?;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!("histogram: shown {:.0} ms after the photo", start.elapsed().as_secs_f64() * 1e3);
     screenshot(app, folder, "01-develop")?;
     memory(app, "in Develop")?;
 
@@ -1055,7 +1068,7 @@ fn away(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<(
     wait_until(app, "exporting", |app| !app.is_exporting())?;
     screenshot(app, folder, "47-smart-exported")?;
     let status = app.ui.get_status();
-    ensure!(status.starts_with("1 photo exported, from smart"), "a missing file: {status}");
+    ensure!(status.starts_with("1 photo exported from its smart"), "a missing file: {status}");
     let size = image::image_dimensions(app.last_export.as_ref().context("nothing exported")?)?;
     println!("a missing file: edited and exported at {}x{}", size.0, size.1);
     std::fs::rename(&elsewhere, &file)?;

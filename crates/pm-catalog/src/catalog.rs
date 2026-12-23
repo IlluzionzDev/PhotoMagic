@@ -230,11 +230,19 @@ fn file_time(time: i64) -> String {
 
 /// Makes a backup if the last one is more than a day old, or at once if `now`
 /// is set. Returns the new file. Takes a while, so call it in the background.
+/// A catalog without photos does not use up the day's backup.
 pub fn back_up(catalog: &Path, at_once: bool) -> Result<Option<PathBuf>> {
     let folder = catalog.parent().context("the catalog has no folder")?;
     let time = now_here();
     let last = backups(folder).first().map(|b| b.0);
     if !at_once && last.is_some_and(|last| (0..DAY).contains(&(time - last))) {
+        return Ok(None);
+    }
+    let is_empty = || -> Result<bool> {
+        let photos = "SELECT NOT EXISTS(SELECT 1 FROM photos)";
+        Ok(db::open_reader(catalog)?.query_row(photos, [], |r| r.get(0))?)
+    };
+    if !at_once && is_empty()? {
         return Ok(None);
     }
     let into = backup_folder(folder);

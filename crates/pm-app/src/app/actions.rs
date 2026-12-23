@@ -415,8 +415,9 @@ impl App {
         } else if made > 0 {
             let smart = match reduced {
                 0 => String::new(),
-                n if *n == made => ", from smart previews as the files are not there".into(),
-                n => format!(", {n} of them from smart previews as the files are not there"),
+                1 if made == 1 => " from its smart preview, as the file is not there".into(),
+                n if *n == made => " from smart previews, as the files are not there".into(),
+                n => format!(", {n} of them from smart previews, as those files are not there"),
             };
             self.say(format!("{} exported{smart}", photos(made)), false);
             if let Some(status) = &mut self.status {
