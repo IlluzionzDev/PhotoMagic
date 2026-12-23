@@ -18,9 +18,10 @@ Measured 23 December 2026 on a MacBook with an M1 and 16 GB, using Canon EOS M50
 | Open: full RAW ready, benchmark of 38 photos | 400 ms | 294 ms | 373 ms | Met |
 | Open: full RAW ready, in the app during launch | 400 ms | 313 ms | 597 ms, worst of 12 | Usually met |
 | Next or previous photo, preloaded | 50 ms | 7 ms | 28 ms, worst of 5 | Met |
-| Scroll 50,000 cells, in the real window | 16 ms | 2.6 ms | 3.7 ms | Met, no blank cells. One frame in 200 took 30 ms |
+| Scroll 50,000 cells, in the real window | 16 ms | 2.6 ms | 3.7 ms | Met, no blank cells. The slowest frame of 200 took about 30 ms, and 154 ms in one run |
 | Launch to first frame, with a folder | 1 s | 0.4 s | 1.5 s, worst of 8 | Met, except the first run |
 | Memory, library view | 300 MB | about 740 MB | | **Missed** |
+| Memory, editing three 24 MP photos | none set | 1.2 GB | 1.7 GB, worst of 6 | At risk: see known gaps |
 | Memory, editing a 45 MP file | 1.5 GB | 0.8 GB with one photo | | Not tested with neighbours loaded |
 
 The 45 MP photo is a 24 MP one repeated to fill a larger frame, because no real 45 MP file was available. The preset, export and installer targets belong to later phases. The app itself is 28 MB before stripping or packaging.
@@ -50,6 +51,8 @@ To check wide gamut, run `cargo run --release -p pm-app -- --chart`. Each row sh
 
 - **The first photo after launch.** It competes with the app's own start-up, mostly while the file is being opened. Later photos are loaded ahead of time, so they are not affected. Repeat this on an idle machine before tuning it.
 - **Memory in the library view.** Develop photos stay loaded there. Phase 1 should release them, and shrink the thumbnail store (about 100 MB).
+- **Memory while editing.** The same self-test ended anywhere from 1.0 to 1.7 GB, and the reason for the spread is not known. A 45 MP file with its neighbours loaded could pass the 1.5 GB target. Phase 1 needs a fixed memory budget for loaded photos.
+- **First screen of thumbnails.** Usually 0.2 to 0.6 s. It took 4.1 s once in six runs, while the Mac was low on memory. The cause is not known.
 - **Chinese, Japanese and Korean input.** Composing text needs parts of Slint that are not public. This needs a solution before release.
 - **Copy and paste in text fields** is not connected yet.
 - **No menu bar on Windows or Linux.** Shortcuts and the in-window buttons work without it.
