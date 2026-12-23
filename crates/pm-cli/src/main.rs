@@ -58,7 +58,9 @@ fn render(input: &Path, output: &Path, settings: &Settings) -> Result<()> {
     gpu.queue.submit([encoder.finish()]);
     let pixels: Vec<u8> = gpu
         .read_texture(&target)?
-        .chunks_exact(8)
+        .as_chunks::<8>()
+        .0
+        .iter()
         .flat_map(|p| {
             [0, 2, 4].map(|i| {
                 let v = f16::from_le_bytes([p[i], p[i + 1]]).to_f32();

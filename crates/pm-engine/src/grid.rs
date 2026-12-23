@@ -280,7 +280,7 @@ impl ThumbnailGrid {
             &self.params,
             0,
             bytemuck::bytes_of(&Params {
-                srgb_to_display: to_gpu(&self.display.from_srgb()),
+                srgb_to_display: to_gpu(&self.display.srgb_to_display()),
                 size: [size.0 as f32, size.1 as f32],
                 scroll,
                 corner: 6.0,

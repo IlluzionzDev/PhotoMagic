@@ -183,6 +183,6 @@ mod tests {
             Preview { width: 1620, height: 1080, rgba: [10, 20, 30, 255].repeat(1620 * 1080) };
         let out = shrink(&preview);
         assert_eq!(out.len(), (THUMB * THUMB * 4) as usize);
-        assert!(out.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 255]));
     }
 }

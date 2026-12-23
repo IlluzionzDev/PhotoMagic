@@ -13,14 +13,14 @@ pub enum DisplaySpace {
 }
 
 impl DisplaySpace {
-    pub(crate) fn from_work(self) -> Mat3 {
+    pub(crate) fn work_to_display(self) -> Mat3 {
         match self {
             Self::Srgb => color::work_to_srgb(),
             Self::DisplayP3 => color::work_to_p3(),
         }
     }
 
-    pub(crate) fn from_srgb(self) -> Mat3 {
+    pub(crate) fn srgb_to_display(self) -> Mat3 {
         match self {
             Self::Srgb => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             Self::DisplayP3 => color::srgb_to_p3(),
@@ -102,7 +102,7 @@ impl Presenter {
             &self.params,
             0,
             bytemuck::bytes_of(&Params {
-                ui_to_display: to_gpu(&self.display.from_srgb()),
+                ui_to_display: to_gpu(&self.display.srgb_to_display()),
                 photo_rect,
                 surround: [0.115, 0.115, 0.115, 1.0],
             }),

@@ -345,7 +345,7 @@ impl App {
                     self.ui_window.resized(size.width, size.height);
                 }
             }
-            WindowEvent::DroppedFile(path) => self.open(&[path.clone()]),
+            WindowEvent::DroppedFile(path) => self.open(std::slice::from_ref(path)),
             WindowEvent::CursorMoved { .. }
             | WindowEvent::MouseWheel { .. }
             | WindowEvent::KeyboardInput { .. } => {
@@ -607,11 +607,12 @@ impl App {
         if let Some(histogram) = self.histogram.poll() {
             self.ui.set_histogram(histogram_image(&histogram));
         }
-        if self.photo_ready() && self.neighbours_ready() {
-            if let Some(folder) = self.self_test.take() {
-                selftest::run(self, &folder)?;
-                return Ok(Next::Exit);
-            }
+        if self.photo_ready()
+            && self.neighbours_ready()
+            && let Some(folder) = self.self_test.take()
+        {
+            selftest::run(self, &folder)?;
+            return Ok(Next::Exit);
         }
         if self.model.borrow().dirty
             || self.ui_window.needs_redraw()
@@ -654,7 +655,7 @@ impl App {
         );
         self.gpu.queue.submit([encoder.finish()]);
         let pixels = self.gpu.read_texture(&target)?;
-        let rgb = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let rgb = pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         image::RgbImage::from_raw(size.0, size.1, rgb).context("unexpected screenshot size")
     }
 }
@@ -687,7 +688,7 @@ fn draw_chart(gpu: &Gpu, target: &wgpu::Texture, display: DisplaySpace) {
     let (width, height) = (target.width() as usize, target.height() as usize);
     let encode =
         |x: f64| if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
-    let pixel = |c: [f64; 3]| [c[0], c[1], c[2], 1.0].map(|v| f16::from_f64(v));
+    let pixel = |c: [f64; 3]| [c[0], c[1], c[2], 1.0].map(f16::from_f64);
     let mut data = Vec::with_capacity(width * height);
     for y in 0..height {
         let mut pure = [0.0; 3];

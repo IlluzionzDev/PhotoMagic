@@ -399,7 +399,7 @@ impl Develop {
     ) {
         let (to_photo_x, to_photo_y, _) = preview.frame.mapping(&View::default(), size);
         let params = self.gpu.uniform(&PreviewParams {
-            srgb_to_display: to_gpu(&self.display.from_srgb()),
+            srgb_to_display: to_gpu(&self.display.srgb_to_display()),
             to_photo_x,
             to_photo_y,
         });
@@ -482,7 +482,7 @@ impl Develop {
         };
         let params = ToneParams {
             camera_to_work: to_gpu(&photo.camera_to_work),
-            work_to_display: to_gpu(&self.display.from_work()),
+            work_to_display: to_gpu(&self.display.work_to_display()),
             to_photo_x,
             to_photo_y,
             luma_camera: photo.luma_camera,
