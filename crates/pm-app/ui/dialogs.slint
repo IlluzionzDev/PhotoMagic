@@ -15,7 +15,21 @@ export struct ShortcutRow {
 export struct GroupRow { label: string, on: bool }
 
 // What is open on top of everything else.
-export enum Dialog { none, palette, shortcuts, groups, rename, report, export }
+export enum Dialog {
+    none, palette, shortcuts, groups, rename, report, export, collection, rules, keywords, keyword, rejected,
+    settings,
+}
+
+// A rule of a smart collection.
+export struct RuleRow {
+    field: int,
+    tests: [string],
+    test: int,
+    // Something to choose from, or nothing if it is typed.
+    choices: [string],
+    choice: int,
+    value: string,
+}
 
 export global Dialogs {
     in property <Dialog> current;
@@ -64,6 +78,52 @@ export global Dialogs {
     callback choose-export-folder;
     // This photo, the selected ones, or every edited one.
     callback export(int);
+
+    in property <string> collection-title;
+    in property <string> collection-name;
+    // Offers to put the selected photos into it.
+    in property <int> collectable;
+    in property <bool> collect-selected;
+    callback toggle-collect;
+    callback save-collection(string);
+
+    in property <[string]> rule-fields;
+    in property <[RuleRow]> rules;
+    in property <bool> rules-any;
+    in property <string> rules-found;
+    callback set-any(bool);
+    callback set-rule-field(int, int);
+    callback set-rule-test(int, int);
+    callback set-rule-choice(int, int);
+    callback set-rule-value(int, string);
+    callback add-rule;
+    callback remove-rule(int);
+
+    in property <[string]> keyword-hints;
+    callback type-keyword(string);
+    callback use-keyword(int);
+    callback add-keywords(string);
+
+    in property <string> keyword-name;
+    in property <string> keyword-synonyms;
+    callback save-keyword(string, string);
+    callback remove-keyword;
+
+    in property <int> rejected-count;
+    // Whether the files go as well.
+    callback remove-rejected(bool);
+
+    in property <bool> sidecars;
+    in property <bool> auto-advance;
+    in property <[string]> cache-sizes;
+    in property <int> cache-size;
+    in property <string> cache-used;
+    in property <string> catalog-folder;
+    callback toggle-sidecars;
+    callback toggle-auto-advance;
+    callback set-cache-size(int);
+    callback back-up;
+    callback show-catalog;
 }
 
 component Card inherits Rectangle {
@@ -420,6 +480,260 @@ component Export inherits Card {
     }
 }
 
+component CollectionName inherits Card {
+    width: 340px;
+    height: content.preferred-height;
+    private property <string> name: Dialogs.collection-name;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: Dialogs.collection-title; }
+        Field {
+            text: Dialogs.collection-name;
+            placeholder: "Name";
+            focus-at-start: true;
+            edited(text) => { root.name = text; }
+            accepted => { Dialogs.save-collection(root.name); }
+        }
+        if Dialogs.collectable > 0: Tick {
+            text: Dialogs.collectable == 1 ? "Add the selected photo" : "Add the " + Dialogs.collectable + " selected photos";
+            on: Dialogs.collect-selected;
+            toggled => { Dialogs.toggle-collect(); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton { text: "Save"; primary: true; clicked => { Dialogs.save-collection(root.name); } }
+        }
+    }
+}
+
+component RuleList inherits Card {
+    width: 560px;
+    height: content.preferred-height;
+    private property <string> name: Dialogs.collection-name;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: Dialogs.collection-title; }
+        Field {
+            text: Dialogs.collection-name;
+            placeholder: "Name";
+            focus-at-start: true;
+            edited(text) => { root.name = text; }
+            accepted => { Dialogs.save-collection(root.name); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Photos that match"; color: Theme.quiet; vertical-alignment: center; }
+            Choice {
+                width: 150px;
+                model: ["all of these", "any of these"];
+                current: Dialogs.rules-any ? 1 : 0;
+                chosen(index) => { Dialogs.set-any(index == 1); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        for rule[i] in Dialogs.rules: HorizontalLayout {
+            spacing: 6px;
+            Choice {
+                width: 130px;
+                model: Dialogs.rule-fields;
+                current: rule.field;
+                chosen(index) => { Dialogs.set-rule-field(i, index); }
+            }
+            Choice {
+                width: 140px;
+                model: rule.tests;
+                current: rule.test;
+                chosen(index) => { Dialogs.set-rule-test(i, index); }
+            }
+            if rule.choices.length > 0: Choice {
+                horizontal-stretch: 1;
+                model: rule.choices;
+                current: rule.choice;
+                chosen(index) => { Dialogs.set-rule-choice(i, index); }
+            }
+            if rule.choices.length == 0: Field {
+                horizontal-stretch: 1;
+                text: rule.value;
+                edited(text) => { Dialogs.set-rule-value(i, text); }
+            }
+            TextButton {
+                text: "Remove";
+                enabled: Dialogs.rules.length > 1;
+                clicked => { Dialogs.remove-rule(i); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            TextButton { text: "Add a rule"; active: true; clicked => { Dialogs.add-rule(); } }
+            Text {
+                horizontal-stretch: 1;
+                text: Dialogs.rules-found;
+                color: Theme.quiet;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton { text: "Save"; primary: true; clicked => { Dialogs.save-collection(root.name); } }
+        }
+    }
+}
+
+component Keywords inherits Card {
+    width: 380px;
+    height: 330px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        Title { text: "Add keywords"; }
+        entry := Field {
+            placeholder: "Birds, Wellington > New Zealand";
+            focus-at-start: true;
+            edited(text) => { Dialogs.type-keyword(text); }
+            accepted(text) => { Dialogs.add-keywords(text); }
+        }
+        ListView {
+            vertical-stretch: 1;
+            for hint[i] in Dialogs.keyword-hints: Rectangle {
+                height: 24px;
+                border-radius: 4px;
+                background: touch.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: hint;
+                Text { x: 8px; text: hint; color: Theme.text; }
+                touch := TouchArea { clicked => { Dialogs.use-keyword(i); } }
+            }
+        }
+        Text {
+            text: "Commas separate keywords. “>” comes before what one belongs to.";
+            color: Theme.quiet;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component KeywordEditor inherits Card {
+    width: 380px;
+    height: content.preferred-height;
+    private property <string> name: Dialogs.keyword-name;
+    private property <string> synonyms: Dialogs.keyword-synonyms;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: "Keyword"; }
+        Field {
+            text: Dialogs.keyword-name;
+            placeholder: "Name";
+            focus-at-start: true;
+            edited(text) => { root.name = text; }
+            accepted => { Dialogs.save-keyword(root.name, root.synonyms); }
+        }
+        Field {
+            text: Dialogs.keyword-synonyms;
+            placeholder: "Other names, with commas between them";
+            edited(text) => { root.synonyms = text; }
+            accepted => { Dialogs.save-keyword(root.name, root.synonyms); }
+        }
+        Text {
+            text: "Changes it on every photo that has it.";
+            color: Theme.quiet;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            TextButton { text: "Delete"; clicked => { Dialogs.remove-keyword(); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { Dialogs.save-keyword(root.name, root.synonyms); }
+            }
+        }
+    }
+}
+
+component Rejected inherits Card {
+    width: 430px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Title {
+            text: Dialogs.rejected-count == 1 ? "Remove 1 rejected photo?"
+                : "Remove " + Dialogs.rejected-count + " rejected photos?";
+        }
+        Text {
+            text: "They can leave only the library, or their files can go to the bin as well. Files in the bin cannot be brought back from here.";
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton { text: "Move files to the bin"; active: true; clicked => { Dialogs.remove-rejected(true); } }
+            TextButton { text: "Remove from library"; primary: true; clicked => { Dialogs.remove-rejected(false); } }
+        }
+    }
+}
+
+component Settings inherits Card {
+    width: 460px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Title { text: "Settings"; }
+        Tick {
+            text: "Keep XMP files next to photos up to date";
+            on: Dialogs.sidecars;
+            toggled => { Dialogs.toggle-sidecars(); }
+        }
+        Text {
+            text: "Other apps can then read ratings, labels and keywords. Everything is always kept in the catalog too.";
+            color: Theme.quiet;
+            wrap: word-wrap;
+        }
+        Tick {
+            text: "Go to the next photo after rating, flagging or labelling";
+            on: Dialogs.auto-advance;
+            toggled => { Dialogs.toggle-auto-advance(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Room for previews"; color: Theme.text; vertical-alignment: center; }
+            Choice {
+                width: 110px;
+                model: Dialogs.cache-sizes;
+                current: Dialogs.cache-size;
+                chosen(index) => { Dialogs.set-cache-size(index); }
+            }
+            Text { text: Dialogs.cache-used; color: Theme.quiet; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: "The catalog is backed up once a day.";
+                color: Theme.text;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            TextButton { text: "Back up now"; active: true; clicked => { Dialogs.back-up(); } }
+            TextButton { text: "Show catalog"; active: true; clicked => { Dialogs.show-catalog(); } }
+        }
+        HorizontalLayout {
+            alignment: end;
+            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
+        }
+    }
+}
+
 export component DialogLayer inherits Rectangle {
     background: #00000050;
     // Clicking beside a dialog closes it.
@@ -433,4 +747,10 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.rename: Rename { }
     if Dialogs.current == Dialog.report: Report { }
     if Dialogs.current == Dialog.export: Export { }
+    if Dialogs.current == Dialog.collection: CollectionName { }
+    if Dialogs.current == Dialog.rules: RuleList { }
+    if Dialogs.current == Dialog.keywords: Keywords { }
+    if Dialogs.current == Dialog.keyword: KeywordEditor { }
+    if Dialogs.current == Dialog.rejected: Rejected { }
+    if Dialogs.current == Dialog.settings: Settings { }
 }

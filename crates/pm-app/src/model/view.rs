@@ -1,8 +1,9 @@
 //! Which part of which photo is on screen.
 
+use pm_catalog::PhotoId;
 use pm_edit::{Canvas, Placement, Settings, Upright, UprightMode};
 
-use super::{Model, Tool};
+use super::{Model, Screen, Tool};
 
 /// What the photo is being compared with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -13,8 +14,8 @@ pub enum Compare {
     Before,
     /// The photo as it was on the left.
     SideBySide,
-    /// Another photo on the left, by index.
-    Reference(usize),
+    /// Another photo on the left.
+    Reference(PhotoId),
 }
 
 /// Space between two pictures side by side, in interface units.
@@ -28,7 +29,8 @@ impl Model {
     }
 
     pub fn is_split(&self) -> bool {
-        !self.grid_view && matches!(self.compare, Compare::SideBySide | Compare::Reference(_))
+        self.screen.shows_photo()
+            && matches!(self.compare, Compare::SideBySide | Compare::Reference(_))
     }
 
     /// The size of one picture, in output pixels.
@@ -169,7 +171,7 @@ impl Model {
 
     /// Zooms smoothly about the pointer. Zooming right out returns to fit.
     pub fn zoom_by(&mut self, factor: f32) {
-        if self.grid_view || self.browse.is_some() || !matches!(self.tool, Tool::None) {
+        if !self.screen.shows_photo() || self.browse.is_some() || !matches!(self.tool, Tool::None) {
             return;
         }
         let Some(fit) = self.fit_zoom() else { return };
@@ -179,7 +181,7 @@ impl Model {
 
     pub fn zoom_label(&self) -> String {
         match self.zoom {
-            _ if self.grid_view => String::new(),
+            _ if !self.screen.shows_photo() => String::new(),
             None => "Fit".into(),
             Some(zoom) => format!("{:.0}%", zoom * 100.0),
         }
@@ -191,7 +193,7 @@ impl Model {
     }
 
     pub(super) fn toggle_compare(&mut self, compare: Compare) {
-        if self.grid_view || !self.can_edit() {
+        if self.screen != Screen::Develop || !self.can_edit() {
             return;
         }
         self.finish_drag();
@@ -208,7 +210,8 @@ impl Model {
         if let Compare::Reference(_) = self.compare {
             return self.toggle_compare(self.compare);
         }
-        self.toggle_compare(Compare::Reference(self.index));
+        let Some(id) = self.current() else { return };
+        self.toggle_compare(Compare::Reference(id));
         if let Compare::Reference(_) = self.compare {
             self.say("This photo is now the reference. Move to another one to match it.");
             self.actions.push(super::Action::ViewChanged);

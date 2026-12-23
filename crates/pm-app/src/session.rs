@@ -4,19 +4,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use pm_catalog::{CollectionId, ImportPlan, Sort, Source};
 use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{LeftTab, Section};
+use crate::model::{LeftTab, Model, Screen, Section};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    /// The folder that was open before there was a catalog. Only read.
+    #[serde(skip_serializing)]
     pub folder: Option<PathBuf>,
+    pub source: Option<Source>,
     pub photo: Option<PathBuf>,
     pub export: ExportOptions,
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
+    pub view: Option<LibraryView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -28,9 +33,86 @@ pub struct Panels {
     pub light_theme: bool,
 }
 
+/// How the library is shown.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryView {
+    pub screen: Screen,
+    pub sort: Sort,
+    pub this_folder_only: bool,
+    pub thumb_size: f32,
+    pub plain_thumbs: bool,
+    pub filter_bar: bool,
+    pub no_filmstrip: bool,
+    pub show_info: bool,
+    pub auto_advance: bool,
+    pub open_folders: BTreeSet<PathBuf>,
+    pub closed_sets: BTreeSet<CollectionId>,
+    pub closed_details: BTreeSet<usize>,
+    pub import: ImportPlan,
+}
+
 impl Session {
     fn path(data: &Path) -> PathBuf {
         data.join("session.json")
+    }
+
+    pub fn of(model: &Model) -> Self {
+        // Imports and comparisons are over once the app is closed.
+        let screen = match model.screen {
+            Screen::Import | Screen::Compare | Screen::Survey => Screen::Grid,
+            other => other,
+        };
+        Self {
+            folder: None,
+            source: Some(model.query.source.clone()),
+            photo: model.current().and_then(|id| model.library.path(id)),
+            export: model.export.clone(),
+            panels: Some(Panels {
+                left: model.left_tab,
+                open: model.open_sections.clone(),
+                tabs: model.tabs.clone(),
+                closed_groups: model.closed_groups.clone(),
+                light_theme: model.light_theme,
+            }),
+            view: Some(LibraryView {
+                screen,
+                sort: model.query.sort,
+                this_folder_only: !model.query.subfolders,
+                thumb_size: model.thumb_size,
+                plain_thumbs: !model.thumb_marks,
+                filter_bar: model.filter_bar,
+                no_filmstrip: !model.filmstrip,
+                show_info: model.show_info,
+                auto_advance: model.auto_advance,
+                open_folders: model.open_folders.clone(),
+                closed_sets: model.closed_sets.clone(),
+                closed_details: model.closed_details.clone(),
+                import: model.import.plan.clone(),
+            }),
+        }
+    }
+
+    /// Arranges everything as it was, apart from which photos are shown.
+    pub fn restore(&self, model: &mut Model) {
+        model.export = self.export.clone();
+        if let Some(Panels { left, open, tabs, closed_groups, light_theme }) = self.panels.clone() {
+            (model.left_tab, model.open_sections, model.tabs) = (left, open, tabs);
+            (model.closed_groups, model.light_theme) = (closed_groups, light_theme);
+        }
+        if let Some(view) = self.view.clone() {
+            (model.screen, model.query.sort) = (view.screen, view.sort);
+            model.query.subfolders = !view.this_folder_only;
+            if view.thumb_size >= 90.0 {
+                model.thumb_size = view.thumb_size.min(420.0);
+            }
+            (model.thumb_marks, model.filter_bar) = (!view.plain_thumbs, view.filter_bar);
+            (model.filmstrip, model.show_info) = (!view.no_filmstrip, view.show_info);
+            model.auto_advance = view.auto_advance;
+            (model.open_folders, model.closed_sets) = (view.open_folders, view.closed_sets);
+            model.closed_details = view.closed_details;
+            model.import.plan = view.import;
+        }
     }
 
     /// Nothing here is precious, so a missing or damaged file starts afresh.
@@ -54,7 +136,7 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
         assert_eq!(Session::load(&data), Session::default());
         let session = Session {
-            folder: Some("/photos".into()),
+            source: Some(Source::Folder("/photos".into())),
             photo: Some("/photos/a.cr3".into()),
             export: ExportOptions { quality: 80, long_edge: Some(2048), ..Default::default() },
             panels: Some(Panels {
@@ -64,9 +146,18 @@ mod tests {
                 closed_groups: ["Film".to_owned()].into(),
                 light_theme: true,
             }),
+            view: Some(LibraryView { thumb_size: 200.0, ..Default::default() }),
+            ..Default::default()
         };
         session.save(&data).unwrap();
         assert_eq!(Session::load(&data), session);
+        // From before there was a catalog.
+        let old = r#"{"folder": "/photos", "photo": "/photos/b.cr3", "panels": {"left": "Folders",
+            "open": [], "tabs": {}, "closed_groups": [], "light_theme": false}}"#;
+        std::fs::write(data.join("session.json"), old).unwrap();
+        let session = Session::load(&data);
+        assert_eq!(session.folder, Some("/photos".into()));
+        assert_eq!(session.panels.unwrap().left, LeftTab::Library);
         std::fs::write(data.join("session.json"), "{ half a file").unwrap();
         assert_eq!(Session::load(&data), Session::default());
         std::fs::remove_dir_all(data).unwrap();

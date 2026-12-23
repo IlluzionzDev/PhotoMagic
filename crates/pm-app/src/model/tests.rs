@@ -1,48 +1,64 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use pm_catalog::{
+    Arrival, ContentId, Facts, Flag, Handling, ImportPlan, Kind, Label, Sort, SortBy, Source, Write,
+};
 use pm_edit::{CurvePoint, PointColour, Slider, UprightMode};
 
 use super::input::Pointer;
 use super::*;
-use crate::commands::{Command, Shortcut};
+use crate::commands::{Command, Place, Shortcut};
 
 const SHOT: WhiteBalance = WhiteBalance { kelvin: 5200.0, tint: 10.0 };
 
-fn empty() -> Model {
+/// Reads nothing, as if no photo had ever been edited.
+fn empty(library: Library) -> Model {
     let profiles = Arc::new(ProfileLibrary::builtin());
-    Model::new(PresetLibrary::builtin(), profiles, Keymap::default())
+    let read = Box::new(|_| Ok(None));
+    Model::new(PresetLibrary::builtin(), profiles, Keymap::default(), library, read)
+}
+
+fn arrival(index: usize) -> Arrival {
+    let name = format!("{}.cr3", char::from(b'a' + index as u8));
+    let facts = Facts {
+        size: 30_000_000,
+        modified: 1_790_000_000,
+        content: ContentId([index as u8 + 1; 16]),
+        taken: Some(1_790_000_000 + index as i64 * 60),
+        camera: "Canon EOS M50 Mark II".into(),
+        lens: if index < 3 { "EF-M 22mm" } else { "EF-M 55-200mm" }.into(),
+        iso: Some(100 << index),
+        shutter: Some(0.004),
+        aperture: Some(2.8),
+        focal: Some(22.0),
+        width: 6000,
+        height: 4000,
+    };
+    Arrival {
+        path: PathBuf::from("/photos").join(name),
+        facts,
+        edit: None,
+        notes: Default::default(),
+    }
 }
 
 /// A model showing the first of five 6000x4000 photos in a 1500x1000 area.
 fn model() -> Model {
-    let mut model = empty();
-    let files = ["a.cr3", "b.cr3", "c.cr3", "d.cr3", "e.cr3"].map(PathBuf::from);
-    model.open(None, files.into());
+    let mut library = Library::default();
+    (0..5).for_each(|i| _ = library.add_file(&arrival(i), 1));
+    let mut model = empty(library);
+    model.query.sort = Sort { by: SortBy::Name, descending: false };
     model.area = (1500.0, 1000.0);
+    model.browse_source(Source::Folder("/photos".into()), None);
+    model.show(0);
     ready(&mut model);
+    model.screen = Screen::Develop;
+    model.actions.clear();
+    model.library.writes.clear();
     model
 }
 
-fn id(name: &str) -> PhotoId {
-    // Tests run at the same time, so each call needs a file of its own.
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    let call = CALLS.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("pm-model-{call}-{}", std::process::id()));
-    std::fs::write(&path, name).unwrap();
-    let id = PhotoId::of(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
-    id
-}
-
-/// What the loader reports for a photo that was never edited.
-fn saved(index: usize) -> SavedEdit {
-    let shot = Shot { camera: "Canon EOS M50 Mark II".into(), iso: Some(100 << index) };
-    SavedEdit { id: id(&index.to_string()), edit: None, history: None, shot }
-}
-
 fn ready(model: &mut Model) {
-    let index = model.index;
-    model.add_document(index, saved(index));
     (model.frame, model.as_shot) = (Some((6000, 4000)), Some(SHOT));
 }
 
@@ -62,13 +78,39 @@ fn go(model: &mut Model, index: usize) {
     model.actions.clear();
 }
 
-/// The photos that would be written to disk, in order.
+/// Does what the app would do about where to go next.
+fn follow(model: &mut Model) {
+    model.refresh();
+    for action in std::mem::take(&mut model.actions) {
+        if let Action::Show(index) = action {
+            model.show(index);
+            ready(model);
+        }
+    }
+}
+
+fn of(model: &Model, index: usize) -> Settings {
+    model.settings_of(model.photos[index])
+}
+
+/// The places of the edited photos.
+fn edited(model: &Model) -> Vec<usize> {
+    (0..model.photos.len()).filter(|i| model.is_edited(model.photos[*i])).collect()
+}
+
+/// The names of the photos that are listed, without what they end with.
+fn listed(model: &Model) -> String {
+    let name = |id: &PhotoId| model.name_of(*id).replace(".cr3", "");
+    model.photos.iter().map(name).collect::<Vec<_>>().join(" ")
+}
+
+/// The photos whose edits would be written to disk, in order.
 fn saves(model: &Model) -> Vec<String> {
-    let photo = |a: &Action| match a {
-        Action::Save(s) => Some(s.photo.display().to_string()),
+    let photo = |w: &Write| match w {
+        Write::Edit(id, _) => Some(model.name_of(*id)),
         _ => None,
     };
-    model.actions.iter().filter_map(photo).collect()
+    model.library.writes.iter().filter_map(photo).collect()
 }
 
 #[test]
@@ -79,9 +121,15 @@ fn a_drag_is_one_step_and_saves_once() {
         m.row_drag(i as f32 * 0.01);
     }
     assert_eq!(m.settings().exposure, 1.0);
-    assert!(m.actions.is_empty(), "nothing is saved until the slider is let go");
+    assert!(m.library.writes.is_empty(), "nothing is saved until the slider is let go");
     m.let_go();
-    assert!(matches!(&m.actions[..], [Action::Save(s)] if s.edit.settings.exposure == 1.0));
+    let saved: Vec<f32> = m
+        .library
+        .writes
+        .iter()
+        .filter_map(|w| if let Write::Edit(_, e) = w { Some(e.0.settings.exposure) } else { None })
+        .collect();
+    assert_eq!(saved, [1.0]);
     press(&mut m, "Cmd+Z");
     assert_eq!(m.settings(), Settings::default());
     press(&mut m, "Cmd+Shift+Z");
@@ -94,31 +142,43 @@ fn leaving_a_photo_keeps_an_unfinished_drag() {
     m.row_grab(row(Slider::Contrast));
     m.row_drag(0.1);
     m.show(1);
-    assert!(matches!(&m.actions[..], [Action::Save(s)] if s.photo.ends_with("a.cr3")));
-    assert!(m.is_edited(0) && !m.is_edited(1));
-    assert_eq!(m.edited(), [0]);
+    assert_eq!(saves(&m), ["a.cr3"]);
+    assert_eq!(edited(&m), [0]);
 }
 
 #[test]
-fn nothing_changes_before_the_saved_edit_has_loaded() {
-    let mut m = empty();
-    m.open(None, vec!["a.cr3".into()]);
+fn a_photo_whose_edit_cannot_be_read_is_left_alone() {
+    let mut m = model();
+    m.library.save_edit(
+        m.photos[1],
+        7,
+        Edit::default(),
+        History::new("", Settings::default()).to_record(),
+    );
+    m.library.writes.clear();
+    m.read_edit = Box::new(|_| anyhow::bail!("made by a newer version"));
+    m.show(1);
     m.row_grab(row(Slider::Exposure));
     m.row_drag(0.2);
     m.let_go();
     m.curve_press(0.5, 0.7);
     m.reset();
-    assert!(m.actions.is_empty() && !m.can_edit());
+    assert!(m.library.writes.is_empty() && !m.can_edit());
+    assert!(m.actions.iter().any(|a| matches!(a, Action::Warn(w) if w.contains("newer version"))));
 }
 
 #[test]
 fn undo_survives_a_visit_to_another_folder() {
     let mut m = model();
     m.row_type(row(Slider::Shadows), "40");
-    m.open(None, vec!["elsewhere.cr3".into()]);
-    m.open(None, vec!["a.cr3".into()]);
+    m.browse_source(Source::Folder("/elsewhere".into()), None);
+    follow(&mut m);
+    assert!(m.photos.is_empty() && !m.can_edit());
+    m.undo();
+    assert!(saves(&m).len() == 1, "nothing is undone that cannot be seen");
+    m.browse_source(Source::Folder("/photos".into()), None);
+    follow(&mut m);
     // What is on disk is ignored in favour of what is in memory.
-    m.add_document(0, saved(0));
     assert_eq!(m.settings().shadows, 40.0);
     m.undo();
     assert_eq!(m.settings().shadows, 0.0);
@@ -283,7 +343,7 @@ fn resting_on_a_preset_shows_it_without_changing_anything() {
     assert!(m.shown() != m.settings() && m.settings() == Settings::default());
     assert!(press(&mut m, "Escape"));
     assert_eq!(m.shown(), m.settings());
-    assert!(m.actions.is_empty() && !m.is_edited(0));
+    assert!(m.actions.is_empty() && !m.is_edited(m.photos[0]));
 }
 
 #[test]
@@ -328,56 +388,49 @@ fn several_photos_change_together_and_undo_together() {
     let mut m = model();
     m.row_type(row(Slider::Exposure), "0.5");
     m.copy(&[Group::Light]);
-    m.show_grid(true);
+    m.show_screen(Screen::Grid);
     press(&mut m, "Cmd+A");
-    m.actions.clear();
-    // Only the first has been read from disk so far.
+    m.library.writes.clear();
     press(&mut m, "Cmd+Shift+V");
-    assert!(m.actions.contains(&Action::ReadEdits(vec![1, 2, 3, 4])));
-    for index in 1..5 {
-        m.add_document(index, saved(index));
-    }
-    assert!((0..5).all(|i| m.settings_of(i).exposure == 0.5));
+    assert!((0..5).all(|i| of(&m, i).exposure == 0.5));
     assert_eq!(saves(&m), ["b.cr3", "c.cr3", "d.cr3", "e.cr3"]);
     // One press takes it all back, and another brings it all back.
     press(&mut m, "Cmd+Z");
-    assert_eq!(m.edited(), [0], "the first photo already had it");
+    assert_eq!(edited(&m), [0], "the first photo already had it");
     press(&mut m, "Cmd+Shift+Z");
-    assert_eq!(m.edited(), [0, 1, 2, 3, 4]);
+    assert_eq!(edited(&m), [0, 1, 2, 3, 4]);
     // Later work on one of them is left alone.
     go(&mut m, 2);
     m.row_type(row(Slider::Shadows), "10");
-    m.undo_together();
-    assert_eq!(m.edited(), [0, 2]);
+    go(&mut m, 0);
+    m.undo_last();
+    assert_eq!(edited(&m), [0, 2]);
 }
 
 #[test]
-fn undoing_together_leaves_photos_that_did_not_change_alone() {
-    let mut m = model();
+fn a_change_to_many_photos_is_finished_before_anything_else() {
+    let mut library = Library::default();
+    for i in 0..100 {
+        let mut new = arrival(0);
+        new.path = format!("/photos/{i:03}.cr3").into();
+        new.facts.content = ContentId([i; 16]);
+        library.add_file(&new, 1);
+    }
+    let mut m = empty(library);
+    m.area = (1500.0, 1000.0);
+    m.browse_source(Source::All, None);
+    m.show(0);
     m.row_type(row(Slider::Exposure), "0.5");
-    go(&mut m, 1);
-    go(&mut m, 0);
     m.copy(&[Group::Light]);
-    m.show_grid(true);
+    m.show_screen(Screen::Grid);
     press(&mut m, "Cmd+A");
     press(&mut m, "Cmd+Shift+V");
-    m.undo_together();
-    assert_eq!(m.settings_of(0).exposure, 0.5);
-    assert_eq!(m.settings_of(1).exposure, 0.0);
-}
-
-#[test]
-fn a_different_adjustment_does_not_reach_waiting_photos_by_mistake() {
-    let mut m = model();
-    m.row_type(row(Slider::Exposure), "0.5");
-    m.selection = [0, 3].into();
-    m.show_grid(true);
-    m.copy(&[Group::Light]);
-    press(&mut m, "Cmd+Shift+V");
-    // Undone before the other photo had been read.
-    m.undo_together();
-    m.add_document(3, saved(3));
-    assert!(!m.is_edited(3));
+    assert!(edited(&m).len() < 100, "a hundred at once would keep the window waiting");
+    // Taking it back half way takes back all of it, and leaves nothing waiting.
+    press(&mut m, "Cmd+Z");
+    assert_eq!(edited(&m), [0]);
+    assert!(!m.work_through(100));
+    assert_eq!(edited(&m), [0]);
 }
 
 #[test]
@@ -390,22 +443,22 @@ fn auto_sync_passes_on_only_what_moved() {
     press(&mut m, "Cmd+Alt+Shift+A");
     m.row_grab(row(Slider::Contrast));
     m.row_drag(0.1);
-    assert_eq!(m.settings_of(1).contrast, 0.0, "only once the slider is let go");
+    assert_eq!(of(&m, 1).contrast, 0.0, "only once the slider is let go");
     m.let_go();
-    let other = m.settings_of(1);
+    let other = of(&m, 1);
     assert_eq!((other.contrast, other.shadows), (20.0, 30.0));
     press(&mut m, "Cmd+Z");
-    assert!((0..2).all(|i| m.settings_of(i).contrast == 0.0));
+    assert!((0..2).all(|i| of(&m, i).contrast == 0.0));
     press(&mut m, "Cmd+Shift+Z");
     press(&mut m, "Cmd+Alt+Shift+A");
     m.row_type(row(Slider::Contrast), "0");
-    assert_eq!(m.settings_of(1).contrast, 20.0);
+    assert_eq!(of(&m, 1).contrast, 20.0);
 }
 
 #[test]
 fn clicks_in_the_library_select_like_everywhere_else() {
     let mut m = model();
-    m.show_grid(true);
+    m.show_screen(Screen::Grid);
     let layout = m.grid_layout();
     let click = |m: &mut Model, index: usize, held: Held| {
         m.hold(held);
@@ -429,6 +482,23 @@ fn clicks_in_the_library_select_like_everywhere_else() {
     assert_eq!(click(&mut m, 3, command), [3], "one photo always stays selected");
     assert_eq!(click(&mut m, 0, command), [0, 3]);
     assert_eq!(m.index, 0);
+}
+
+#[test]
+fn the_keyboard_reaches_every_part_of_the_grid() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.actions.clear();
+    press(&mut m, "End");
+    follow(&mut m);
+    assert_eq!((m.index, m.selection.len()), (4, 1));
+    press(&mut m, "PageUp");
+    follow(&mut m);
+    assert_eq!(m.index, 0);
+    m.hold(Held { shift: true, ..Held::default() });
+    press(&mut m, "PageDown");
+    follow(&mut m);
+    assert_eq!((m.index, m.selection.len()), (4, 5), "Shift selects everything on the way");
 }
 
 #[test]
@@ -460,11 +530,13 @@ fn snapshots_can_be_made_used_and_brought_back() {
     m.actions.clear();
     m.remove_snapshot(0);
     let offer = m.actions.iter().find_map(|a| match a {
-        Action::Say { offer: Some(Offer::PutBackSnapshot(at, s)), .. } => Some((*at, s.clone())),
+        Action::Say { offer: Some(Offer::PutBackSnapshot(id, at, s)), .. } => {
+            Some((*id, *at, s.clone()))
+        }
         _ => None,
     });
-    let (at, snapshot) = offer.unwrap();
-    m.put_back_snapshot(at, *snapshot);
+    let (id, at, snapshot) = offer.unwrap();
+    m.put_back_snapshot(id, at, *snapshot);
     assert_eq!(m.snapshots()[0].name, "Bright");
 }
 
@@ -504,7 +576,7 @@ fn a_reference_photo_stays_while_moving_on() {
     let mut m = model();
     press(&mut m, "Shift+R");
     go(&mut m, 2);
-    assert_eq!(m.compare, Compare::Reference(0));
+    assert_eq!(m.compare, Compare::Reference(m.photos[0]));
     press(&mut m, "Shift+R");
     assert_eq!(m.compare, Compare::Nothing);
 }
@@ -538,7 +610,7 @@ fn a_preset_can_be_made_from_photos_at_different_isos() {
     }
     m.selection = [0, 2].into();
     press(&mut m, "Cmd+Shift+N");
-    assert_eq!(m.iso_steps(), [(100, 0), (400, 2)]);
+    assert_eq!(m.iso_steps(), [(100, m.photos[0]), (400, m.photos[2])]);
     m.chosen_groups = vec![Group::Noise];
     m.adapt_to_iso = true;
     m.actions.clear();
@@ -560,8 +632,8 @@ fn new_photos_start_with_the_preset_for_their_camera() {
     m.presets = presets;
     m.refresh_starts();
     assert_eq!(m.settings().vibrance, 15.0);
-    assert!(!m.is_edited(1), "it is how the photo starts, not an edit");
-    assert_eq!(m.settings_of(0).vibrance, 0.0, "edited photos stay as they are");
+    assert!(!m.is_edited(m.photos[1]), "it is how the photo starts, not an edit");
+    assert_eq!(of(&m, 0).vibrance, 0.0, "edited photos stay as they are");
     go(&mut m, 2);
     assert_eq!(m.settings().vibrance, 15.0);
     m.row_type(row(Slider::Exposure), "1");
@@ -619,14 +691,14 @@ fn the_palette_finds_commands_sliders_and_presets() {
     assert_eq!(m.settings().sharpen_masking, 1.0);
 
     press(&mut m, "Cmd+Shift+P");
-    m.palette_search("library");
+    m.palette_search("grid");
     m.palette_choose(0);
-    assert!(m.grid_view);
+    assert_eq!(m.screen, Screen::Grid);
     let preset = m.presets.entries()[0].preset.name.clone();
     press(&mut m, "Cmd+Shift+P");
     m.palette_search(&preset);
     m.palette_choose(0);
-    assert!(m.is_edited(0));
+    assert!(m.is_edited(m.photos[0]));
 }
 
 #[test]
@@ -635,10 +707,13 @@ fn a_shortcut_can_be_changed_but_not_stolen_by_accident() {
     press(&mut m, "Cmd+/");
     m.shortcut_wait(Command::AutoTone);
     assert!(press(&mut m, "R"));
-    assert_eq!(m.keymap.find(&Shortcut::parse("R").unwrap()), Some(Command::Crop));
+    assert_eq!(m.keymap.find(&Shortcut::parse("R").unwrap(), Place::Develop), Some(Command::Crop));
     assert!(m.shortcuts.message.contains("already used"));
     assert!(press(&mut m, "R"));
-    assert_eq!(m.keymap.find(&Shortcut::parse("R").unwrap()), Some(Command::AutoTone));
+    assert_eq!(
+        m.keymap.find(&Shortcut::parse("R").unwrap(), Place::Develop),
+        Some(Command::AutoTone)
+    );
     assert!(m.actions.contains(&Action::ShortcutsChanged));
     press(&mut m, "Escape");
     m.actions.clear();
@@ -722,4 +797,297 @@ fn holding_alt_shows_only_what_the_slider_affects() {
     assert!(m.warnings().only.is_none() && m.shows_sharpening());
     m.let_go();
     assert!(!m.shows_sharpening());
+}
+
+#[test]
+fn ratings_flags_and_labels_come_from_single_keys() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    for key in ["3", "P", "8"] {
+        assert!(press(&mut m, key), "{key}");
+    }
+    let photo = m.library.photo(m.photos[0]).unwrap();
+    assert_eq!((photo.rating, photo.flag, photo.label), (3, Flag::Picked, Label::Green));
+    assert_eq!(m.index, 0, "it stays where it is");
+    // With Shift it goes on to the next one.
+    press(&mut m, "Shift+X");
+    follow(&mut m);
+    assert_eq!(m.index, 1);
+    assert_eq!(m.library.photo(m.photos[0]).unwrap().flag, Flag::Rejected);
+    // Several at once, and back as one step.
+    press(&mut m, "Cmd+A");
+    press(&mut m, "5");
+    let stars = |m: &Model| {
+        m.photos.iter().map(|p| m.library.photo(*p).unwrap().rating).collect::<Vec<_>>()
+    };
+    assert_eq!(stars(&m), [5; 5]);
+    press(&mut m, "Cmd+Z");
+    assert_eq!(stars(&m), [3, 0, 0, 0, 0]);
+    press(&mut m, "Cmd+Shift+Z");
+    assert_eq!(stars(&m), [5; 5]);
+}
+
+#[test]
+fn undo_takes_back_edits_and_notes_in_the_order_they_were_made() {
+    let mut m = model();
+    m.row_type(row(Slider::Exposure), "1");
+    m.rate(4, false);
+    m.row_type(row(Slider::Contrast), "10");
+    press(&mut m, "Cmd+Z");
+    assert_eq!((m.settings().contrast, m.settings().exposure), (0.0, 1.0));
+    let stars = |m: &Model| m.library.photo(m.photos[0]).unwrap().rating;
+    assert_eq!(stars(&m), 4);
+    press(&mut m, "Cmd+Z");
+    assert_eq!((stars(&m), m.settings().exposure), (0, 1.0));
+    press(&mut m, "Cmd+Z");
+    assert_eq!(m.settings().exposure, 0.0);
+    (0..3).for_each(|_| _ = press(&mut m, "Cmd+Shift+Z"));
+    assert_eq!((stars(&m), m.settings().contrast), (4, 10.0));
+}
+
+#[test]
+fn going_through_photos_with_a_filter_on_does_not_skip_any() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.change_filter(|f| f.flags = [Flag::None].into());
+    follow(&mut m);
+    // Each flagged photo leaves the list, and the next takes its place.
+    let mut seen = String::new();
+    for _ in 0..5 {
+        seen += &m.name_of(m.current().unwrap())[..1];
+        press(&mut m, "Shift+P");
+        follow(&mut m);
+    }
+    assert_eq!(seen, "abcde");
+    assert!(m.photos.is_empty());
+    // Escape shows everything again.
+    assert!(press(&mut m, "Escape"));
+    follow(&mut m);
+    assert_eq!(listed(&m), "a b c d e");
+    assert!(!press(&mut m, "Escape"));
+}
+
+#[test]
+fn collections_hold_the_photos_they_are_given() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [1, 3].into();
+    go(&mut m, 1);
+    press(&mut m, "Cmd+N");
+    assert!(matches!(m.dialog, Some(Dialog::Collection { id: None, is_set: false })));
+    m.collect_selected = true;
+    m.save_collection(None, "  Best  ", Kind::Manual(Default::default()));
+    let id = m.library.collections().find(|c| c.name == "Best").unwrap().id;
+    m.browse_source(Source::Collection(id), None);
+    follow(&mut m);
+    assert_eq!(listed(&m), "b d");
+    // Delete takes a photo out of the collection, not out of the library.
+    press(&mut m, "Backspace");
+    follow(&mut m);
+    assert_eq!(m.photos.len(), 1);
+    assert_eq!(m.library.live().count(), 5);
+    press(&mut m, "Cmd+Z");
+    follow(&mut m);
+    assert_eq!(listed(&m), "b d");
+}
+
+#[test]
+fn removed_photos_come_back_with_undo() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [0, 1].into();
+    press(&mut m, "Backspace");
+    follow(&mut m);
+    assert_eq!(listed(&m), "c d e");
+    press(&mut m, "Cmd+Z");
+    follow(&mut m);
+    assert_eq!(listed(&m), "a b c d e");
+}
+
+#[test]
+fn stacks_close_open_and_come_apart() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [1, 2, 3].into();
+    go(&mut m, 1);
+    press(&mut m, "Cmd+G");
+    follow(&mut m);
+    let open = m.photos.len();
+    press(&mut m, "S");
+    follow(&mut m);
+    let closed = m.photos.len();
+    assert_eq!((open.min(closed), open.max(closed)), (3, 5));
+    if closed == 3 {
+        press(&mut m, "S");
+        follow(&mut m);
+    }
+    assert_eq!(listed(&m), "a b c d e");
+    press(&mut m, "Cmd+Shift+G");
+    follow(&mut m);
+    assert!(m.stacks.is_empty());
+}
+
+#[test]
+fn a_virtual_copy_is_edited_by_itself() {
+    let mut m = model();
+    m.row_type(row(Slider::Exposure), "1");
+    press(&mut m, "Cmd+'");
+    follow(&mut m);
+    assert_eq!(m.photos.len(), 6);
+    let copy = m.photos.iter().find(|p| m.library.photo(**p).unwrap().copy == 1).copied().unwrap();
+    assert_eq!(m.current(), Some(copy), "the copy is shown at once");
+    assert_eq!(m.settings().exposure, 1.0, "it starts as the photo is now");
+    m.row_type(row(Slider::Exposure), "2");
+    assert_eq!(of(&m, 0).exposure, 1.0);
+    assert!(m.name_of(copy).contains("Copy 1"));
+}
+
+#[test]
+fn comparing_keeps_the_best_so_far() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    press(&mut m, "C");
+    follow(&mut m);
+    let best = |m: &Model| match m.compare {
+        Compare::Reference(id) => m.photos.iter().position(|p| *p == id).unwrap(),
+        _ => panic!("nothing to compare with"),
+    };
+    assert_eq!((best(&m), m.index), (0, 1));
+    press(&mut m, "Right");
+    follow(&mut m);
+    assert_eq!((best(&m), m.index), (0, 2));
+    // Up makes it the best, and brings the next one.
+    press(&mut m, "Up");
+    follow(&mut m);
+    assert_eq!((best(&m), m.index), (2, 3));
+    press(&mut m, "Left");
+    follow(&mut m);
+    assert_eq!(m.index, 1, "the best one is not compared with itself");
+    press(&mut m, "Down");
+    follow(&mut m);
+    assert_eq!((best(&m), m.index), (1, 2));
+    press(&mut m, "Escape");
+    assert_eq!((m.screen, m.compare), (Screen::Grid, Compare::Nothing));
+}
+
+#[test]
+fn surveyed_photos_fill_the_screen_without_touching() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [0, 1, 2, 3, 4].into();
+    press(&mut m, "N");
+    let rects = m.survey_rects();
+    assert_eq!(rects.len(), 5);
+    for (i, a) in &rects {
+        assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[0] + a[2] <= 1500.0 && a[1] + a[3] <= 1000.0);
+        for (j, b) in rects.iter().filter(|(j, _)| j > i) {
+            let apart = a[0] + a[2] <= b[0]
+                || b[0] + b[2] <= a[0]
+                || a[1] + a[3] <= b[1]
+                || b[1] + b[3] <= a[1];
+            assert!(apart, "{i} and {j} overlap");
+        }
+    }
+    assert!(rects[0].1[2] > 400.0, "they could be larger: {rects:?}");
+}
+
+#[test]
+fn words_go_to_the_photos_they_were_typed_for() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [0, 1].into();
+    m.write_draft(Field::Title, "Sun");
+    m.write_draft(Field::Title, "Sunset");
+    // Clicking on another photo is what usually ends typing.
+    m.selection = [4].into();
+    go(&mut m, 4);
+    m.finish_draft();
+    let title = |i: usize| m.library.photo(m.photos[i]).unwrap().words.title.to_string();
+    assert_eq!([title(0), title(1), title(4)], ["Sunset", "Sunset", ""]);
+    press(&mut m, "Cmd+Z");
+    assert_eq!(m.library.photo(m.photos[0]).unwrap().words.title.as_ref(), "", "one step for both");
+}
+
+#[test]
+fn keywords_can_belong_to_each_other() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [0, 1].into();
+    m.add_keywords("Kea > Birds, Christmas");
+    m.selection = [1].into();
+    go(&mut m, 1);
+    m.add_keywords("Beach");
+    m.selection = [0, 1].into();
+    let tags = m.tags();
+    let found = |name: &str| tags.iter().find(|t| t.name.contains(name)).map(|t| t.all);
+    assert_eq!(found("Christmas"), Some(true));
+    let birds = m.library.keywords().find(|k| k.name == "Birds").unwrap().id;
+    let kea = m.library.keywords().find(|k| k.name == "Kea").unwrap();
+    assert_eq!(kea.parent, Some(birds));
+    assert_eq!(found("Beach"), Some(false), "only one of the two has it");
+    m.change_filter(|f| f.text = "beach".into());
+    follow(&mut m);
+    assert_eq!(listed(&m), "b");
+}
+
+#[test]
+fn quick_develop_nudges_every_selected_photo_from_where_it_is() {
+    let mut m = model();
+    m.row_type(row(Slider::Exposure), "1");
+    m.show_screen(Screen::Grid);
+    m.selection = [0, 1].into();
+    let exposure = QUICK_DEVELOP.iter().position(|(name, ..)| *name == "Exposure").unwrap();
+    m.quick_develop(exposure, 1);
+    let step = of(&m, 1).exposure;
+    assert!(step > 0.0);
+    assert!((of(&m, 0).exposure - 1.0 - step).abs() < 1e-5);
+    press(&mut m, "Cmd+Z");
+    assert_eq!((of(&m, 0).exposure, of(&m, 1).exposure), (1.0, 0.0));
+}
+
+#[test]
+fn new_photos_get_what_the_import_was_asked_to_give_them() {
+    let mut m = model();
+    let preset =
+        Preset::new("Test", Patch::copy(&changed(|s| s.vibrance = 15.0), &[Group::Presence]));
+    m.presets = library(&preset);
+    let plan = ImportPlan {
+        id: 9,
+        handling: Handling::Add,
+        preset: Some("Mine/Test".into()),
+        keywords: "Holiday".into(),
+        copyright: "© 2026".into(),
+        ..ImportPlan::default()
+    };
+    let new = m.arrived(&[arrival(5), arrival(0)], &plan);
+    assert_eq!(new.len(), 1, "the other one was there already");
+    follow(&mut m);
+    assert_eq!(listed(&m), "a b c d e f");
+    assert_eq!(m.settings_for(new[0]).unwrap().vibrance, 15.0);
+    let photo = m.library.photo(new[0]).unwrap();
+    assert_eq!((photo.words.copyright.as_ref(), photo.keywords.len()), ("© 2026", 1));
+    assert_eq!(m.library.photo(m.photos[0]).unwrap().keywords.len(), 0);
+}
+
+#[test]
+fn only_ticked_photos_are_imported() {
+    let mut m = model();
+    m.look_in("/card".into());
+    assert_eq!(m.screen, Screen::Import);
+    let found = |name: &str, known| Candidate { path: format!("/card/{name}.cr3").into(), known };
+    m.import_found(vec![found("x", false), found("a", true), found("y", false)], 2);
+    assert_eq!(m.import.ticked, [0, 2].into(), "what is there already is not ticked");
+    m.import.plan.handling = Handling::Copy;
+    assert!(!m.import_problem().is_empty(), "there is nowhere to copy them to");
+    m.import.plan.into = "/photos".into();
+    m.actions.clear();
+    press(&mut m, "Enter");
+    let plan = m.actions.iter().find_map(|a| match a {
+        Action::StartImport(plan) => Some(plan),
+        _ => None,
+    });
+    let plan = plan.unwrap();
+    assert_eq!(plan.files, ["/card/x.cr3", "/card/y.cr3"].map(PathBuf::from));
+    assert!(plan.skip_known);
+    assert_eq!(m.screen, Screen::Grid);
 }

@@ -42,6 +42,7 @@ slint-build = "=1.19.1"
 # Only for mouse cursors, which Slint's public platform API does not expose.
 i-slint-core = { version = "=1.19.1", default-features = false }
 muda = "0.22"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 rfd = "0.18"
 wgpu = "30"
 winit = "0.30"

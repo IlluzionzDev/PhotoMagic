@@ -1,13 +1,14 @@
 //! Mouse, trackpad and keyboard.
 
+use pm_catalog::{Flag, Label};
 use pm_edit::Crop;
 use pm_engine::{Clipping, GridLayout, Warnings};
 
 use super::crop::Grip;
 use super::presets::Purpose;
 use super::rows::Row;
-use super::{Action, Compare, Dialog, ExportScope, LeftTab, Model, Tool};
-use crate::commands::{Command, Shortcut};
+use super::{Action, Change, Compare, Dialog, ExportScope, LeftTab, Model, Screen, Tool};
+use crate::commands::{Command, Place, Shortcut};
 
 /// The mouse pointer to show over the photo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,17 +34,103 @@ pub struct Held {
     pub alt: bool,
 }
 
+/// Around each thumbnail and below it, in interface units, when stars and flags
+/// are shown.
+pub const FRAME: f32 = 5.0;
+pub const FOOTER: f32 = 17.0;
+
+/// The height of the row of small pictures, and the size of each.
+pub const STRIP: f32 = 76.0;
+const STRIP_CELL: (f32, f32) = (90.0, 60.0);
+
+/// Sizes that thumbnails can have.
+const THUMB_SIZES: (f32, f32) = (90.0, 420.0);
+
 // The photo area.
 impl Model {
     pub fn grid_layout(&self) -> GridLayout {
-        GridLayout::new(self.area.0, 170.0 * self.scale, 8.0 * self.scale)
+        let gap = if self.thumb_marks { 2.0 * FRAME + 5.0 } else { 7.0 };
+        let mut layout =
+            GridLayout::new(self.area.0, self.thumb_size * self.scale, gap * self.scale);
+        layout.caption = if self.thumb_marks { FOOTER * self.scale } else { 0.0 };
+        layout
+    }
+
+    pub(super) fn scroll_end(&self) -> f32 {
+        (self.grid_layout().content_height(self.photos.len()) - self.area.1).max(0.0)
+    }
+
+    /// Where the selected photos go when they are all shown at once: as large as
+    /// possible. In pixels of the photo area.
+    pub fn survey_rects(&self) -> Vec<(usize, [f32; 4])> {
+        let shown: Vec<usize> = self.selection.iter().copied().take(super::MOST_SURVEYED).collect();
+        let gap = 14.0 * self.scale;
+        let (width, height) = self.area;
+        let count = shown.len().max(1);
+        let cell = |columns: usize| {
+            let rows = count.div_ceil(columns);
+            let across = (width - gap * (columns + 1) as f32) / columns as f32;
+            let down = (height - gap * (rows + 1) as f32) / rows as f32;
+            (across.min(down * 1.5).max(1.0), columns, rows)
+        };
+        let best = (1..=count).map(cell).max_by(|a, b| a.0.total_cmp(&b.0));
+        let (w, columns, rows) = best.unwrap_or((1.0, 1, 1));
+        let h = w / 1.5;
+        let top = (height - rows as f32 * (h + gap) + gap) / 2.0;
+        let place = |(i, index): (usize, usize)| {
+            let (row, column) = (i / columns, i % columns);
+            // The last row may be shorter, and is centred too.
+            let in_row = (count - row * columns).min(columns) as f32;
+            let left = (width - in_row * (w + gap) + gap) / 2.0;
+            let x = left + column as f32 * (w + gap);
+            (index, [x.round(), (top + row as f32 * (h + gap)).round(), w, h])
+        };
+        shown.into_iter().enumerate().map(place).collect()
+    }
+
+    /// Whether the row of small pictures is there.
+    pub fn has_strip(&self) -> bool {
+        self.filmstrip && self.bars && self.screen.shows_photo() && self.photos.len() > 1
+    }
+
+    /// The small pictures along the bottom, with the current one in the middle.
+    /// `width` is in pixels.
+    pub fn strip_rects(&self, width: f32) -> Vec<(usize, [f32; 4])> {
+        let step = (STRIP_CELL.0 + 6.0) * self.scale;
+        let (w, h) = (STRIP_CELL.0 * self.scale, STRIP_CELL.1 * self.scale);
+        let whole = step * self.photos.len() as f32;
+        let offset = if whole <= width {
+            (width - whole) / 2.0
+        } else {
+            let wanted = width / 2.0 - (self.index as f32 + 0.5) * step;
+            (wanted + self.strip_scroll).clamp(width - whole, 0.0)
+        };
+        let first = (-offset / step).max(0.0) as usize;
+        let last = ((width - offset) / step).ceil().max(0.0) as usize;
+        let y = (STRIP - STRIP_CELL.1) / 2.0 * self.scale;
+        (first..last.min(self.photos.len()))
+            .map(|i| (i, [(offset + i as f32 * step + 3.0 * self.scale).round(), y.round(), w, h]))
+            .collect()
+    }
+
+    pub fn strip_clicked(&mut self, x: f32, width: f32) {
+        let x = x * self.scale;
+        let rects = self.strip_rects(width * self.scale);
+        if let Some((index, _)) = rects.into_iter().find(|(_, r)| x >= r[0] && x < r[0] + r[2]) {
+            self.select_photo(index);
+        }
+    }
+
+    pub fn strip_scrolled(&mut self, by: f32) {
+        self.strip_scroll += by * self.scale;
+        self.dirty = true;
     }
 
     pub fn pressed(&mut self, x: f32, y: f32) {
         let at = [x * self.scale, y * self.scale];
         self.pointer = at;
         self.finish_drag();
-        if self.grid_view || self.browse.is_some() {
+        if !self.screen.shows_photo() || self.browse.is_some() {
             return;
         }
         let grip = self.grip_at(at);
@@ -86,7 +173,7 @@ impl Model {
     }
 
     pub fn pointer_shape(&self) -> Pointer {
-        if self.grid_view || self.browse.is_some() {
+        if !self.screen.shows_photo() || self.browse.is_some() {
             return Pointer::Arrow;
         }
         let grip = match &self.tool {
@@ -109,10 +196,14 @@ impl Model {
     /// Scrolls the grid, zooms with the command key, or pans a zoomed photo.
     pub fn scrolled(&mut self, dx: f32, dy: f32, command: bool) {
         let (dx, dy) = (dx * self.scale, dy * self.scale);
-        if self.grid_view {
-            let end = self.grid_layout().content_height(self.grid_count) - self.area.1;
-            self.scroll = (self.scroll - dy).clamp(0.0, end.max(0.0));
+        if self.screen == Screen::Grid && command {
+            self.resize_thumbs((dy / self.scale / 300.0).exp());
+        } else if self.screen == Screen::Grid {
+            self.scroll = (self.scroll - dy).clamp(0.0, self.scroll_end());
             self.dirty = true;
+        } else if self.screen == Screen::Import {
+            self.import_scrolled(dy);
+        } else if self.screen == Screen::Survey {
         } else if self.browse.is_some() {
             let end = self.browse_layout().content_height(self.choices().len()) - self.area.1;
             if let Some(browse) = &mut self.browse {
@@ -141,12 +232,112 @@ impl Model {
             }
             return;
         }
-        if !self.grid_view || self.files.is_empty() {
-            return;
+        match self.screen {
+            Screen::Grid => {
+                let layout = self.grid_layout();
+                let hit = layout.hit(self.photos.len(), x, y + self.scroll);
+                if let Some(index) = hit {
+                    let [left, top, w, h] = layout.rect(index);
+                    let below = [x - left, y + self.scroll - top - h];
+                    if !self.mark_clicked(index, below, w) {
+                        self.select_photo(index);
+                    }
+                }
+            }
+            Screen::Survey => {
+                let over = |r: &[f32; 4]| {
+                    (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y)
+                };
+                let hit = self.survey_rects().into_iter().find(|(_, r)| over(r));
+                if let Some((index, _)) = hit {
+                    if self.held.command && self.selection.len() > 2 {
+                        self.select_photo(index);
+                    } else {
+                        self.go_to(index);
+                    }
+                }
+            }
+            Screen::Import => self.import_clicked(x, y),
+            _ => {}
         }
-        if let Some(cell) = self.grid_layout().hit(self.grid_count, x, y + self.scroll) {
-            self.select_photo(cell % self.files.len());
+    }
+
+    /// Stars and flags under a thumbnail can be clicked. `at` is measured from
+    /// the bottom left of the picture. The places match those in `grid.wgsl`.
+    fn mark_clicked(&mut self, index: usize, at: [f32; 2], width: f32) -> bool {
+        let chosen = self.selection.contains(&index);
+        if !self.thumb_marks || at[1] < 2.0 * self.scale || !chosen || self.held != Held::default()
+        {
+            return false;
         }
+        let card = width + 2.0 * FRAME * self.scale;
+        let unit = self.scale * (card / (92.0 * self.scale)).clamp(0.55, 1.0);
+        let x = at[0] + FRAME * self.scale - 7.0 * self.scale;
+        let Some(photo) = self.photos.get(index).and_then(|id| self.library.photo(*id)) else {
+            return false;
+        };
+        let (rating, flag) = (photo.rating, photo.flag);
+        if index != self.index {
+            self.index = index;
+        }
+        if (-6.0 * unit..13.0 * unit).contains(&x) {
+            let new = if flag == Flag::Picked { Flag::None } else { Flag::Picked };
+            self.flag(new, false);
+            return true;
+        }
+        let star = ((x - 20.0 * unit) / (12.0 * unit)).round();
+        if (0.0..5.0).contains(&star) {
+            let stars = star as u8 + 1;
+            self.rate(if stars == rating { stars - 1 } else { stars }, false);
+            return true;
+        }
+        false
+    }
+
+    /// The size of thumbnails from 0 to 1. Each step feels equally large.
+    pub fn thumb_share(&self) -> f32 {
+        let (small, large) = THUMB_SIZES;
+        (self.thumb_size / small).ln() / (large / small).ln()
+    }
+
+    pub fn set_thumb_share(&mut self, share: f32) {
+        let (small, large) = THUMB_SIZES;
+        let wanted = small * (large / small).powf(share.clamp(0.0, 1.0));
+        self.resize_thumbs(wanted / self.thumb_size);
+    }
+
+    /// Whether a click adds to what is chosen instead of replacing it.
+    pub fn is_adding(&self) -> bool {
+        self.held.command || self.held.shift
+    }
+
+    /// The zoom, or how many photos there are.
+    pub fn corner_text(&self) -> String {
+        if self.screen.shows_photo() {
+            return self.zoom_label();
+        }
+        let (shown, chosen) = (self.photos.len(), self.selection.len());
+        let mut text = match shown {
+            _ if self.screen == Screen::Import || shown == 0 => return String::new(),
+            1 => "1 photo".to_owned(),
+            n => format!("{n} photos"),
+        };
+        if shown < self.unfiltered && !self.query.filter.is_empty() && self.filter_on {
+            text += &format!(" of {}", self.unfiltered);
+        }
+        if chosen > 1 {
+            text += &format!(", {chosen} selected");
+        }
+        text
+    }
+
+    pub fn resize_thumbs(&mut self, factor: f32) {
+        self.thumb_size = (self.thumb_size * factor).clamp(THUMB_SIZES.0, THUMB_SIZES.1);
+        self.scroll = self.scroll.min(self.scroll_end());
+        if self.screen == Screen::Grid {
+            self.reveal_current();
+        }
+        self.dirty = true;
     }
 
     /// A click in the library. Shift selects everything in between, and the
@@ -174,30 +365,22 @@ impl Model {
     }
 
     pub fn double_clicked(&mut self, x: f32, y: f32) {
-        if self.grid_view {
-            return self.show_grid(false);
-        }
-        match self.tool {
+        match (self.screen, &self.tool) {
+            (Screen::Grid, _) => {
+                let layout = self.grid_layout();
+                let [_, top, _, h] = layout.rect(self.index);
+                // Clicking stars quickly is not a double click.
+                if y * self.scale + self.scroll < top + h {
+                    self.show_screen(Screen::Loupe);
+                }
+            }
+            (Screen::Survey, _) => self.show_screen(Screen::Loupe),
+            (Screen::Import, _) => {}
             _ if self.browse.is_some() => {}
-            Tool::Crop(_) => self.toggle_crop(),
-            Tool::None => self.toggle_zoom(x, y),
+            (_, Tool::Crop(_)) => self.toggle_crop(),
+            (_, Tool::None) => self.toggle_zoom(x, y),
             _ => {}
         }
-    }
-
-    pub fn show_grid(&mut self, on: bool) {
-        if self.grid_view != on {
-            self.finish_drag();
-            self.end_preview();
-            self.tool = Tool::None;
-            self.browse = None;
-            self.grid_view = on;
-            self.actions.push(Action::ViewChanged);
-            if on {
-                self.reveal_current();
-            }
-        }
-        self.dirty = true;
     }
 
     /// Scrolls the grid just enough to show the current photo.
@@ -213,35 +396,63 @@ impl Model {
     }
 
     fn go_to(&mut self, index: usize) {
-        if index < self.files.len() && index != self.index {
+        if index < self.photos.len() && index != self.index {
             self.actions.push(Action::Show(index));
         }
     }
 
-    pub fn step(&mut self, by: isize) {
-        // With several photos selected, move among those.
-        let next = if self.selection.len() > 1 && !self.grid_view {
-            let mut others = self.selection.iter().copied();
-            if by < 0 {
-                others.rfind(|i| *i < self.index)
-            } else {
-                others.find(|i| *i > self.index)
-            }
+    pub fn step_photo(&mut self, by: isize) {
+        let next = if self.screen == Screen::Grid || self.screen == Screen::Survey {
+            let single = self.screen == Screen::Grid;
+            let next = self.index.checked_add_signed(by).filter(|i| *i < self.photos.len());
+            if single { next } else { self.neighbour(by.signum()) }
         } else {
-            self.index.checked_add_signed(by).filter(|i| *i < self.files.len())
+            self.neighbour(by)
         };
         if let Some(next) = next {
-            if self.grid_view {
+            self.jump_to(next);
+        }
+    }
+
+    /// Goes to a photo by keyboard. In the grid, Shift selects everything on the
+    /// way there.
+    fn jump_to(&mut self, next: usize) {
+        if self.photos.is_empty() {
+            return;
+        }
+        if self.screen == Screen::Grid {
+            if self.held.shift {
+                self.selection.extend(self.index.min(next)..=self.index.max(next));
+            } else {
                 self.selection = [next].into();
             }
-            self.go_to(next);
+            self.dirty = true;
         }
+        self.go_to(next);
+    }
+
+    /// Goes up or down by as many rows as fit on the screen.
+    fn turn_page(&mut self, down: bool) {
+        let layout = self.grid_layout();
+        let row = layout.row_span(layout.columns).0 - layout.row_span(0).0;
+        let by = ((self.area.1 / row) as usize).max(1) * layout.columns;
+        let last = self.photos.len().saturating_sub(1);
+        self.jump_to(if down {
+            (self.index + by).min(last)
+        } else {
+            self.index.saturating_sub(by)
+        });
+    }
+
+    /// Where shortcuts are being used.
+    pub fn key_place(&self) -> Place {
+        if self.screen == Screen::Develop { Place::Develop } else { Place::Library }
     }
 
     /// Clipping to mark on the photo. Holding Alt while dragging shows only the
     /// kind that the slider affects.
     pub fn warnings(&self) -> Warnings {
-        if self.grid_view || self.browse.is_some() {
+        if self.screen != Screen::Develop || self.browse.is_some() {
             return Warnings::default();
         }
         use pm_edit::Slider as S;
@@ -275,7 +486,14 @@ impl Model {
         if self.shortcut_pressed(pressed) {
             return true;
         }
-        let command = self.keymap.find(pressed);
+        let mut command = self.keymap.find(pressed, self.key_place());
+        let mut advance = false;
+        // Shift with a rating or a flag also goes to the next photo.
+        if command.is_none() && pressed.shift && !pressed.command {
+            let without = Shortcut { shift: false, ..pressed.clone() };
+            command = self.keymap.find(&without, self.key_place()).filter(|c| c.is_culling());
+            advance = command.is_some();
+        }
         let key = pressed.key.as_str();
         let plain = !(pressed.command || pressed.alt || pressed.shift);
         if self.dialog.is_some() {
@@ -299,9 +517,22 @@ impl Model {
             ("escape", _) if plain => return self.escape(),
             ("enter", Tool::Crop(_)) if plain => self.toggle_crop(),
             ("enter", Tool::Guide(_)) if plain => self.toggle_tool(Tool::Guide(None)),
-            ("enter", _) if plain && self.grid_view => self.show_grid(false),
+            ("enter", _) if plain && self.screen == Screen::Import => self.confirm_import(),
+            ("enter" | "space", _) if plain && self.screen == Screen::Grid => {
+                self.show_screen(Screen::Loupe);
+            }
+            ("enter", _) if plain && self.screen == Screen::Survey => {
+                self.show_screen(Screen::Loupe);
+            }
+            ("up", _) if plain && self.screen == Screen::Compare => self.promote(),
+            ("down", _) if plain && self.screen == Screen::Compare => self.swap_compared(),
             ("x", Tool::Crop(_)) if plain => self.swap_ratio(),
-            _ => return command.is_some_and(|command| self.run(command)),
+            _ => {
+                return command.is_some_and(|command| match self.cull(command, advance) {
+                    true => true,
+                    false => self.run(command),
+                });
+            }
         }
         true
     }
@@ -317,8 +548,14 @@ impl Model {
             self.tool = Tool::None;
         } else if self.browse.is_some() {
             self.browse = None;
-        } else if self.compare != Compare::Nothing {
+        } else if self.screen == Screen::Develop && self.compare != Compare::Nothing {
             self.toggle_compare(self.compare);
+        } else if self.screen == Screen::Import {
+            self.leave_import();
+        } else if matches!(self.screen, Screen::Loupe | Screen::Compare | Screen::Survey) {
+            self.show_screen(Screen::Grid);
+        } else if self.screen == Screen::Grid && self.filter_on && !self.query.filter.is_empty() {
+            self.change_filter(|f| *f = pm_catalog::Filter::default());
         } else {
             return false;
         }
@@ -332,6 +569,8 @@ impl Model {
             Dialog::Palette => Command::Palette,
             Dialog::Shortcuts => Command::Shortcuts,
             Dialog::Export => Command::Export,
+            Dialog::Keywords => Command::Keywords,
+            Dialog::Settings => Command::Settings,
             _ => return None,
         })
     }
@@ -340,18 +579,53 @@ impl Model {
     pub fn choose_command(&mut self, command: Command) {
         let own = self.dialog_command();
         self.close_dialog();
-        if own != Some(command) {
+        if own != Some(command) && !self.cull(command, false) {
             self.run(command);
         }
+    }
+
+    /// Rates, flags or labels. False if the command is something else.
+    pub(super) fn cull(&mut self, command: Command, advance: bool) -> bool {
+        use Command as C;
+        if !command.is_culling() || self.screen == Screen::Import {
+            return false;
+        }
+        match command {
+            C::Pick => self.flag(Flag::Picked, advance),
+            C::Unflag => self.flag(Flag::None, advance),
+            C::Reject => self.flag(Flag::Rejected, advance),
+            C::Red => self.label(Label::Red, advance),
+            C::Yellow => self.label(Label::Yellow, advance),
+            C::Green => self.label(Label::Green, advance),
+            C::Blue => self.label(Label::Blue, advance),
+            C::Purple => self.label(Label::Purple, advance),
+            _ => self.rate((command as usize - C::Stars0 as usize) as u8, advance),
+        }
+        true
     }
 
     /// Does what a command says. Returns false if it means nothing right now.
     pub fn run(&mut self, command: Command) -> bool {
         use Command as C;
-        let develop = !self.grid_view;
-        let still = develop && self.browse.is_none() && !matches!(self.tool, Tool::Crop(_));
+        let develop = self.screen == Screen::Develop;
+        let grid = self.screen == Screen::Grid;
+        if self.screen == Screen::Import && !command.works_while_importing() {
+            return false;
+        }
+        let still = self.screen.shows_photo()
+            && self.browse.is_none()
+            && !matches!(self.tool, Tool::Crop(_));
         match command {
             C::OpenFolder => self.actions.push(Action::ChooseFolder),
+            C::Import => self.open_import(),
+            C::ShowInFolder => {
+                if let Some(path) = self.current().and_then(|id| self.library.path(id)) {
+                    self.actions.push(Action::ShowInFolder(path));
+                }
+            }
+            C::SaveMetadata => self.actions.push(Action::SaveMetadata(self.targets())),
+            C::SmartPreviews => self.actions.push(Action::MakeSmartPreviews(self.targets())),
+            C::Settings => self.dialog = Some(Dialog::Settings),
             C::ImportPresets => self.actions.push(Action::ChooseImports),
             C::Export if self.can_edit() => self.dialog = Some(Dialog::Export),
             C::ExportAgain => self.actions.push(Action::Export(ExportScope::ThisPhoto)),
@@ -364,6 +638,7 @@ impl Model {
             C::Sync => self.ask_groups(Purpose::Sync),
             C::AutoSync => {
                 self.auto_sync = !self.auto_sync;
+                self.dirty = true;
                 self.say(match (self.auto_sync, self.selection.len() > 1) {
                     (false, _) => "Auto Sync is off",
                     (true, true) => "Auto Sync is on: changes go to every selected photo",
@@ -373,7 +648,7 @@ impl Model {
                 });
             }
             C::SelectAll => {
-                self.selection = (0..self.files.len()).collect();
+                self.selection = (0..self.photos.len().max(1)).collect();
                 self.dirty = true;
             }
             C::SelectNone => {
@@ -383,8 +658,35 @@ impl Model {
             C::Palette => self.open_palette(),
             C::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
 
-            C::PreviousPhoto => self.step(-1),
-            C::NextPhoto => self.step(1),
+            C::PreviousPhoto => self.step_photo(-1),
+            C::NextPhoto => self.step_photo(1),
+            C::FirstPhoto => self.jump_to(0),
+            C::LastPhoto => self.jump_to(self.photos.len().saturating_sub(1)),
+            C::PageUp | C::PageDown if grid => self.turn_page(command == C::PageDown),
+            C::VirtualCopy => self.virtual_copy(),
+            C::RemovePhotos => self.remove_photos(),
+            C::RemoveRejected => self.ask_remove_rejected(),
+            C::Stack => self.stack(),
+            C::Unstack => self.unstack(),
+            C::ToggleStack => self.toggle_stack(),
+            C::TopOfStack => {
+                if let Some(id) = self.current() {
+                    self.step("Move to top of stack", |l| l.to_top(id));
+                }
+            }
+            C::StackByTime => self.open_stack_times(),
+            C::Collect => self.toggle_collected(self.target_collection()),
+            C::NewCollection => self.dialog = Some(Dialog::Collection { id: None, is_set: false }),
+            C::NewCollectionSet => {
+                self.dialog = Some(Dialog::Collection { id: None, is_set: true });
+            }
+            C::NewSmartCollection => self.edit_rules(None),
+            C::Keywords => self.dialog = Some(Dialog::Keywords),
+            C::AutoAdvance => {
+                self.auto_advance = !self.auto_advance;
+                let on = if self.auto_advance { "on" } else { "off" };
+                self.say(format!("Moving on after rating or flagging is {on}"));
+            }
             C::Crop => self.toggle_crop(),
             C::PickWhite if develop => self.toggle_tool(Tool::PickNeutral),
             C::PickColour if develop => self.toggle_tool(Tool::PickColour),
@@ -394,8 +696,15 @@ impl Model {
                 self.actions.push(Action::AutoTone);
             }
             C::BlackAndWhite if develop => self.toggle_monochrome(),
-            C::RotateLeft => self.turn(3),
-            C::RotateRight => self.turn(1),
+            C::RotateLeft | C::RotateRight => {
+                let turns = if command == C::RotateLeft { 3 } else { 1 };
+                if self.targets().len() > 1 {
+                    self.edit_all(&Change::Turn(turns));
+                } else {
+                    self.turn(turns);
+                }
+            }
+            C::Reset if self.targets().len() > 1 => self.edit_all(&Change::Reset),
             C::Reset => self.reset(),
 
             C::NewPreset => self.ask_groups(Purpose::NewPreset),
@@ -403,15 +712,48 @@ impl Model {
             C::BrowsePresets => self.toggle_browse(false),
             C::BrowseProfiles => self.toggle_browse(true),
 
-            C::Library => self.show_grid(true),
-            C::Develop => {
+            C::Library => self.show_screen(Screen::Grid),
+            C::Loupe if !self.photos.is_empty() => {
                 self.browse = None;
-                self.show_grid(false);
+                self.show_screen(Screen::Loupe);
             }
+            C::CompareTwo if self.photos.len() > 1 => self.show_screen(Screen::Compare),
+            C::Survey if self.photos.len() > 1 => self.show_screen(Screen::Survey),
+            C::Develop if !self.photos.is_empty() => {
+                self.browse = None;
+                self.show_screen(Screen::Develop);
+            }
+            C::FilterBar => {
+                self.filter_bar = !self.filter_bar;
+                self.show_library();
+            }
+            C::Filters => {
+                self.filter_on = !self.filter_on;
+                self.relist();
+                self.say(if self.filter_on { "Filters are on" } else { "Filters are off" });
+            }
+            C::Find => {
+                self.filter_bar = true;
+                self.filter_on = true;
+                self.show_library();
+                self.wants_search = true;
+            }
+            C::LargerThumbnails if grid => self.resize_thumbs(1.15),
+            C::SmallerThumbnails if grid => self.resize_thumbs(1.0 / 1.15),
+            C::ThumbnailMarks => {
+                self.thumb_marks = !self.thumb_marks;
+                self.scroll = self.scroll.min(self.scroll_end());
+                self.dirty = true;
+            }
+            C::Filmstrip => {
+                self.filmstrip = !self.filmstrip;
+                self.dirty = true;
+            }
+            C::PhotoInfo => self.show_info = !self.show_info,
             C::Before => self.toggle_compare(Compare::Before),
             C::SideBySide => self.toggle_compare(Compare::SideBySide),
             C::Reference => self.toggle_reference(),
-            C::Clipping => {
+            C::Clipping if develop => {
                 let on = !(self.warnings.highlights || self.warnings.shadows);
                 self.warnings = Warnings { highlights: on, shadows: on, only: None };
                 self.dirty = true;
@@ -426,7 +768,7 @@ impl Model {
                 self.bars = !self.bars;
                 self.side_panels = self.bars;
             }
-            C::FolderPanel => self.show_left(LeftTab::Folders),
+            C::FolderPanel => self.show_left(LeftTab::Library),
             C::PresetPanel => self.show_left(LeftTab::Presets),
             C::HistoryPanel => self.show_left(LeftTab::History),
             C::Theme => self.light_theme = !self.light_theme,
@@ -438,9 +780,9 @@ impl Model {
                 if develop {
                     let coarse = matches!(command, C::IncreaseMore | C::DecreaseMore);
                     self.step_selected(if up { 1.0 } else { -1.0 }, coarse);
-                } else {
+                } else if grid {
                     let columns = self.grid_layout().columns as isize;
-                    self.step(if up { -columns } else { columns });
+                    self.step_photo(if up { -columns } else { columns });
                 }
             }
             C::ResetSlider if develop => {
@@ -454,6 +796,14 @@ impl Model {
             },
         }
         true
+    }
+
+    /// Leaves Develop, for something that only makes sense in the library.
+    fn show_library(&mut self) {
+        if !self.screen.is_library() {
+            self.show_screen(Screen::Grid);
+        }
+        self.dirty = true;
     }
 
     fn show_left(&mut self, tab: LeftTab) {

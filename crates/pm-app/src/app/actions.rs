@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use pm_catalog::PhotoId;
 use pm_edit::Settings;
 use pm_engine::Photo;
 use pm_export::{Exporter, Job, Outcome};
@@ -13,7 +14,7 @@ use winit::window::Fullscreen;
 
 use super::{App, Exports, Message, Status};
 use crate::folders;
-use crate::model::{Action, Dialog, ExportScope, Offer, Tool};
+use crate::model::{Action, Dialog, ExportScope, Model, Offer, Tool};
 
 /// Files that hold presets or profiles.
 const IMPORTS: [&str; 5] = ["xmp", "lrtemplate", "cube", "dcp", "json"];
@@ -26,6 +27,18 @@ pub fn can_import(path: &Path) -> bool {
 impl App {
     pub fn act(&mut self) -> Result<()> {
         loop {
+            if self.list_due().is_none_or(|left| left.is_zero()) {
+                let mut model = self.model.borrow_mut();
+                let before = model.photos.len();
+                model.refresh();
+                let changed = model.photos.len() != before;
+                drop(model);
+                self.relisted = Instant::now();
+                if changed {
+                    self.describe();
+                }
+            }
+            self.flush(true);
             let actions = std::mem::take(&mut self.model.borrow_mut().actions);
             if actions.is_empty() {
                 return Ok(());
@@ -36,21 +49,59 @@ impl App {
         }
     }
 
+    /// While photos pour in, the list is only brought up to date now and then.
+    /// Returns how long to wait, if there is anything new.
+    pub(super) fn list_due(&self) -> Option<Duration> {
+        const PAUSE: Duration = Duration::from_millis(250);
+        if !self.model.borrow().is_outdated() {
+            return None;
+        }
+        let pause = if self.imports.is_empty() { Duration::ZERO } else { PAUSE };
+        Some(pause.saturating_sub(self.relisted.elapsed()))
+    }
+
     fn perform(&mut self, action: Action) {
         match action {
             Action::Show(index) => self.show_photo(index),
             Action::ViewChanged => {
                 self.shown_at = Instant::now();
                 self.arrange();
+                self.thumbs.ask_again();
+                self.photo_changed();
             }
-            Action::ChooseFolder => {
-                let start = self.model.borrow().folder.clone();
-                if let Some(folder) = choose_folder("Open a folder of photos", start.as_deref()) {
-                    self.open(&folder, None);
+            Action::CheckFolder(folder) => {
+                if !self.reading.contains(&folder) {
+                    self.read_folder(&folder, false);
                 }
             }
-            Action::OpenRow(row) => {
-                if let Some(folder) = self.subfolders.get(row).cloned() {
+            Action::FindFolder(folder) => self.find_folder(&folder),
+            Action::ShowInFolder(path) => {
+                if let Err(e) = folders::reveal(&path) {
+                    self.say(format!("{e:#}"), true);
+                }
+            }
+            Action::DeleteFiles(photos) => self.delete_files(&photos),
+            Action::SaveMetadata(photos) => self.save_metadata(&photos, true),
+            Action::MakeSmartPreviews(photos) => self.make_smart_previews(&photos),
+            Action::SettingsChanged => self.look_after(false),
+            Action::BackUp => self.look_after(true),
+            Action::ShowCatalog => {
+                let path = self.catalog.as_ref().map(|c| c.path().to_owned());
+                if let Some(Err(e)) = path.map(|p| folders::reveal(&p)) {
+                    self.say(format!("{e:#}"), true);
+                }
+            }
+            Action::FindCard => self.find_card(),
+            Action::ChooseImportFolder(which) => self.choose_import_folder(which),
+            Action::LookIn(folder) => {
+                self.look_in(folder);
+                self.describe();
+            }
+            Action::StartImport(plan) => self.begin_import(*plan),
+            Action::StopActivity => self.stop_activity(),
+            Action::ChooseFolder => {
+                let start = self.model.borrow().folder();
+                if let Some(folder) = choose_folder("Open a folder of photos", start.as_deref()) {
                     self.open(&folder, None);
                 }
             }
@@ -60,16 +111,6 @@ impl App {
             Action::FullScreen => {
                 let is_full = self.window.fullscreen().is_some();
                 self.window.set_fullscreen((!is_full).then_some(Fullscreen::Borderless(None)));
-            }
-            Action::Save(request) => {
-                if let Some(saver) = &self.saver {
-                    saver.save(*request);
-                }
-            }
-            Action::ReadEdits(photos) => {
-                let model = self.model.borrow();
-                let job = |i: usize| Some((i, model.files.get(i)?.clone()));
-                self.loader.edits(photos.into_iter().filter_map(job).collect());
             }
 
             Action::PickNeutral(at) => self.pick(|app, photo, settings| {
@@ -89,7 +130,7 @@ impl App {
             }),
             Action::AutoTone => {
                 let mut model = self.model.borrow_mut();
-                let photo = self.entries.get(&model.index).and_then(|e| e.photo.as_ref());
+                let photo = self.open_photo(&model);
                 if let Some(photo) = photo {
                     let better = photo.auto_light(&model.settings());
                     model.edit("Auto tone", "", |s| *s = better);
@@ -101,7 +142,7 @@ impl App {
             }
             Action::ListLenses => {
                 let mut model = self.model.borrow_mut();
-                let photo = self.entries.get(&model.index).and_then(|e| e.photo.as_ref());
+                let photo = self.open_photo(&model);
                 if let Some(photo) = photo {
                     let lenses = photo.possible_lenses().iter().map(|l| l.name.clone()).collect();
                     model.open_lenses(lenses);
@@ -143,7 +184,8 @@ impl App {
                 self.choose_export_folder();
             }
             Action::Export(scope) => self.export(scope),
-            Action::ExportPhoto(index) => self.export_photo(index),
+            Action::ExportPhoto(photo) => self.export_photo(photo),
+            Action::Warn(text) => self.say(text, true),
             Action::Say { text, offer } => {
                 self.say(text, false);
                 if let Some(status) = &mut self.status {
@@ -161,9 +203,9 @@ impl App {
 
     fn take(&mut self, offer: Offer) {
         match offer {
-            Offer::UndoTogether => self.model.borrow_mut().undo_together(),
-            Offer::PutBackSnapshot(at, snapshot) => {
-                self.model.borrow_mut().put_back_snapshot(at, *snapshot);
+            Offer::UndoLast => self.model.borrow_mut().undo_last(),
+            Offer::PutBackSnapshot(photo, at, snapshot) => {
+                self.model.borrow_mut().put_back_snapshot(photo, at, *snapshot);
             }
             Offer::PutBackPreset(entry) => {
                 let saved = self.model.borrow_mut().presets.save(&entry.group, &entry.preset);
@@ -171,14 +213,6 @@ impl App {
                 if let Err(e) = saved {
                     self.say(format!("{e:#}"), true);
                 }
-            }
-            Offer::CancelExport => {
-                if let Some(exporter) = &self.exporter {
-                    exporter.cancel_waiting();
-                }
-                // The one in progress still finishes, and reports as usual.
-                self.exports.total = (self.exports.done + 1).min(self.exports.total);
-                self.export_progress();
             }
             Offer::ShowExported => {
                 if let Some(Err(e)) = self.last_export.as_deref().map(folders::reveal) {
@@ -188,21 +222,37 @@ impl App {
         }
     }
 
+    pub(super) fn cancel_exports(&mut self) {
+        if self.is_exporting() {
+            if let Some(exporter) = &self.exporter {
+                exporter.cancel_waiting();
+            }
+            // The one in progress still finishes, and reports as usual.
+            self.exports.total = (self.exports.done + 1).min(self.exports.total);
+            self.export_progress();
+        }
+    }
+
     /// Reads something from a spot in the photo.
     fn pick(&mut self, read: impl FnOnce(&mut Self, &Photo, &Settings) -> Result<()>) {
-        let (index, settings) = {
+        let (file, settings) = {
             let model = self.model.borrow();
-            (model.index, model.settings())
+            (self.open_file(&model), model.settings())
         };
+        let Some(file) = file else { return };
         // Taken out for a moment, so that the rest of the app can be changed.
-        let Some(photo) = self.entries.get_mut(&index).and_then(|e| e.photo.take()) else { return };
+        let Some(photo) = self.entries.get_mut(&file).and_then(|e| e.photo.take()) else { return };
         let result = read(self, &photo, &settings);
-        if let Some(entry) = self.entries.get_mut(&index) {
+        if let Some(entry) = self.entries.get_mut(&file) {
             entry.photo = Some(photo);
         }
         if let Err(e) = result {
             self.say(format!("{e:#}"), true);
         }
+    }
+
+    fn open_photo(&self, model: &Model) -> Option<&Photo> {
+        self.entries.get(&self.open_file(model)?)?.photo.as_deref()
     }
 
     /// Fills in the camera's tilt if the photo's settings need it. Also covers
@@ -213,7 +263,7 @@ impl App {
         if !settings.needs_measuring() {
             return;
         }
-        if let Some(photo) = self.entries.get(&model.index).and_then(|e| e.photo.as_ref()) {
+        if let Some(photo) = self.open_photo(&model) {
             photo.measure_upright(&mut settings);
             model.measured(settings.upright.angles);
         }
@@ -227,7 +277,7 @@ impl App {
         if !matches!(model.tool, Tool::Guide(_)) {
             model.warp = None;
         } else if model.warp.is_none() {
-            let photo = self.entries.get(&model.index).and_then(|e| e.photo.as_ref());
+            let photo = self.open_photo(&model);
             model.warp = photo.map(|p| p.lens_warp(&model.settings()));
         }
     }
@@ -289,7 +339,7 @@ impl App {
     fn choose_export_folder(&mut self) -> bool {
         let start = {
             let model = self.model.borrow();
-            model.export.folder.clone().or_else(|| model.folder.clone())
+            model.export.folder.clone().or_else(|| model.folder())
         };
         let chosen = choose_folder("Export to", start.as_deref());
         let ok = chosen.is_some();
@@ -315,10 +365,11 @@ impl App {
         self.save_session();
     }
 
-    fn export_photo(&mut self, index: usize) {
-        let model = self.model.borrow();
-        let Some(source) = model.files.get(index).cloned() else { return };
-        let job = Job { source, settings: model.settings_of(index), options: model.export.clone() };
+    fn export_photo(&mut self, photo: PhotoId) {
+        let mut model = self.model.borrow_mut();
+        let Some(source) = model.library.path(photo) else { return };
+        let Some(settings) = model.settings_for(photo) else { return };
+        let job = Job { source, settings, options: model.export.clone() };
         drop(model);
         self.exports.total += 1;
         let exporter = self.exporter.get_or_insert_with(|| {
@@ -350,9 +401,7 @@ impl App {
         let made = done - failures.len();
         let photos = |n: usize| if n == 1 { "1 photo".into() } else { format!("{n} photos") };
         if done < total {
-            let text = format!("Exporting {} of {total}…", done + 1);
-            let offer = Some(Offer::CancelExport);
-            self.status = Some(Status { text, is_problem: false, until: None, offer });
+            // Shown along with whatever else is going on.
         } else if let Some(first) = failures.first() {
             let text = format!("{} exported, {} failed. {first}", photos(made), failures.len());
             let offer = self.last_export.is_some().then_some(Offer::ShowExported);
@@ -366,7 +415,7 @@ impl App {
     }
 }
 
-fn choose_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn choose_folder(title: &str, start: Option<&Path>) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().set_title(title);
     if let Some(start) = start {
         dialog = dialog.set_directory(start);

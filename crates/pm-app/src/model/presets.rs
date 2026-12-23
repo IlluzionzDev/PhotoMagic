@@ -3,11 +3,12 @@
 
 use std::collections::BTreeSet;
 
-use pm_edit::{Group, History, Patch, Profile, Settings, Snapshot};
+use pm_catalog::PhotoId;
+use pm_edit::{Group, Patch, Profile, Settings, Slider, Snapshot};
 use pm_engine::GridLayout;
 use pm_preset::Preset;
 
-use super::{Action, Compare, Dialog, Model, Offer, Tool};
+use super::{Action, Compare, Dialog, Done, Model, Offer, Screen, Tool};
 
 /// Settings being tried out while the pointer is over a preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,18 +41,16 @@ impl Applied {
 /// Something to do to a photo, now or as soon as its edit has been read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
-    Patch { label: String, patch: Patch },
+    Patch {
+        label: String,
+        patch: Patch,
+    },
     Preset(Box<Preset>),
+    /// By so many steps, for Quick Develop.
+    Nudge(Slider, f32),
+    Reset,
+    Turn(u32),
     Export,
-}
-
-/// Photos that were last changed in one go, with the step each is at.
-#[derive(Debug, Default)]
-pub struct Together {
-    done: Vec<(usize, usize)>,
-    undone: Vec<(usize, usize)>,
-    /// Nothing else has been changed since.
-    pub(super) is_latest: bool,
 }
 
 /// A line in the list of presets.
@@ -90,16 +89,17 @@ const FAVOURITES: &str = "Favourites";
 // Presets.
 impl Model {
     fn iso(&self) -> Option<u32> {
-        self.documents.get(&self.index).and_then(|d| d.shot.iso)
+        self.open_document().and_then(|d| d.shot.iso)
     }
 
     pub fn camera(&self) -> String {
-        self.documents.get(&self.index).map(|d| d.shot.camera.clone()).unwrap_or_default()
+        self.open_document().map(|d| d.shot.camera.clone()).unwrap_or_default()
     }
 
     /// Shows a preset on the photo without applying it.
     pub fn hover_preset(&mut self, id: &str) {
-        if self.preview.as_ref().is_some_and(|p| p.id == id) || !self.can_edit() || self.grid_view {
+        let shows = self.screen.shows_photo() && self.can_edit();
+        if self.preview.as_ref().is_some_and(|p| p.id == id) || !shows {
             return;
         }
         let Some(entry) = self.presets.find(id) else { return };
@@ -120,7 +120,7 @@ impl Model {
         self.finish_drag();
         self.browse = None;
         let targets = self.targets();
-        if targets != [self.index] {
+        if targets.len() != 1 {
             return self.change_many(&targets, &Change::Preset(Box::new(preset)));
         }
         if !self.can_edit() {
@@ -138,7 +138,7 @@ impl Model {
 
     /// The last preset, as long as nothing else has changed since.
     pub fn applied(&self) -> Option<&Applied> {
-        let now = &self.documents.get(&self.index)?.history.now;
+        let now = &self.open_document()?.history.now;
         self.applied.as_ref().filter(|a| a.result == *now)
     }
 
@@ -159,12 +159,12 @@ impl Model {
         {
             applied.result.upright.angles = angles;
         }
-        let index = self.index;
+        let Some(id) = self.current() else { return };
         if let Some(document) = self.document() {
             let finished = document.history.is_committed();
             document.history.amend(|s| s.upright.angles = angles);
             if finished {
-                self.save(index);
+                self.save(id);
             }
         }
         self.dirty = true;
@@ -238,6 +238,7 @@ impl Model {
     /// After choosing a different default preset, photos that nobody has
     /// changed follow it.
     pub fn refresh_starts(&mut self) {
+        self.start_looks.borrow_mut().clear();
         let mut documents = std::mem::take(&mut self.documents);
         for document in documents.values_mut() {
             let start = self.start_for(&document.shot);
@@ -258,7 +259,7 @@ impl Model {
         self.finish_drag();
         self.browse = None;
         if !same && self.can_edit() {
-            self.show_grid(false);
+            self.show_screen(Screen::Develop);
             self.tool = Tool::None;
             self.compare = Compare::Nothing;
             self.browse = Some(Browse { profiles, scroll: 0.0 });
@@ -353,18 +354,8 @@ fn with_profile(settings: Settings, name: &str) -> Settings {
 
 // Copy, paste and sync.
 impl Model {
-    /// The photos an action is for: all the selected ones in the library, and
-    /// only the one on screen otherwise.
-    pub fn targets(&self) -> Vec<usize> {
-        if (self.grid_view || self.auto_sync) && self.selection.len() > 1 {
-            self.selection.iter().copied().collect()
-        } else {
-            vec![self.index]
-        }
-    }
-
-    fn others(&self) -> Vec<usize> {
-        self.selection.iter().copied().filter(|i| *i != self.index).collect()
+    fn others(&self) -> Vec<PhotoId> {
+        self.selected().into_iter().filter(|id| Some(*id) != self.current()).collect()
     }
 
     pub fn copy(&mut self, groups: &[Group]) {
@@ -380,8 +371,8 @@ impl Model {
     }
 
     pub(super) fn paste_previous(&mut self) {
-        let previous = self.previous.and_then(|i| self.documents.get(&i));
-        let Some(settings) = previous.map(|d| d.history.now.clone()) else {
+        let previous = self.previous.filter(|id| self.library.photo(*id).is_some());
+        let Some(settings) = previous.and_then(|id| self.settings_for(id)) else {
             return self.say("There is no previous photo to copy from yet.");
         };
         let patch = Patch::copy(&settings, &self.copy_groups);
@@ -393,124 +384,114 @@ impl Model {
         self.spread(&self.others(), "Sync settings", patch);
     }
 
-    fn spread(&mut self, targets: &[usize], label: &str, patch: Patch) {
-        if targets == [self.index] {
+    fn spread(&mut self, targets: &[PhotoId], label: &str, patch: Patch) {
+        if let [only] = targets
+            && Some(*only) == self.current()
+        {
             return self.edit(label, "", |s| *s = patch.apply(s, 1.0));
         }
         self.finish_drag();
         self.change_many(targets, &Change::Patch { label: label.into(), patch });
     }
 
-    /// Changes several photos at once. Those that have not been read from disk
-    /// yet follow as soon as they have.
-    pub(super) fn change_many(&mut self, targets: &[usize], change: &Change) {
-        if !matches!(change, Change::Export) {
-            self.together = Together { is_latest: true, ..Together::default() };
+    /// Changes several photos at once. With very many, the rest follows a few at
+    /// a time, so that the window never freezes.
+    pub(super) fn change_many(&mut self, targets: &[PhotoId], change: &Change) {
+        self.finish_pending();
+        let exports = matches!(change, Change::Export);
+        if !exports {
+            self.log.add(Done::Together(Vec::new()));
         }
-        let mut missing = Vec::new();
-        for index in targets {
-            if self.documents.contains_key(index) {
-                self.change_one(*index, change);
-            } else {
-                self.pending.entry(*index).or_default().push(change.clone());
-                missing.push(*index);
-            }
-        }
-        if !missing.is_empty() {
-            self.actions.push(Action::ReadEdits(missing));
-        }
-        if !matches!(change, Change::Export) {
-            let photos = if targets.len() == 1 { "photo" } else { "photos" };
-            let text = format!("Changed {} {photos}", targets.len());
-            self.actions.push(Action::Say { text, offer: Some(Offer::UndoTogether) });
+        self.pending.extend(targets.iter().map(|id| (*id, change.clone())));
+        self.work_through(40);
+        if !exports && !targets.is_empty() {
+            self.offer_undo(match targets.len() {
+                1 => "Changed 1 photo".into(),
+                n => format!("Changed {n} photos"),
+            });
         }
         self.dirty = true;
     }
 
-    pub(super) fn change_one(&mut self, index: usize, change: &Change) {
-        let Some(document) = self.documents.get_mut(&index) else { return };
-        let label = match change {
-            Change::Patch { label, patch } => {
-                document.history.now = patch.apply(&document.history.now, 1.0);
-                label.clone()
-            }
+    /// Whatever came before has to be finished before something new is done.
+    pub fn finish_pending(&mut self) {
+        while self.work_through(usize::MAX) {}
+    }
+
+    /// Carries on with a change to many photos. Returns whether there is more.
+    pub fn work_through(&mut self, most: usize) -> bool {
+        for _ in 0..most {
+            let Some((id, change)) = self.pending.pop_front() else { return false };
+            self.change_one(id, &change);
+        }
+        !self.pending.is_empty()
+    }
+
+    fn change_one(&mut self, id: PhotoId, change: &Change) {
+        if !self.load_document(id) {
+            return;
+        }
+        let Some(document) = self.documents.get_mut(&id) else { return };
+        let now = document.history.now.clone();
+        let (label, new) = match change {
+            Change::Patch { label, patch } => (label.clone(), patch.apply(&now, 1.0)),
             Change::Preset(preset) => {
-                let now = &document.history.now;
-                document.history.now = preset.apply(now, 1.0, document.shot.iso);
-                format!("Preset: {}", preset.name)
+                let label = format!("Preset: {}", preset.name);
+                (label, preset.apply(&now, 1.0, document.shot.iso))
             }
-            Change::Export => return self.actions.push(Action::ExportPhoto(index)),
+            Change::Nudge(slider, by) => {
+                let mut new = now;
+                let (low, high) = slider.range();
+                // The camera's white balance is not known without the RAW.
+                if let Some(value) = slider.get(&new) {
+                    slider.set(&mut new, (value + by).clamp(low, high), None);
+                }
+                (super::Row::Slider(*slider).full_name(), new)
+            }
+            Change::Reset => ("Reset".into(), document.start.clone()),
+            Change::Turn(turns) => {
+                let mut new = now;
+                new.turn(*turns);
+                ("Rotate".into(), new)
+            }
+            Change::Export => return self.actions.push(Action::ExportPhoto(id)),
         };
+        document.history.now = new;
         if document.history.commit(&label, "", false) {
-            self.together.done.push((index, document.history.position()));
-            self.save(index);
-        }
-    }
-
-    /// Takes back the last change that went to several photos.
-    pub fn undo_together(&mut self) {
-        // Photos still waiting for it no longer need it.
-        for waiting in self.pending.values_mut() {
-            waiting.retain(|c| matches!(c, Change::Export));
-        }
-        let done = std::mem::take(&mut self.together.done);
-        self.together.undone = self.retrace_all(done, History::undo);
-    }
-
-    pub fn can_undo_together(&self) -> bool {
-        !self.together.done.is_empty()
-    }
-
-    fn redo_together(&mut self) {
-        let undone = std::mem::take(&mut self.together.undone);
-        self.together.done = self.retrace_all(undone, History::redo);
-    }
-
-    /// Leaves out photos that have been worked on since.
-    fn retrace_all(
-        &mut self,
-        photos: Vec<(usize, usize)>,
-        step: impl Fn(&mut History) -> bool,
-    ) -> Vec<(usize, usize)> {
-        let mut moved = Vec::new();
-        for (index, at) in photos {
-            let Some(document) = self.documents.get_mut(&index) else { continue };
-            if document.history.position() == at && step(&mut document.history) {
-                moved.push((index, document.history.position()));
-                self.save(index);
+            let at = document.history.position();
+            if let Some(Done::Together(photos)) = self.log.done.last_mut() {
+                photos.push((id, at));
             }
+            self.save(id);
         }
-        self.dirty = true;
-        moved
     }
 
-    /// Undoes or redoes a change to several photos in one go, if that was the
-    /// last thing that happened. Returns false if it was not.
-    pub(super) fn retrace_together(&mut self, redo: bool) -> bool {
-        let photos = if redo { &self.together.undone } else { &self.together.done };
-        let here = photos.iter().any(|(index, _)| *index == self.index) || self.grid_view;
-        if photos.is_empty() || !here || !self.together.is_latest {
-            return false;
-        }
-        if redo {
-            self.redo_together()
-        } else {
-            self.undo_together()
-        }
-        true
+    /// Takes back whatever was done last, unless something has happened since.
+    pub fn undo_last(&mut self) {
+        self.finish_pending();
+        self.undo();
     }
 
     /// Repeats a finished change on the other selected photos.
     pub(super) fn sync_change(&mut self, before: &Settings, label: &str) {
         let others = self.others();
-        if !self.auto_sync || others.is_empty() {
+        if !self.syncs() || others.is_empty() {
             return;
         }
         let patch = Patch::difference(before, &self.settings());
-        if !patch.is_empty() {
-            self.change_many(&others, &Change::Patch { label: label.into(), patch });
-            let here = self.documents.get(&self.index).map(|d| d.history.position());
-            self.together.done.extend(here.map(|at| (self.index, at)));
+        if patch.is_empty() {
+            return;
+        }
+        let here = self.open_document().map(|d| d.history.position());
+        // All of them become one step to undo.
+        if matches!(self.log.done.last(), Some(Done::Edit(_))) {
+            self.log.done.pop();
+        }
+        self.change_many(&others, &Change::Patch { label: label.into(), patch });
+        self.finish_pending();
+        let id = self.current();
+        if let Some(Done::Together(photos)) = self.log.done.last_mut() {
+            photos.extend(id.zip(here));
         }
     }
 }
@@ -518,18 +499,18 @@ impl Model {
 // Snapshots.
 impl Model {
     pub fn snapshots(&self) -> &[Snapshot] {
-        self.documents.get(&self.index).map_or(&[], |d| &d.snapshots)
+        self.open_document().map_or(&[], |d| &d.snapshots)
     }
 
     pub(super) fn add_snapshot(&mut self) {
         self.finish_drag();
         let taken: BTreeSet<String> = self.snapshots().iter().map(|s| s.name.clone()).collect();
         let name = (1..).map(|n| format!("Snapshot {n}")).find(|n| !taken.contains(n));
-        let index = self.index;
+        let Some(id) = self.current() else { return };
         if let (Some(document), Some(name)) = (self.document(), name) {
             let settings = document.history.now.clone();
             document.snapshots.push(Snapshot { name, settings });
-            self.save(index);
+            self.save(id);
             self.left_tab = super::LeftTab::History;
         }
     }
@@ -541,41 +522,40 @@ impl Model {
     }
 
     pub fn rename_snapshot(&mut self, at: usize, name: &str) {
-        let index = self.index;
+        let Some(id) = self.current() else { return };
         let slot = self.document().and_then(|d| d.snapshots.get_mut(at));
         if let (Some(snapshot), false) = (slot, name.trim().is_empty()) {
             snapshot.name = name.trim().to_owned();
-            self.save(index);
+            self.save(id);
         }
     }
 
     pub fn remove_snapshot(&mut self, at: usize) {
-        let index = self.index;
+        let Some(id) = self.current() else { return };
         if let Some(document) = self.document().filter(|d| at < d.snapshots.len()) {
             let snapshot = document.snapshots.remove(at);
-            self.save(index);
+            self.save(id);
             let text = format!("“{}” deleted", snapshot.name);
-            let offer = Some(Offer::PutBackSnapshot(at, Box::new(snapshot)));
+            let offer = Some(Offer::PutBackSnapshot(id, at, Box::new(snapshot)));
             self.actions.push(Action::Say { text, offer });
         }
     }
 
-    pub fn put_back_snapshot(&mut self, at: usize, snapshot: Snapshot) {
-        let index = self.index;
-        if let Some(document) = self.document() {
+    pub fn put_back_snapshot(&mut self, id: PhotoId, at: usize, snapshot: Snapshot) {
+        if let Some(document) = self.documents.get_mut(&id) {
             document.snapshots.insert(at.min(document.snapshots.len()), snapshot);
-            self.save(index);
+            self.save(id);
         }
     }
 
     /// The history is listed with the newest step first.
     pub fn go_to_row_of_history(&mut self, row: usize) {
         self.finish_drag();
-        let index = self.index;
+        let Some(id) = self.current() else { return };
         let count = self.document().map_or(0, |d| d.history.steps().len());
         let Some(step) = count.checked_sub(row + 1) else { return };
         if self.document().is_some_and(|d| d.history.go_to(step)) {
-            self.save(index);
+            self.save(id);
             self.dirty = true;
         }
     }
@@ -612,9 +592,9 @@ impl Model {
     }
 
     /// Selected photos whose ISO is known, for a preset that adapts to it.
-    pub fn iso_steps(&self) -> Vec<(u32, usize)> {
-        let known = |i: &usize| Some((self.documents.get(i)?.shot.iso?, *i));
-        let mut steps: Vec<_> = self.selection.iter().filter_map(known).collect();
+    pub fn iso_steps(&self) -> Vec<(u32, PhotoId)> {
+        let known = |id: PhotoId| Some((self.library.file_of(id)?.facts.iso?, id));
+        let mut steps: Vec<_> = self.selected().into_iter().filter_map(known).collect();
         steps.sort_unstable();
         steps.dedup_by_key(|s| s.0);
         steps
@@ -643,14 +623,18 @@ impl Model {
                 if name.trim().is_empty() {
                     return self.say("Give the preset a name first.");
                 }
-                let copy = |i: usize| Patch::copy(&self.settings_of(i), &groups);
                 let steps = self.iso_steps();
+                if self.adapt_to_iso {
+                    steps.iter().for_each(|(_, id)| _ = self.load_document(*id));
+                }
+                let copy = |id: PhotoId| Patch::copy(&self.settings_of(id), &groups);
                 let adaptive = || {
                     let photos = steps.iter().map(|(iso, i)| (*iso, copy(*i))).collect();
                     Preset::adaptive(name.trim(), photos)
                 };
                 let preset = if self.adapt_to_iso && steps.len() > 1 { adaptive() } else { None };
-                let preset = preset.unwrap_or_else(|| Preset::new(name.trim(), copy(self.index)));
+                let here = Patch::copy(&self.settings(), &groups);
+                let preset = preset.unwrap_or_else(|| Preset::new(name.trim(), here));
                 self.actions.push(Action::SavePreset { group: folder.trim().to_owned(), preset });
             }
         }

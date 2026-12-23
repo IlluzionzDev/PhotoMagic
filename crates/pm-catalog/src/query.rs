@@ -203,6 +203,9 @@ pub struct Listing {
     pub unfiltered: usize,
 }
 
+/// Tells whether a photo belongs.
+type Check = Box<dyn Fn(&Photo, &File) -> bool>;
+
 /// A row of the folder list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderRow {
@@ -216,7 +219,7 @@ pub struct FolderRow {
 }
 
 impl Library {
-    fn in_source(&self, source: &Source, subfolders: bool) -> Box<dyn Fn(&Photo, &File) -> bool> {
+    fn in_source(&self, source: &Source, subfolders: bool) -> Check {
         match source {
             Source::All => Box::new(|_, _| true),
             Source::LastImport => {
@@ -327,6 +330,12 @@ impl Library {
     }
 
     pub fn count(&self, source: &Source) -> usize {
+        if let Source::Collection(id) = source
+            && let Some(items) = self.collection(*id).and_then(|c| c.items())
+        {
+            let live = |id: &&PhotoId| self.photo(**id).is_some_and(|p| !p.removed);
+            return items.iter().filter(live).count();
+        }
         let inside = self.in_source(source, true);
         self.live().filter(|(photo, file)| inside(photo, file)).count()
     }

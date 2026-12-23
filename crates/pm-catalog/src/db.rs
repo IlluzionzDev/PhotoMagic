@@ -366,6 +366,23 @@ impl EditReader {
         Ok(Self(open_reader(path)?))
     }
 
+    /// The photo in this file. A virtual copy never stands for its file.
+    pub fn photo_at(&self, path: &Path) -> Result<Option<PhotoId>> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        let query = "SELECT photos.id FROM photos
+            JOIN files ON files.id = photos.file JOIN folders ON folders.id = files.folder
+            WHERE folders.path = ?1 AND files.name = ?2 AND photos.copy = 0";
+        let found = self
+            .0
+            .prepare_cached(query)?
+            .query_row(params![folder.to_string_lossy(), name.to_string_lossy()], |r| r.get(0))
+            .optional()
+            .context("cannot look up a photo")?;
+        Ok(found.map(PhotoId))
+    }
+
     /// The saved edit and the steps that led to it, if there are any.
     pub fn read(&self, photo: PhotoId) -> Result<Option<(Edit, Option<History>)>> {
         let query = "SELECT process, settings, snapshots, history FROM edits WHERE photo = ?1";

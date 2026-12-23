@@ -509,9 +509,10 @@ impl Library {
 
     fn record(&mut self, row: impl FnOnce(&Self) -> Row) {
         self.revision += 1;
-        if self.recording.is_some() {
-            let row = row(self);
-            self.recording.as_mut().expect("checked just now").push(row);
+        // Taken out for a moment, as the row is made from the library.
+        if let Some(mut rows) = self.recording.take() {
+            rows.push(row(self));
+            self.recording = Some(rows);
         }
     }
 
@@ -797,8 +798,9 @@ impl Library {
     /// A photo's settings have changed.
     pub fn save_edit(&mut self, id: PhotoId, look: u64, edit: Edit, history: HistoryRecord) {
         let Some(photo) = self.photos.get_mut(&id) else { return };
+        // What is listed can only depend on whether there is an edit at all.
+        self.revision += u64::from(!photo.saved || (photo.look != 0) != (look != 0));
         (photo.saved, photo.look, photo.edited) = (true, look, time::now());
-        self.revision += 1;
         self.writes.push(Write::Photo(Box::new(photo.clone())));
         self.writes.push(Write::Edit(id, Box::new((edit, history))));
     }

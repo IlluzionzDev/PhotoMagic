@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use half::f16;
+use pm_catalog::PhotoId;
 use pm_edit::{Canvas, Placement, Settings};
 use pm_engine::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
@@ -11,9 +12,6 @@ use crate::model::{Choice, Model, Tool};
 
 /// Small pictures are drawn a few at a time, so scrolling stays smooth.
 const TILES_PER_FRAME: usize = 3;
-
-/// Enough to measure a photo's brightness by.
-const SMALL: (u32, u32) = (480, 320);
 
 pub struct Pictures {
     gpu: Gpu,
@@ -24,7 +22,7 @@ pub struct Pictures {
     tile_view: View,
     tiles: HashMap<String, wgpu::Texture>,
     /// What the tiles were drawn from.
-    tiles_of: Option<(usize, Settings, (u32, u32))>,
+    tiles_of: Option<(Option<PhotoId>, Settings, (u32, u32))>,
 }
 
 /// A name to show under a tile, in output pixels.
@@ -132,25 +130,6 @@ impl Pictures {
         &panes[0]
     }
 
-    /// The whole photo, small and out of sight, for measuring while the library
-    /// is on screen.
-    pub fn draw_small(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        develop: &Develop,
-        model: &Model,
-        photo: &Photo,
-    ) -> wgpu::Texture {
-        let settings = &model.settings();
-        let area = [SMALL.0 as f32, SMALL.1 as f32];
-        let placement = Placement::fitted(photo.canvas(settings), area, 0.0);
-        let show = Show::Picture;
-        let scene = Scene { photo, settings, placement, space: self.space, show };
-        let target = self.gpu.photo_target(SMALL);
-        develop.render(encoder, &mut self.tile_view, &scene, &target);
-        target
-    }
-
     /// The photo with each of the choices. Returns the names to show, and
     /// whether some pictures are still missing.
     pub fn draw_tiles(
@@ -166,7 +145,7 @@ impl Pictures {
         let scroll = model.browse.map_or(0.0, |b| b.scroll);
         let height = target.height() as f32;
         let size = (layout.cell.0.max(1.0) as u32, layout.cell.1.max(1.0) as u32);
-        let of = Some((model.index, model.settings(), size));
+        let of = Some((model.current(), model.settings(), size));
         if self.tiles_of != of {
             self.tiles.clear();
             self.tiles_of = of;

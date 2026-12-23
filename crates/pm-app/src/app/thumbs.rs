@@ -1,0 +1,308 @@
+//! Draws everything made of small pictures: the grid, the survey, the photos to
+//! import and the filmstrip.
+
+use pm_catalog::{Flag, PhotoId};
+use pm_engine::{Gpu, Histogram, Mark, ThumbnailGrid, Tile};
+
+use super::App;
+use crate::loader::{DrawJob, ThumbJob, Thumbnail};
+use crate::model::{FOOTER, FRAME, Model, STRIP, Screen};
+
+/// The sides of the squares that pictures in the survey are kept in.
+const SURVEY_SIDE: u32 = 1024;
+
+/// More histograms than this are not kept.
+const MOST_HISTOGRAMS: usize = 3000;
+
+/// A square texture for each thumbnail of a certain size.
+#[derive(Default)]
+pub(super) struct Thumbs {
+    /// For the grid, the photos to import and the filmstrip.
+    pub grid: Option<ThumbnailGrid>,
+    pub survey: Option<ThumbnailGrid>,
+    /// What was last asked for: which pictures, with which look and how large.
+    requested: Vec<(i64, u64, u32)>,
+    pub histograms: std::collections::HashMap<i64, Box<Histogram>>,
+    /// Which histogram is shown.
+    pub shown: Option<i64>,
+    pub strip: Option<wgpu::Texture>,
+    strip_tiles: Vec<Tile>,
+    /// Pictures have arrived since the filmstrip was drawn.
+    pub changed: bool,
+}
+
+impl Thumbs {
+    /// Asks for everything again, after something about it has changed.
+    pub fn ask_again(&mut self) {
+        self.requested.clear();
+    }
+
+    /// Finds room for so many pictures, of cells so many pixels wide.
+    fn grid(&mut self, gpu: &Gpu, display: pm_engine::DisplaySpace, width: f32, count: usize) {
+        let (side, most) = match width {
+            ..=290.0 => (256, 1024),
+            ..=470.0 => (384, 432),
+            _ => (768, 96),
+        };
+        // In steps, so that resizing the window rarely starts it again.
+        let needed = (count as u32).next_multiple_of(48).min(most);
+        let suits = |g: &ThumbnailGrid| g.side() == side && g.capacity() >= needed;
+        if !self.grid.as_ref().is_some_and(suits) {
+            self.grid = None;
+            self.requested.clear();
+            self.grid = Some(ThumbnailGrid::new(gpu, display, side, needed));
+        }
+    }
+}
+
+fn mark_of(model: &Model, index: usize) -> Mark {
+    let Some(id) = model.photos.get(index).copied() else { return Mark::default() };
+    let (Some(photo), Some(file)) = (model.library.photo(id), model.library.file_of(id)) else {
+        return Mark::default();
+    };
+    let stack = model.stacks.get(&id).map_or((0, 0), |s| (s.place as u16, s.count as u16));
+    Mark {
+        current: index == model.index,
+        selected: model.selection.contains(&index),
+        edited: model.is_edited(id),
+        stars: photo.rating,
+        flag: match photo.flag {
+            Flag::Picked => 1,
+            Flag::None => 0,
+            Flag::Rejected => -1,
+        },
+        label: photo.label as u8,
+        copy: photo.copy > 0,
+        missing: file.missing,
+        faded: photo.flag == Flag::Rejected,
+        stack,
+    }
+}
+
+impl App {
+    /// Asks for thumbnails that are not there yet, the most urgent first.
+    fn request(&mut self, model: &Model, side: u32, wanted: &[PhotoId]) {
+        let wanted: Vec<(i64, u64, u32)> =
+            wanted.iter().map(|id| (id.0, model.look(*id), side)).collect();
+        if wanted == self.thumbs.requested {
+            return;
+        }
+        let survey = self.thumbs.survey.as_ref();
+        let grids = [self.thumbs.grid.as_ref(), survey];
+        let Some(grid) = grids.into_iter().flatten().find(|g| g.side() == side) else { return };
+        let missing = wanted.iter().filter(|(key, look, _)| !grid.has(*key, *look));
+        let jobs = missing.filter_map(|(key, look, side)| {
+            let id = PhotoId(*key);
+            let path = model.library.path(id)?;
+            Some(ThumbJob { key: *key, side: *side, path, photo: Some((id, *look)) })
+        });
+        self.loader.thumbnails(jobs.collect());
+        self.thumbs.requested = wanted;
+    }
+
+    pub(super) fn draw_grid(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
+        self.thumbs.survey = None;
+        let importing = model.screen == Screen::Import;
+        let layout = model.grid_layout();
+        let (count, scroll) = match importing {
+            true => (model.import.found.len(), model.import.scroll),
+            false => (model.photos.len(), model.scroll),
+        };
+        let height = self.photo_target.height() as f32;
+        let visible = layout.visible(count, scroll, height);
+        // A screen either side as well, what is visible first.
+        let mut wanted: Vec<usize> = visible.clone().collect();
+        let screen = ((height / (layout.cell.1 + layout.gap)).ceil() as usize + 1) * layout.columns;
+        self.thumbs.grid(&self.gpu, self.display, layout.cell.0, screen * 3);
+        let room = self.thumbs.grid.as_ref().map_or(0, |g| g.capacity() as usize);
+        wanted.extend(layout.visible(count, scroll + height, height));
+        wanted.extend(layout.visible(count, scroll - height, height));
+        wanted.truncate(room);
+        let side = self.thumbs.grid.as_ref().map_or(0, ThumbnailGrid::side);
+        if importing {
+            let keys: Vec<_> = wanted.iter().map(|i| (model.import.key(*i), 0, side)).collect();
+            if keys != self.thumbs.requested {
+                let grid = self.thumbs.grid.as_ref();
+                let missing = wanted
+                    .iter()
+                    .filter(|i| grid.is_some_and(|g| !g.has(model.import.key(**i), 0)));
+                let jobs = missing.map(|i| ThumbJob {
+                    key: model.import.key(*i),
+                    side,
+                    path: model.import.found[*i].path.clone(),
+                    photo: None,
+                });
+                self.loader.thumbnails(jobs.collect());
+                self.thumbs.requested = keys;
+            }
+        } else {
+            let photos: Vec<PhotoId> = wanted.iter().map(|i| model.photos[*i]).collect();
+            self.request(model, side, &photos);
+        }
+        let marks = model.thumb_marks;
+        let tiles: Vec<Tile> = visible
+            .map(|i| {
+                let [x, y, w, h] = layout.rect(i);
+                let (key, mark) = if importing {
+                    // Ticked photos stand out, and the others fade.
+                    let on = model.import.ticked.contains(&i);
+                    let mark =
+                        Mark { selected: on, flag: i8::from(on), faded: !on, ..Mark::default() };
+                    (model.import.key(i), mark)
+                } else {
+                    (model.photos[i].0, mark_of(model, i))
+                };
+                Tile {
+                    key,
+                    rect: [x, y - scroll, w, h],
+                    frame: if marks { FRAME * model.scale } else { 0.0 },
+                    footer: if marks { FOOTER * model.scale } else { 0.0 },
+                    mark,
+                }
+            })
+            .collect();
+        if let Some(grid) = &mut self.thumbs.grid {
+            (grid.scale, grid.surround) = (model.scale, self.presenter.surround);
+            self.blank_cells = grid.render(encoder, &tiles, &self.photo_target);
+        }
+    }
+
+    pub(super) fn draw_survey(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
+        let rects = model.survey_rects();
+        let needed = (rects.len() as u32).next_multiple_of(4);
+        if !self.thumbs.survey.as_ref().is_some_and(|g| g.capacity() >= needed) {
+            self.thumbs.survey = None;
+            self.thumbs.ask_again();
+            let survey = ThumbnailGrid::new(&self.gpu, self.display, SURVEY_SIDE, needed);
+            self.thumbs.survey = Some(survey);
+        }
+        let photos: Vec<PhotoId> = rects.iter().map(|(i, _)| model.photos[*i]).collect();
+        self.request(model, SURVEY_SIDE, &photos);
+        let tiles: Vec<Tile> = rects
+            .into_iter()
+            .map(|(i, rect)| {
+                // All of them are selected, so only the current one stands out. This
+                // is for judging photos, so none is faded.
+                let mark = Mark { selected: false, faded: false, ..mark_of(model, i) };
+                Tile { key: model.photos[i].0, rect, frame: 0.0, footer: 0.0, mark }
+            })
+            .collect();
+        if let Some(grid) = &mut self.thumbs.survey {
+            (grid.scale, grid.surround) = (model.scale * 1.4, self.presenter.surround);
+            self.blank_cells = grid.render(encoder, &tiles, &self.photo_target);
+        }
+    }
+
+    /// Draws the filmstrip if anything in it has changed.
+    pub(super) fn draw_strip(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
+        let [_, _, width, height] = self.strip_rect();
+        let (width, height) = (width.max(1.0) as u32, height.max(1.0) as u32);
+        if !model.has_strip() || height < (STRIP * model.scale) as u32 / 2 {
+            self.thumbs.strip = None;
+            self.thumbs.strip_tiles.clear();
+            return;
+        }
+        let rects = model.strip_rects(width as f32);
+        let near: Vec<PhotoId> = rects.iter().map(|(i, _)| model.photos[*i]).collect();
+        let cell = rects.first().map_or(180.0, |(_, r)| r[2]);
+        // Whatever the grid left behind will do.
+        if !self.thumbs.grid.as_ref().is_some_and(|g| g.capacity() as usize >= near.len()) {
+            self.thumbs.grid(&self.gpu, self.display, cell, near.len() + 8);
+        }
+        let side = self.thumbs.grid.as_ref().map_or(0, ThumbnailGrid::side);
+        self.request(model, side, &near);
+        let tiles: Vec<Tile> = rects
+            .into_iter()
+            .map(|(i, rect)| Tile {
+                key: model.photos[i].0,
+                rect,
+                frame: 0.0,
+                footer: 0.0,
+                mark: mark_of(model, i),
+            })
+            .collect();
+        let size = |t: &wgpu::Texture| (t.width(), t.height());
+        let fits = self.thumbs.strip.as_ref().is_some_and(|t| size(t) == (width, height));
+        if fits && !self.thumbs.changed && tiles == self.thumbs.strip_tiles {
+            return;
+        }
+        if !fits {
+            self.thumbs.strip = Some(self.gpu.photo_target((width, height)));
+        }
+        self.thumbs.changed = false;
+        if let (Some(grid), Some(target)) = (&mut self.thumbs.grid, &self.thumbs.strip) {
+            (grid.scale, grid.surround) = (model.scale, self.presenter.surround);
+            grid.render(encoder, &tiles, target);
+        }
+        self.thumbs.strip_tiles = tiles;
+    }
+
+    /// Where the filmstrip is, in physical window pixels.
+    pub(super) fn strip_rect(&self) -> [f32; 4] {
+        let scale = self.window.scale_factor() as f32;
+        let ui = &self.ui;
+        [ui.get_strip_x(), ui.get_strip_y(), ui.get_strip_width(), ui.get_strip_height()]
+            .map(|v| (v * scale).round())
+    }
+
+    pub(super) fn thumbnail_ready(&mut self, thumbnail: Thumbnail) {
+        let Thumbnail { key, side, look, rgba, aspect, histogram } = thumbnail;
+        let grids = [self.thumbs.grid.as_mut(), self.thumbs.survey.as_mut()];
+        for grid in grids.into_iter().flatten().filter(|g| g.side() == side) {
+            grid.insert(key, look, &rgba, aspect);
+        }
+        if self.thumbs.histograms.len() > MOST_HISTOGRAMS {
+            self.thumbs.histograms.clear();
+        }
+        self.thumbs.histograms.insert(key, histogram);
+        if self.thumbs.shown == Some(key) {
+            self.thumbs.shown = None;
+        }
+        self.thumbs.changed = true;
+        let mut model = self.model.borrow_mut();
+        // The photo itself stays as it is while only the filmstrip changes.
+        if model.screen.shows_photo() {
+            self.strip_due |= model.has_strip();
+        } else {
+            model.dirty = true;
+        }
+    }
+
+    /// Has a thumbnail drawn with the photo's edit.
+    pub(super) fn draw_thumbnail(&mut self, photo: PhotoId, look: u64, side: u32) {
+        let job = {
+            let mut model = self.model.borrow_mut();
+            // It may have changed again since it was asked for.
+            if model.look(photo) != look || self.loader.is_drawing(photo, look) {
+                return;
+            }
+            let Some(settings) = model.settings_for(photo) else { return };
+            let Some(file) = model.library.file_of(photo) else { return };
+            let Some(path) = model.library.file_path(file.id) else { return };
+            let open = self.entries.get(&file.id).and_then(|e| e.photo.as_ref());
+            let open = open.map(|p| p.share());
+            DrawJob { photo, look, side, path, content: file.facts.content, settings, open }
+        };
+        self.loader.draw(job);
+    }
+
+    /// Shows the histogram of the current photo's thumbnail, while there is no
+    /// RAW on screen to measure.
+    pub(super) fn show_small_histogram(&mut self) {
+        let model = self.model.borrow();
+        if model.screen.shows_photo() {
+            self.thumbs.shown = None;
+            return;
+        }
+        let current = model.current().filter(|_| model.screen != Screen::Import).map(|id| id.0);
+        drop(model);
+        if self.thumbs.shown == current && current.is_some() {
+            return;
+        }
+        let known = current.and_then(|key| self.thumbs.histograms.get(&key));
+        let nothing = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256] };
+        let is_known = known.is_some();
+        self.show_histogram(&known.map_or(nothing, |h| (**h).clone()));
+        self.thumbs.shown = current.filter(|_| is_known);
+    }
+}

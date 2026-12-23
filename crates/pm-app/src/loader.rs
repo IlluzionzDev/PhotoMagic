@@ -1,77 +1,131 @@
 //! Background loading. Photos are decoded and sent to the GPU off the UI
 //! thread, and anything the user has already moved past is skipped.
+//!
+//! One thread loads RAW files to work on. Two more find thumbnails, mostly in
+//! the cache. The last one draws thumbnails of edited photos and makes smart
+//! previews, as neither is urgent.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
-use anyhow::Result;
-use pm_catalog::{Edit, EditStore, PhotoId};
-use pm_engine::{Develop, Photo, PreviewImage, THUMB, release_freed_memory};
-use pm_raw::{PhotoInfo, Preview, RawFile};
+use anyhow::{Context, Result};
+use image::codecs::jpeg::JpegEncoder;
+use pm_catalog::{ContentId, FileId, PhotoId, PreviewCache, Small, SmartPreviews, open_either};
+use pm_edit::Settings;
+use pm_engine::{
+    Develop, DisplaySpace, Gpu, Histogram, Photo, PreviewImage, StillRenderer, release_freed_memory,
+};
+use pm_raw::{Preview, RawFile};
 
-use crate::model::{SavedEdit, Shot};
+/// The sides of the thumbnails kept in the cache, which are stretched to fill a
+/// square.
+const SMALL: u32 = 384;
+/// The longest side of the pictures kept for filling the screen.
+const LARGE: u32 = 1620;
+/// More than this many edited photos waiting for their thumbnail are not worth
+/// remembering. They are asked for again when they come into view.
+const MOST_WAITING: usize = 300;
 
 pub enum Loaded {
-    /// What is known about a photo's edit.
-    Edit {
-        index: usize,
-        saved: Box<SavedEdit>,
-    },
-    /// The saved edit has a problem the user should know about.
-    EditProblem {
-        index: usize,
-        reason: String,
-    },
     Preview {
-        index: usize,
+        file: FileId,
         preview: PreviewImage,
-        info: Box<PhotoInfo>,
+        /// The photo and look it shows, if it is one of our own.
+        made: Option<(PhotoId, u64)>,
     },
     Photo {
-        index: usize,
+        file: FileId,
         photo: Box<Photo>,
+        /// Loaded from its smart preview, as the file is not there.
+        smart: bool,
         millis: f32,
     },
-    Thumbnail {
-        index: usize,
-        rgba: Vec<u8>,
-        aspect: f32,
-    },
     Failed {
-        index: usize,
+        file: FileId,
         reason: String,
     },
+    Thumbnail(Thumbnail),
+    /// This photo has to be drawn with its edit first.
+    NeedsDrawing {
+        photo: PhotoId,
+        look: u64,
+        side: u32,
+    },
+    SmartPreviews {
+        made: usize,
+        left: usize,
+    },
+    /// So many thumbnails are still to be made ahead of time.
+    Ahead(usize),
 }
 
-type Job = (usize, PathBuf);
+pub struct Thumbnail {
+    pub key: i64,
+    pub side: u32,
+    /// The settings it shows, or nothing if it only stands in for now.
+    pub look: Option<u64>,
+    pub rgba: Vec<u8>,
+    pub aspect: f32,
+    pub histogram: Box<Histogram>,
+}
+
+/// A RAW file to load.
+#[derive(Clone, Debug)]
+pub struct RawJob {
+    pub file: FileId,
+    pub path: PathBuf,
+    pub content: ContentId,
+    /// Which photo is to be shown, and its look.
+    pub shown: (PhotoId, u64),
+}
+
+/// A thumbnail to find.
+#[derive(Clone, Debug)]
+pub struct ThumbJob {
+    pub key: i64,
+    pub side: u32,
+    pub path: PathBuf,
+    /// Not known for photos that are not in the library.
+    pub photo: Option<(PhotoId, u64)>,
+}
+
+/// A thumbnail to draw with the photo's edit.
+pub struct DrawJob {
+    pub photo: PhotoId,
+    pub look: u64,
+    pub side: u32,
+    pub path: PathBuf,
+    pub content: ContentId,
+    pub settings: Settings,
+    /// Saves loading it if it is open already.
+    pub open: Option<Photo>,
+}
 
 /// Everything the background threads still have to do.
 #[derive(Default)]
 struct Work {
-    photos: Vec<Job>,
-    /// The photo being loaded right now.
-    busy: Option<usize>,
-    /// Photos worth finishing. Others are dropped half way.
-    wanted: Vec<usize>,
-    /// Photos that only need their edit read, because they are being changed
-    /// along with others.
-    edits: Vec<Job>,
-    thumbnails: Vec<Job>,
-}
-
-enum Small {
-    Edit(Job),
-    Thumbnail(Job),
+    photos: Vec<RawJob>,
+    /// The file being loaded right now.
+    busy: Option<FileId>,
+    /// Files worth finishing. Others are dropped half way.
+    wanted: Vec<FileId>,
+    thumbnails: Vec<ThumbJob>,
+    /// Photos that nobody has looked at yet, to have a thumbnail ready when
+    /// somebody does.
+    ahead: VecDeque<(PhotoId, PathBuf)>,
+    /// The last one is done first.
+    drawings: Vec<DrawJob>,
+    drawing: Option<(PhotoId, u64)>,
+    smart: Vec<(PathBuf, ContentId)>,
+    smart_made: usize,
 }
 
 #[derive(Default)]
 struct Shared {
     work: Mutex<Work>,
     changed: Condvar,
-    /// Counts opened folders, so results for an earlier one can be ignored.
-    round: AtomicUsize,
 }
 
 impl Shared {
@@ -79,270 +133,415 @@ impl Shared {
         self.work.lock().expect("queue lock")
     }
 
-    fn round(&self) -> usize {
-        self.round.load(Ordering::Acquire)
-    }
-
-    /// Waits for a job. The round is read while the queue is locked, so the two
-    /// always belong together.
-    fn next<T>(&self, take: impl Fn(&mut Work) -> Option<T>) -> (usize, T) {
+    fn next<T>(&self, take: impl Fn(&mut Work) -> Option<T>) -> T {
         let mut work = self.work();
         loop {
             if let Some(job) = take(&mut work) {
-                return (self.round(), job);
+                return job;
             }
             work = self.changed.wait(work).expect("queue lock");
         }
     }
 }
 
+/// What the threads have in common.
+#[derive(Clone)]
+struct Tools {
+    shared: Arc<Shared>,
+    develop: Arc<Develop>,
+    cache: Arc<PreviewCache>,
+    smart: SmartPreviews,
+    report: Arc<dyn Fn(Loaded) + Send + Sync>,
+}
+
 pub struct Loader {
     shared: Arc<Shared>,
-    store: EditStore,
-    report: Arc<dyn Fn(usize, Loaded) + Send + Sync>,
 }
 
 impl Loader {
-    /// `report` receives each result with the round it belongs to.
     pub fn new(
+        gpu: &Gpu,
         develop: Arc<Develop>,
-        store: EditStore,
-        report: impl Fn(usize, Loaded) + Send + Sync + 'static,
+        cache: Arc<PreviewCache>,
+        smart: SmartPreviews,
+        report: impl Fn(Loaded) + Send + Sync + 'static,
     ) -> Self {
         let shared = Arc::new(Shared::default());
-        let report: Arc<dyn Fn(usize, Loaded) + Send + Sync> = Arc::new(report);
-
-        let (work, done, edits) = (shared.clone(), report.clone(), store.clone());
-        std::thread::spawn(move || {
-            loop {
-                let (round, (index, path)) = work.next(|w| {
-                    let job = (!w.photos.is_empty()).then(|| w.photos.remove(0))?;
-                    w.busy = Some(job.0);
-                    Some(job)
-                });
-                // Marking the photo as no longer busy has to come first: it may be
-                // asked for again at any moment after that.
-                let wanted = || {
-                    let mut queue = work.work();
-                    let wanted = work.round() == round && queue.wanted.contains(&index);
-                    if !wanted {
-                        queue.busy = None;
-                    }
-                    wanted
-                };
-                let report = |loaded| {
-                    if matches!(loaded, Loaded::Photo { .. } | Loaded::Failed { .. }) {
-                        work.work().busy = None;
-                    }
-                    done(round, loaded);
-                };
-                if let Err(e) = load(&develop, &edits, index, &path, &wanted, &report) {
-                    report(Loaded::Failed { index, reason: format!("{e:#}") });
-                }
-                let mut queue = work.work();
-                queue.busy = None;
-                let resting = queue.photos.is_empty();
-                drop(queue);
-                if resting {
-                    release_freed_memory();
-                }
-            }
-        });
-
+        let tools =
+            Tools { shared: shared.clone(), develop, cache, smart, report: Arc::new(report) };
+        let start = |name: &str, work: Box<dyn FnOnce(Tools) + Send>| {
+            let tools = tools.clone();
+            let thread = std::thread::Builder::new().name(name.into());
+            thread.spawn(move || work(tools)).expect("a thread could not be started");
+        };
+        start("photos", Box::new(|tools| tools.load_photos()));
         // Two threads keep up with scrolling without starving the decoder.
         for _ in 0..2 {
-            let (work, done, edits) = (shared.clone(), report.clone(), store.clone());
-            std::thread::spawn(move || {
-                loop {
-                    let (round, job) = work.next(|w| {
-                        let edit = w.edits.pop().map(Small::Edit);
-                        edit.or_else(|| w.thumbnails.pop().map(Small::Thumbnail))
-                    });
-                    match job {
-                        Small::Edit((index, path)) => done(
-                            round,
-                            match read_edit(&edits, &path) {
-                                Ok(saved) => Loaded::Edit { index, saved: Box::new(saved) },
-                                Err(e) => Loaded::EditProblem { index, reason: format!("{e:#}") },
-                            },
-                        ),
-                        Small::Thumbnail((index, path)) => {
-                            if let Ok((rgba, aspect)) = thumbnail(&path) {
-                                done(round, Loaded::Thumbnail { index, rgba, aspect });
-                            }
-                        }
-                    }
-                    let resting = work.work().thumbnails.is_empty();
-                    if resting {
-                        release_freed_memory();
-                    }
-                }
-            });
+            start("thumbnails", Box::new(|tools| tools.find_thumbnails()));
         }
-        Self { shared, store, report }
+        let gpu = gpu.clone();
+        start("drawings", Box::new(move |tools| tools.draw(&gpu)));
+        Self { shared }
     }
 
-    pub fn round(&self) -> usize {
-        self.shared.round()
-    }
-
-    /// Forgets the last folder, and looks for saved edits in the new one.
-    pub fn open(&self, files: Vec<PathBuf>) {
-        let round = {
-            let mut work = self.shared.work();
-            *work = Work::default();
-            self.shared.round.fetch_add(1, Ordering::AcqRel) + 1
-        };
-        let (shared, store, report) =
-            (self.shared.clone(), self.store.clone(), self.report.clone());
-        std::thread::spawn(move || {
-            find_edits(&files, &store, || shared.round() == round, |found| report(round, found));
-        });
-    }
-
-    /// Replaces the list of photos to load, most urgent first. `wanted` also
-    /// covers photos that are already loading.
-    pub fn photos(&self, wanted: &[usize], mut jobs: Vec<Job>) {
+    /// Replaces the list of files to load, most urgent first. `wanted` also
+    /// covers files that are already loading.
+    pub fn photos(&self, wanted: Vec<FileId>, mut jobs: Vec<RawJob>) {
         let mut work = self.shared.work();
-        jobs.retain(|(index, _)| work.busy != Some(*index));
+        jobs.retain(|job| work.busy != Some(job.file));
         work.photos = jobs;
-        work.wanted = wanted.to_vec();
-        self.shared.changed.notify_all();
-    }
-
-    /// Reads the edits of photos that are about to be changed.
-    pub fn edits(&self, jobs: Vec<Job>) {
-        self.shared.work().edits.extend(jobs);
+        work.wanted = wanted;
         self.shared.changed.notify_all();
     }
 
     /// Replaces the thumbnail queue: only what is on screen now matters.
-    pub fn thumbnails(&self, mut wanted: Vec<Job>) {
+    pub fn thumbnails(&self, mut wanted: Vec<ThumbJob>) {
         wanted.reverse();
         self.shared.work().thumbnails = wanted;
         self.shared.changed.notify_all();
     }
-}
 
-/// Reports every photo with a saved edit, so the library can mark them.
-fn find_edits(
-    files: &[PathBuf],
-    store: &EditStore,
-    carry_on: impl Fn() -> bool,
-    report: impl Fn(Loaded),
-) {
-    let known = store.known();
-    if known.is_empty() {
-        return;
+    /// Whether drawing this would be doing it twice.
+    pub fn is_drawing(&self, photo: PhotoId, look: u64) -> bool {
+        let work = self.shared.work();
+        work.drawing == Some((photo, look))
+            || work.drawings.iter().any(|j| (j.photo, j.look) == (photo, look))
     }
-    for (index, path) in files.iter().enumerate() {
-        if !carry_on() {
-            return;
+
+    pub fn draw(&self, job: DrawJob) {
+        let mut work = self.shared.work();
+        // An older look of the same photo is no longer needed.
+        work.drawings.retain(|j| j.photo != job.photo);
+        work.drawings.push(job);
+        if work.drawings.len() > MOST_WAITING {
+            work.drawings.remove(0);
         }
-        let Some(id) = PhotoId::of(path).ok().filter(|id| known.contains(id)) else { continue };
-        let info = || RawFile::open(path).and_then(|f| f.info()).unwrap_or_default();
-        match store.load(&id) {
-            Ok(Some(edit)) => {
-                let saved = Box::new(with_history(store, id, Some(edit), &info()));
-                report(Loaded::Edit { index, saved });
-            }
-            Ok(None) => {}
-            Err(e) => report(Loaded::EditProblem { index, reason: format!("{e:#}") }),
-        }
+        self.shared.changed.notify_all();
+    }
+
+    /// Makes thumbnails while there is nothing more urgent to do.
+    pub fn prepare(&self, photos: impl IntoIterator<Item = (PhotoId, PathBuf)>) {
+        self.shared.work().ahead.extend(photos);
+        self.shared.changed.notify_all();
+    }
+
+    /// Drops everything that nobody is waiting for.
+    pub fn stop(&self) {
+        let mut work = self.shared.work();
+        work.ahead.clear();
+        work.smart.clear();
+    }
+
+    pub fn make_smart(&self, photos: Vec<(PathBuf, ContentId)>) {
+        self.shared.work().smart.extend(photos);
+        self.shared.changed.notify_all();
     }
 }
 
-fn read_edit(store: &EditStore, path: &Path) -> Result<SavedEdit> {
-    let id = PhotoId::of(path)?;
-    let edit = store.load(&id)?;
-    Ok(with_history(store, id, edit, &RawFile::open(path)?.info()?))
-}
-
-fn with_history(store: &EditStore, id: PhotoId, edit: Option<Edit>, info: &PhotoInfo) -> SavedEdit {
-    let history = edit.as_ref().and_then(|e| store.load_history(&id, &e.settings));
-    SavedEdit { id, edit, history, shot: Shot { camera: info.camera.clone(), iso: info.iso } }
-}
-
-fn load(
-    develop: &Develop,
-    store: &EditStore,
-    index: usize,
-    path: &Path,
-    wanted: &impl Fn() -> bool,
-    report: &impl Fn(Loaded),
-) -> Result<()> {
-    let start = Instant::now();
-    let trace = |step: &str| {
-        if crate::tracing() {
-            eprintln!("photo {index}: {step} at {:.0} ms", start.elapsed().as_secs_f32() * 1000.0);
-        }
-    };
-    // The edit goes first, so the preview is already cropped when it appears.
-    let id = PhotoId::of(path)?;
-    let saved = store.load(&id).or_else(|e| {
-        report(Loaded::EditProblem { index, reason: format!("{e:#}") });
-        // A damaged edit has now been set aside, so this starts afresh. One from
-        // a newer version fails again, and the photo stays locked.
-        store.load(&id)
-    });
-    let file = RawFile::open(path)?;
-    let info = Box::new(file.info().unwrap_or_default());
-    if let Ok(edit) = saved {
-        let saved = Box::new(with_history(store, id, edit, &info));
-        report(Loaded::Edit { index, saved });
-    }
-    trace("opened");
-    if let Ok(Some(preview)) = file.preview() {
-        let preview = develop.load_preview(&preview, file.quarter_turns());
-        report(Loaded::Preview { index, preview, info });
-    }
-    trace("preview sent");
-    if !wanted() {
-        return Ok(());
-    }
-    let raw = file.decode()?;
-    trace("decoded");
-    if !wanted() {
-        return Ok(());
-    }
-    let photo = Box::new(develop.load(&raw));
-    trace("sent to GPU");
-    let millis = start.elapsed().as_secs_f32() * 1000.0;
-    report(Loaded::Photo { index, photo, millis });
-    Ok(())
-}
-
-/// An upright thumbnail, and the photo's true width over height.
-fn thumbnail(path: &Path) -> Result<(Vec<u8>, f32)> {
-    let file = RawFile::open(path)?;
-    let Some(preview) = file.preview()? else { anyhow::bail!("no preview") };
-    let turns = file.quarter_turns();
-    let aspect = preview.width as f32 / preview.height as f32;
-    let aspect = if turns % 2 == 1 { 1.0 / aspect } else { aspect };
-    Ok((turned(&shrink(&preview), THUMB as usize, turns), aspect))
-}
-
-/// Turns a square image clockwise by quarter turns.
-fn turned(rgba: &[u8], size: usize, turns: u32) -> Vec<u8> {
-    let last = size - 1;
-    (0..size * size)
-        .flat_map(|i| {
-            let (x, y) = (i % size, i / size);
-            let (x, y) = match turns {
-                1 => (y, last - x),
-                2 => (last - x, last - y),
-                3 => (last - y, x),
-                _ => (x, y),
+impl Tools {
+    fn load_photos(self) {
+        loop {
+            let job = self.shared.next(|w| {
+                let job = (!w.photos.is_empty()).then(|| w.photos.remove(0))?;
+                w.busy = Some(job.file);
+                Some(job)
+            });
+            // Marking the photo as no longer busy has to come first: it may be
+            // asked for again at any moment after that.
+            let wanted = || {
+                let mut work = self.shared.work();
+                let wanted = work.wanted.contains(&job.file);
+                if !wanted {
+                    work.busy = None;
+                }
+                wanted
             };
-            let at = (y * size + x) * 4;
-            [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
-        })
-        .collect()
+            let result = self.load(&job, &wanted);
+            let mut work = self.shared.work();
+            work.busy = None;
+            let resting = work.photos.is_empty();
+            drop(work);
+            match result {
+                Ok(Some(loaded)) => (self.report)(loaded),
+                Ok(None) => {}
+                Err(e) => {
+                    (self.report)(Loaded::Failed { file: job.file, reason: format!("{e:#}") });
+                }
+            }
+            if resting {
+                release_freed_memory();
+            }
+        }
+    }
+
+    fn load(&self, job: &RawJob, wanted: &impl Fn() -> bool) -> Result<Option<Loaded>> {
+        let start = Instant::now();
+        let trace = |step: &str| {
+            if crate::tracing() {
+                let millis = start.elapsed().as_secs_f32() * 1000.0;
+                eprintln!("file {}: {step} at {millis:.0} ms", job.file.0);
+            }
+        };
+        let file = job.file;
+        let (photo, look) = job.shown;
+        // An edited photo looks right at once if it was drawn before.
+        let ours = (look != 0).then(|| self.cache.large(photo, look)).flatten();
+        let ours = ours.and_then(|jpeg| unpack(&jpeg).ok());
+        if let Some(preview) = &ours {
+            let preview = self.develop.load_preview(preview, 0);
+            (self.report)(Loaded::Preview { file, preview, made: Some(job.shown) });
+        }
+        let opened = RawFile::open(&job.path);
+        trace("opened");
+        let raw = match opened {
+            Ok(opened) => {
+                if let (None, Ok(Some(preview))) = (&ours, opened.preview()) {
+                    let preview = self.develop.load_preview(&preview, opened.quarter_turns());
+                    (self.report)(Loaded::Preview { file, preview, made: None });
+                }
+                trace("preview sent");
+                if !wanted() {
+                    return Ok(None);
+                }
+                opened.decode().map(|raw| (raw, false))
+            }
+            Err(e) => match self.smart.has(job.content) && !job.path.exists() {
+                true => self.smart.load(job.content).map(|raw| (raw, true)),
+                false if job.path.exists() => Err(e),
+                false => Err(anyhow::anyhow!("the file is not there")),
+            },
+        };
+        let (raw, smart) = raw?;
+        trace("decoded");
+        if !wanted() {
+            return Ok(None);
+        }
+        let photo = Box::new(self.develop.load(&raw));
+        trace("sent to GPU");
+        let millis = start.elapsed().as_secs_f32() * 1000.0;
+        Ok(Some(Loaded::Photo { file, photo, smart, millis }))
+    }
+
+    fn find_thumbnails(self) {
+        enum Job {
+            Find(ThumbJob),
+            Prepare(PhotoId, PathBuf, usize),
+        }
+        loop {
+            let job = self.shared.next(|w| {
+                if let Some(job) = w.thumbnails.pop() {
+                    return Some(Job::Find(job));
+                }
+                let (id, path) = w.ahead.pop_front()?;
+                Some(Job::Prepare(id, path, w.ahead.len()))
+            });
+            // A photo without a thumbnail stays grey. Opening it says why.
+            match job {
+                Job::Find(job) => _ = self.thumbnail(&job),
+                Job::Prepare(id, path, left) => {
+                    if self.cache.small(id).is_none()
+                        && let Ok((picture, aspect)) = camera_preview(&path)
+                    {
+                        self.keep_small(id, 0, aspect, &picture);
+                    }
+                    if left.is_multiple_of(20) {
+                        (self.report)(Loaded::Ahead(left));
+                    }
+                }
+            }
+            let work = self.shared.work();
+            let resting = work.thumbnails.is_empty() && work.ahead.is_empty();
+            drop(work);
+            if resting {
+                release_freed_memory();
+            }
+        }
+    }
+
+    fn thumbnail(&self, job: &ThumbJob) -> Result<()> {
+        let send = |picture: &Preview, aspect: f32, look: Option<u64>| {
+            let rgba = shrink(picture, job.side as usize);
+            self.send(job.key, job.side, look, rgba, aspect);
+        };
+        let Some((id, look)) = job.photo else {
+            let (picture, aspect) = camera_preview(&job.path)?;
+            send(&picture, aspect, Some(0));
+            return Ok(());
+        };
+        let known = self.cache.small(id);
+        let fits = known.as_ref().is_some_and(|s| s.look == look);
+        let mut stands_in = false;
+        if let Some(small) = &known
+            && let Ok(picture) = unpack(&small.jpeg)
+        {
+            let done = fits && job.side <= SMALL;
+            send(&picture, small.aspect, done.then_some(look));
+            if done {
+                return Ok(());
+            }
+            stands_in = true;
+        }
+        if look != 0 {
+            if let Some(picture) = self.cache.large(id, look).and_then(|j| unpack(&j).ok()) {
+                let aspect = picture.width as f32 / picture.height as f32;
+                send(&picture, aspect, Some(look));
+                if !fits {
+                    self.keep_small(id, look, aspect, &picture);
+                }
+                return Ok(());
+            }
+            (self.report)(Loaded::NeedsDrawing { photo: id, look, side: job.side });
+            if stands_in {
+                return Ok(());
+            }
+        }
+        // The camera's own picture is quick to get.
+        let (picture, aspect) = camera_preview(&job.path)?;
+        send(&picture, aspect, (look == 0).then_some(0));
+        if look == 0 && !fits {
+            self.keep_small(id, 0, aspect, &picture);
+        }
+        Ok(())
+    }
+
+    fn keep_small(&self, id: PhotoId, look: u64, aspect: f32, picture: &Preview) {
+        let rgba = shrink(picture, SMALL as usize);
+        let rgb: Vec<u8> =
+            rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        if let Ok(jpeg) = pack(&rgb, (SMALL, SMALL), 82) {
+            self.cache.keep(id, &Small { look, aspect, jpeg }, false);
+        }
+    }
+
+    fn send(&self, key: i64, side: u32, look: Option<u64>, rgba: Vec<u8>, aspect: f32) {
+        let histogram = Box::new(count(&rgba));
+        (self.report)(Loaded::Thumbnail(Thumbnail { key, side, look, rgba, aspect, histogram }));
+    }
+
+    fn draw(self, gpu: &Gpu) {
+        enum Job {
+            Draw(Box<DrawJob>),
+            Smart(PathBuf, ContentId),
+        }
+        let mut renderer = None;
+        loop {
+            let job = self.shared.next(|w| {
+                if let Some(job) = w.drawings.pop() {
+                    w.drawing = Some((job.photo, job.look));
+                    return Some(Job::Draw(Box::new(job)));
+                }
+                let (path, content) = w.smart.pop()?;
+                Some(Job::Smart(path, content))
+            });
+            match job {
+                Job::Draw(job) => {
+                    let renderer = renderer
+                        .get_or_insert_with(|| StillRenderer::new(gpu, self.develop.clone()));
+                    let result = self.draw_one(renderer, *job);
+                    if let (Err(e), true) = (result, crate::tracing()) {
+                        eprintln!("no thumbnail: {e:#}");
+                    }
+                    self.shared.work().drawing = None;
+                }
+                Job::Smart(path, content) => {
+                    let made = self.smart.has(content)
+                        || RawFile::open(&path)
+                            .and_then(|f| f.decode())
+                            .and_then(|raw| self.smart.make(content, &raw))
+                            .is_ok();
+                    let mut work = self.shared.work();
+                    work.smart_made += usize::from(made);
+                    let (made, left) = (work.smart_made, work.smart.len());
+                    if left == 0 {
+                        work.smart_made = 0;
+                    }
+                    drop(work);
+                    (self.report)(Loaded::SmartPreviews { made, left });
+                }
+            }
+            if self.shared.work().drawings.is_empty() {
+                release_freed_memory();
+            }
+        }
+    }
+
+    fn draw_one(&self, renderer: &StillRenderer, job: DrawJob) -> Result<()> {
+        let photo = match job.open {
+            Some(photo) => photo,
+            None => {
+                let (raw, _) = open_either(&job.path, job.content, &self.smart)?;
+                self.develop.load(&raw)
+            }
+        };
+        let still = renderer.small(&photo, &job.settings, LARGE, DisplaySpace::Srgb)?;
+        drop(photo);
+        let (width, height) = (still.width, still.height);
+        let aspect = width as f32 / height as f32;
+        let jpeg = pack(&still.rgb, (width, height), 88)?;
+        let rgba = still.rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]);
+        let picture = Preview { width, height, rgba: rgba.collect() };
+        let rgba = shrink(&picture, job.side as usize);
+        self.send(job.photo.0, job.side, Some(job.look), rgba, aspect);
+        self.keep_small(job.photo, job.look, aspect, &picture);
+        self.cache.keep(job.photo, &Small { look: job.look, aspect, jpeg }, true);
+        Ok(())
+    }
 }
 
-/// Scales a preview to fill a square atlas layer. The grid stretches it back.
-fn shrink(preview: &Preview) -> Vec<u8> {
-    let (w, h, size) = (preview.width as usize, preview.height as usize, THUMB as usize);
+fn pack(rgb: &[u8], (width, height): (u32, u32), quality: u8) -> Result<Vec<u8>> {
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, quality).encode(
+        rgb,
+        width,
+        height,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(jpeg)
+}
+
+fn unpack(jpeg: &[u8]) -> Result<Preview> {
+    let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?;
+    let rgba = picture.into_rgba8();
+    Ok(Preview { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
+}
+
+/// The picture inside a RAW file, turned upright, and its width over height.
+fn camera_preview(path: &Path) -> Result<(Preview, f32)> {
+    let file = RawFile::open(path)?;
+    let preview = file.preview()?.context("there is no picture inside")?;
+    let preview = turned(preview, file.quarter_turns());
+    let aspect = preview.width as f32 / preview.height as f32;
+    Ok((preview, aspect))
+}
+
+/// Turns a picture clockwise by quarter turns.
+fn turned(picture: Preview, turns: u32) -> Preview {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if turns.is_multiple_of(4) {
+        return picture;
+    }
+    let (width, height) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+    let mut rgba = Vec::with_capacity(picture.rgba.len());
+    for y in 0..height {
+        for x in 0..width {
+            let (from_x, from_y) = match turns % 4 {
+                1 => (y, h - 1 - x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (w - 1 - y, x),
+            };
+            let at = (from_y * w + from_x) * 4;
+            rgba.extend_from_slice(&picture.rgba[at..at + 4]);
+        }
+    }
+    Preview { width: width as u32, height: height as u32, rgba }
+}
+
+/// Scales a picture to fill a square, which the grid stretches back.
+fn shrink(picture: &Preview, size: usize) -> Vec<u8> {
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    if (w, h) == (size, size) {
+        return picture.rgba.clone();
+    }
     let mut out = Vec::with_capacity(size * size * 4);
     for y in 0..size {
         let rows = y * h / size..((y + 1) * h / size).max(y * h / size + 1);
@@ -350,10 +549,11 @@ fn shrink(preview: &Preview) -> Vec<u8> {
             let columns = x * w / size..((x + 1) * w / size).max(x * w / size + 1);
             let mut sum = [0u32; 3];
             for row in rows.clone() {
-                for column in columns.clone() {
-                    let at = (row * w + column) * 4;
+                let line =
+                    &picture.rgba[(row * w + columns.start) * 4..(row * w + columns.end) * 4];
+                for pixel in line.as_chunks::<4>().0 {
                     for c in 0..3 {
-                        sum[c] += u32::from(preview.rgba[at + c]);
+                        sum[c] += u32::from(pixel[c]);
                     }
                 }
             }
@@ -365,62 +565,53 @@ fn shrink(preview: &Preview) -> Vec<u8> {
     out
 }
 
+fn count(rgba: &[u8]) -> Histogram {
+    let mut counts = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256] };
+    for pixel in rgba.as_chunks::<4>().0 {
+        counts.red[pixel[0] as usize] += 1;
+        counts.green[pixel[1] as usize] += 1;
+        counts.blue[pixel[2] as usize] += 1;
+    }
+    counts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn turning_is_clockwise() {
-        // Top left, top right, bottom left, bottom right.
-        let image: Vec<u8> = [1, 2, 3, 4].iter().flat_map(|v| [*v; 4]).collect();
-        let corners = |turns| turned(&image, 2, turns).into_iter().step_by(4).collect::<Vec<_>>();
-        assert_eq!(corners(0), [1, 2, 3, 4]);
-        assert_eq!(corners(1), [3, 1, 4, 2]);
-        assert_eq!(corners(2), [4, 3, 2, 1]);
-        assert_eq!(corners(3), [2, 4, 1, 3]);
+    fn picture(width: u32, height: u32, values: &[u8]) -> Preview {
+        Preview { width, height, rgba: values.iter().flat_map(|v| [*v; 4]).collect() }
     }
 
     #[test]
-    fn saved_edits_are_found_and_damaged_ones_are_reported() {
-        let root = std::env::temp_dir().join(format!("pm-loader-{}", std::process::id()));
-        let store = EditStore::open(root.join("edits")).unwrap();
-        let photos: Vec<PathBuf> = (0..3).map(|i| root.join(format!("{i}.cr3"))).collect();
-        for (i, photo) in photos.iter().enumerate() {
-            std::fs::write(photo, [i as u8; 50]).unwrap();
-        }
-        let settings = pm_edit::Settings { contrast: 20.0, ..Default::default() };
-        let edit = Edit { settings, snapshots: Vec::new() };
-        store.save(&PhotoId::of(&photos[2]).unwrap(), &photos[2], &edit).unwrap();
-        let good = std::fs::read_dir(root.join("edits")).unwrap().next().unwrap().unwrap().path();
-        store.save(&PhotoId::of(&photos[1]).unwrap(), &photos[1], &edit).unwrap();
-        for file in std::fs::read_dir(root.join("edits")).unwrap().flatten() {
-            if file.path() != good {
-                std::fs::write(file.path(), "{ half").unwrap();
-            }
-        }
-        let found = std::cell::RefCell::new(Vec::new());
-        find_edits(
-            &photos,
-            &store,
-            || true,
-            |loaded| {
-                found.borrow_mut().push(match loaded {
-                    Loaded::Edit { index, saved } => (index, saved.edit.as_ref() == Some(&edit)),
-                    Loaded::EditProblem { index, .. } => (index, false),
-                    _ => panic!("unexpected result"),
-                });
-            },
-        );
-        assert_eq!(found.into_inner(), [(1, false), (2, true)]);
-        std::fs::remove_dir_all(root).unwrap();
+    fn turning_is_clockwise() {
+        let turn = |turns| {
+            let turned = turned(picture(3, 2, &[1, 2, 3, 4, 5, 6]), turns);
+            let values: Vec<u8> = turned.rgba.into_iter().step_by(4).collect();
+            (turned.width, turned.height, values)
+        };
+        assert_eq!(turn(0), (3, 2, vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(turn(1), (2, 3, vec![4, 1, 5, 2, 6, 3]));
+        assert_eq!(turn(2), (3, 2, vec![6, 5, 4, 3, 2, 1]));
+        assert_eq!(turn(3), (2, 3, vec![3, 6, 2, 5, 1, 4]));
     }
 
     #[test]
     fn shrinking_keeps_the_average_colour() {
         let preview =
             Preview { width: 1620, height: 1080, rgba: [10, 20, 30, 255].repeat(1620 * 1080) };
-        let out = shrink(&preview);
-        assert_eq!(out.len(), (THUMB * THUMB * 4) as usize);
+        let out = shrink(&preview, 256);
+        assert_eq!(out.len(), 256 * 256 * 4);
         assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 255]));
+        assert_eq!(count(&out).green[20], 256 * 256);
+    }
+
+    #[test]
+    fn a_picture_survives_being_packed() {
+        let rgb = [120, 130, 140].repeat(64 * 32);
+        let back = unpack(&pack(&rgb, (64, 32), 90).unwrap()).unwrap();
+        assert_eq!((back.width, back.height), (64, 32));
+        assert!(back.rgba[0].abs_diff(120) < 4 && back.rgba[2].abs_diff(140) < 4);
+        assert!(unpack(b"not a picture").is_err());
     }
 }

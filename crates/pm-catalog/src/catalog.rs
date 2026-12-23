@@ -26,6 +26,9 @@ pub struct Catalog {
     _lock: fs::File,
 }
 
+/// The name of the catalog in the data folder.
+pub const CATALOG: &str = "catalog.db";
+
 /// What `Catalog::open` found.
 pub struct Opened {
     pub catalog: Catalog,
@@ -44,7 +47,7 @@ impl Catalog {
         if let Err(fs::TryLockError::WouldBlock) = lock.try_lock() {
             bail!("PhotoMagic is already open. Close it before opening it again.");
         }
-        let path = folder.join("catalog.db");
+        let path = folder.join(CATALOG);
         let read = || {
             let connection = db::open(&path)?;
             let library = db::load(&connection)?;
@@ -63,7 +66,6 @@ impl Catalog {
             .name("catalog".into())
             .spawn(move || run(connection, &incoming, &failed))?;
         let catalog = Self { path, changes: Some(changes), thread: Some(thread), _lock: lock };
-        catalog.write(Vec::new());
         Ok(Opened { catalog, library, notice })
     }
 
@@ -71,6 +73,13 @@ impl Catalog {
         if let (Some(sender), false) = (&self.changes, changes.is_empty()) {
             let _ = sender.send(changes);
         }
+    }
+
+    /// Returns once everything so far is on disk, or if that failed.
+    pub fn wait(&self) {
+        let (done, saved) = channel();
+        self.write(vec![Write::Sync(done)]);
+        let _ = saved.recv_timeout(Duration::from_secs(5));
     }
 
     pub fn edits(&self) -> Result<db::EditReader> {

@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
-use pm_catalog::{EditStore, PhotoId, data_folder};
+use pm_catalog::{EditReader, data_folder};
 use pm_edit::{Crop, Patch, Placement, Profile, Settings, WhiteBalance};
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
-    StillRenderer, THUMB, ThumbnailGrid, View,
+    StillRenderer, ThumbnailGrid, Tile, View,
 };
 use pm_export::{ColourSpace, ExportOptions, encode, export};
 use pm_preset::{Preset, PresetLibrary, read_file};
@@ -117,14 +117,19 @@ fn export_all(args: &[String]) -> Result<()> {
     if photos.is_empty() || options.folder.is_none() {
         bail!("say which photos to export, and where with --to\n\n{HELP}");
     }
-    let store = EditStore::open(data_folder()?.join("edits"))?;
+    // The app may be running, so this only ever reads.
+    let catalog = data_folder()?.join(pm_catalog::CATALOG);
+    let edits = if catalog.exists() { Some(EditReader::open(&catalog)?) } else { None };
     let gpu = Gpu::headless()?;
     let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
     let mut failed = 0;
     for photo in &photos {
         let settings = || -> Result<Settings> {
             let Some(preset) = &preset else {
-                return Ok(store.load(&PhotoId::of(photo)?)?.unwrap_or_default().settings);
+                let Some(edits) = &edits else { return Ok(Settings::default()) };
+                let id = edits.photo_at(&std::path::absolute(photo)?)?;
+                let saved = id.map(|id| edits.read(id)).transpose()?.flatten();
+                return Ok(saved.map(|(edit, _)| edit.settings).unwrap_or_default());
             };
             let iso = RawFile::open(photo)?.info()?.iso;
             Ok(preset.apply(&Settings::default(), 1.0, iso))
@@ -382,7 +387,7 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
         bench_sliders(&gpu, &develop, &enlarge(&raw, 8192, 5464));
     }
     if runs("grid") {
-        bench_grid(&gpu, &gpu.photo_target(SCREEN).create_view(&Default::default()), SCREEN);
+        bench_grid(&gpu, &gpu.photo_target(SCREEN), SCREEN);
     }
     if runs("export") {
         bench_export(&gpu, develop.clone(), files)?;
@@ -527,31 +532,34 @@ fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> RawPhoto {
 }
 
 /// Scrolls 50,000 cells quickly, loading thumbnails as they appear.
-fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
+fn bench_grid(gpu: &Gpu, target: &wgpu::Texture, size: (u32, u32)) {
     const COUNT: usize = 50_000;
-    let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, 256);
+    const SIDE: u32 = 256;
     let layout = GridLayout::new(size.0 as f32, 260.0, 12.0);
+    let most = layout.visible(COUNT, 0.0, size.1 as f32).len() + 2 * layout.columns;
+    let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, SIDE, most as u32);
     let end = layout.content_height(COUNT) - size.1 as f32;
-    let bytes = (THUMB * THUMB * 4) as usize;
+    let bytes = (SIDE * SIDE * 4) as usize;
     let thumbs: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i * 15; bytes]).collect();
     // Four rows a frame is 240 rows a second, far faster than anyone can look.
     let step = (layout.cell.1 + layout.gap) * 4.0;
     let mut blank = 0;
     let timings = Timings::collect(600, |i| {
         let scroll = (i as f32 * step) % end;
-        for index in layout.visible(COUNT, scroll, size.1 as f32) {
-            grid.insert(index, &thumbs[index % thumbs.len()], 1.5);
+        let visible = layout.visible(COUNT, scroll, size.1 as f32);
+        for index in visible.clone() {
+            grid.insert(index as i64, Some(0), &thumbs[index % thumbs.len()], 1.5);
         }
+        let tile = |index: usize| {
+            let [x, y, w, h] = layout.rect(index);
+            let edited = index.is_multiple_of(7);
+            let mark =
+                Mark { current: index == 3, edited, stars: (index % 6) as u8, ..Mark::default() };
+            Tile { key: index as i64, rect: [x, y - scroll, w, h], frame: 5.0, footer: 17.0, mark }
+        };
+        let tiles: Vec<Tile> = visible.map(tile).collect();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        blank += grid.render(
-            &mut encoder,
-            &layout,
-            COUNT,
-            &|i| Mark { current: i == 3, selected: false, edited: i % 7 == 0 },
-            scroll,
-            target,
-            size,
-        );
+        blank += grid.render(&mut encoder, &tiles, target);
         gpu.queue.submit([encoder.finish()]);
         gpu.wait();
     });

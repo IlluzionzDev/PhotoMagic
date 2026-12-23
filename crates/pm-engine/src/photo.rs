@@ -112,8 +112,8 @@ pub struct Photo {
     pub(crate) luma_camera: [f32; 4],
     pub(crate) wb: [f32; 3],
     pub(crate) xyz_to_cam: [[f32; 3]; 3],
-    pub(crate) measured: Measurements,
-    optics: Optics,
+    pub(crate) measured: Arc<Measurements>,
+    optics: Arc<Optics>,
 }
 
 pub(crate) struct Parts {
@@ -145,8 +145,29 @@ impl Photo {
             luma_camera: parts.luma_camera,
             wb: raw.wb,
             xyz_to_cam: raw.xyz_to_cam,
-            measured: parts.measured,
-            optics: Optics::new(&raw.info),
+            measured: Arc::new(parts.measured),
+            optics: Arc::new(Optics::new(&raw.info)),
+        }
+    }
+
+    /// The same photo for use on another thread. It shares the memory, but
+    /// comes without full resolution.
+    pub fn share(&self) -> Self {
+        Self {
+            id: self.id,
+            frame: self.frame,
+            mosaic: self.mosaic.clone(),
+            demosaic_params: self.demosaic_params.clone(),
+            half: self.half.clone(),
+            detail: None,
+            analysis: self.analysis.clone(),
+            haze: self.haze.clone(),
+            spill: self.spill.clone(),
+            luma_camera: self.luma_camera,
+            wb: self.wb,
+            xyz_to_cam: self.xyz_to_cam,
+            measured: self.measured.clone(),
+            optics: self.optics.clone(),
         }
     }
 

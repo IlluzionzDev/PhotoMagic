@@ -558,7 +558,7 @@ impl Model {
     }
 
     pub fn toggle_tool(&mut self, tool: Tool) {
-        if !self.can_edit() || self.grid_view {
+        if !self.can_edit() || self.screen != super::Screen::Develop {
             return;
         }
         self.finish_drag();

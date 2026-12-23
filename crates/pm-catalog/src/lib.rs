@@ -20,7 +20,9 @@ mod tests;
 pub mod time;
 pub mod xmp;
 
-pub use catalog::{Catalog, Opened, back_up, cache_folder, data_folder, within_days, write_whole};
+pub use catalog::{
+    CATALOG, Catalog, Opened, back_up, cache_folder, data_folder, within_days, write_whole,
+};
 pub use db::EditReader;
 pub use edit::{Edit, look_of};
 pub use ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};

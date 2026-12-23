@@ -1,7 +1,6 @@
 //! Shows the model in the interface, and passes what the user does back to it.
 
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 
 use pm_edit::{Group, Slider, UprightMode};
@@ -11,9 +10,10 @@ use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel}
 use crate::commands::{Command, Shortcut};
 use crate::model::{
     Action, Compare, Dialog, ExportScope, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS,
-    Row, RowState, Section, Tool,
+    Row, RowState, Screen, Section, Tool,
 };
 use crate::pictures::Label;
+use crate::shelf::{self, Shelf};
 use crate::{colours, folders, ui};
 
 /// Longest sides offered for export.
@@ -34,7 +34,7 @@ const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Guided,
 ];
 
-const TABS: [LeftTab; 3] = [LeftTab::Folders, LeftTab::Presets, LeftTab::History];
+const TABS: [LeftTab; 3] = [LeftTab::Library, LeftTab::Presets, LeftTab::History];
 
 /// What the list of presets was last made from.
 type PresetsFrom = (String, Vec<String>, Option<String>, usize);
@@ -48,22 +48,25 @@ pub struct Panels {
     presets_from: Option<PresetsFrom>,
     /// Goes up whenever the library of presets has changed.
     pub library: usize,
-    steps: Option<(usize, usize, usize, String)>,
+    steps: Option<(i64, usize, usize, String)>,
     items: Vec<Item>,
     dialog: Option<Dialog>,
+    pub shelf: shelf::Shared,
+    /// The space taken up by previews, for the settings.
+    pub cache_bytes: u64,
 }
 
-fn model_of<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
+pub fn model_of<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(items.into_iter().collect::<VecModel<T>>())
 }
 
-fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> ModelRc<SharedString> {
+pub fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> ModelRc<SharedString> {
     model_of(names.into_iter().map(SharedString::from))
 }
 
 /// Changes a list line by line, so that lines that stay the same keep whatever
 /// the user is doing with them.
-fn update<T: Clone + PartialEq + 'static>(list: &VecModel<T>, new: Vec<T>) {
+pub fn update<T: Clone + PartialEq + 'static>(list: &VecModel<T>, new: Vec<T>) {
     let count = new.len();
     for (i, item) in new.into_iter().enumerate() {
         match list.row_data(i) {
@@ -91,6 +94,8 @@ impl Panels {
             steps: None,
             items: Vec::new(),
             dialog: None,
+            shelf: Rc::new(RefCell::new(Shelf::new(ui))),
+            cache_bytes: 0,
         };
         let adjust = ui.global::<ui::Adjust>();
         adjust.set_sections(panels.sections.clone().into());
@@ -124,16 +129,39 @@ impl Panels {
     /// nothing.
     pub fn show(&mut self, ui: &ui::App, model: &Model) {
         ui.set_can_edit(model.can_edit());
-        ui.set_grid_view(model.grid_view);
-        ui.set_zoom_label(model.zoom_label().into());
+        ui.set_screen(match model.screen {
+            Screen::Grid => 0,
+            Screen::Loupe => 1,
+            Screen::Compare => 2,
+            Screen::Survey => 3,
+            Screen::Develop => 4,
+            Screen::Import => 5,
+        });
+        ui.set_filter_bar(model.filter_bar && model.bars && model.screen.is_library());
+        ui.set_filmstrip(model.has_strip());
+        ui.set_zoom_label(model.corner_text().into());
         ui.set_side_panels(model.side_panels);
         ui.set_bars(model.bars);
         ui.global::<ui::Theme>().set_light(model.light_theme);
         self.show_stage(ui, model);
+        let mut shelf = self.shelf.borrow_mut();
+        shelf.show_filters(ui, model);
         if model.side_panels {
-            self.show_sections(ui, model);
-            self.show_adjust(ui, model);
+            match model.screen {
+                Screen::Develop => {
+                    self.show_sections(ui, model);
+                    self.show_adjust(ui, model);
+                }
+                Screen::Import => shelf.show_import(ui, model, self.library),
+                _ => shelf.show_details(ui, model),
+            }
+            if model.left_tab == LeftTab::Library {
+                shelf.show_sources(ui, model);
+            }
+            drop(shelf);
             self.show_browse(ui, model);
+        } else {
+            drop(shelf);
         }
         self.show_dialog(ui, model);
     }
@@ -151,15 +179,19 @@ impl Panels {
             lines += &format!("M {ax:.1} {ay:.1} L {bx:.1} {by:.1} ");
         }
         stage.set_guide_path(lines.into());
-        let name = |index: usize| model.files.get(index).map(|p| folders::name(p));
+        let info = shelf::info_text(model);
+        if stage.get_info() != info.as_str() {
+            stage.set_info(info.into());
+        }
         let (left, right) = match model.compare {
-            _ if model.grid_view || !model.can_edit() => ("".into(), ""),
+            _ if !model.screen.shows_photo() || !model.can_edit() => ("".into(), ""),
             Compare::Nothing => ("".into(), ""),
             Compare::Before => ("Before".into(), ""),
             Compare::SideBySide => ("Before".into(), "After"),
-            Compare::Reference(index) => {
-                (format!("Reference: {}", name(index).unwrap_or_default()), "This photo")
+            Compare::Reference(id) if model.screen == Screen::Compare => {
+                (format!("Best so far: {}", model.name_of(id)), "Next one")
             }
+            Compare::Reference(id) => (format!("Reference: {}", model.name_of(id)), "This photo"),
         };
         stage.set_left_name(left.into());
         stage.set_right_name(right.into());
@@ -263,7 +295,7 @@ impl Panels {
         let tab = TABS.iter().position(|t| *t == model.left_tab);
         browse.set_tab(tab.unwrap_or_default() as i32);
         match model.left_tab {
-            LeftTab::Folders => {}
+            LeftTab::Library => {}
             LeftTab::Presets => {
                 if browse.get_search_text() != model.preset_search.as_str() {
                     browse.set_search_text(model.preset_search.as_str().into());
@@ -307,13 +339,14 @@ impl Panels {
                 if !browse.get_snapshots().iter().eq(wanted.iter().cloned()) {
                     browse.set_snapshots(model_of(wanted));
                 }
-                let Some(document) = model.documents.get(&model.index) else {
+                let Some(document) = model.open_document() else {
                     self.steps = None;
                     return browse.set_steps(ModelRc::default());
                 };
                 let (steps, at) = (document.history.steps(), document.history.position());
                 let last = &steps[steps.len() - 1];
-                let from = (model.index, steps.len(), at, format!("{}{}", last.label, last.detail));
+                let id = model.current().map_or(0, |id| id.0);
+                let from = (id, steps.len(), at, format!("{}{}", last.label, last.detail));
                 if self.steps.as_ref() != Some(&from) {
                     self.steps = Some(from);
                     // The newest first.
@@ -333,13 +366,17 @@ impl Panels {
         let dialogs = ui.global::<ui::Dialogs>();
         let opened = self.dialog != model.dialog;
         self.dialog.clone_from(&model.dialog);
+        if opened {
+            // Whatever had the keyboard in the last dialog is gone now. A field
+            // in the next one takes it when it appears.
+            ui.invoke_focus_photo();
+        }
+        if self.shelf.borrow_mut().show_dialog(ui, model, opened, self.cache_bytes) {
+            return;
+        }
         match &model.dialog {
             None => {
                 dialogs.set_current(ui::Dialog::None);
-                if opened {
-                    // Whatever had the keyboard in the dialog is gone now.
-                    ui.invoke_focus_photo();
-                }
             }
             Some(Dialog::Palette) => {
                 if opened || self.items != model.palette.found {
@@ -420,6 +457,8 @@ impl Panels {
                 dialogs.set_export_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
                 dialogs.set_current(ui::Dialog::Export);
             }
+            // The library's own.
+            Some(_) => {}
         }
     }
 }
@@ -450,35 +489,6 @@ fn report_text(report: &pm_preset::ImportReport) -> (String, Vec<String>) {
         lines.push("Everything in them could be used.".into());
     }
     (title, lines)
-}
-
-/// The rows of the folder panel: the parent, the folder itself and what is
-/// inside. Returns where each leads.
-pub fn list_folders(
-    ui: &ui::App,
-    folder: &Path,
-    photos: usize,
-    inside: Vec<std::path::PathBuf>,
-) -> Vec<std::path::PathBuf> {
-    let row = |path: &Path, depth| ui::FolderRow {
-        name: folders::name(path).into(),
-        depth,
-        current: false,
-        photos: 0,
-    };
-    let mut rows = Vec::new();
-    let mut paths = Vec::new();
-    if let Some(parent) = folder.parent() {
-        let name = format!("↑ {}", folders::name(parent)).into();
-        rows.push(ui::FolderRow { name, ..row(parent, 0) });
-        paths.push(parent.to_owned());
-    }
-    rows.push(ui::FolderRow { current: true, photos: photos as i32, ..row(folder, 0) });
-    paths.push(folder.to_owned());
-    rows.extend(inside.iter().map(|path| row(path, 1)));
-    paths.extend(inside);
-    ui.global::<ui::Browse>().set_folders(model_of(rows));
-    paths
 }
 
 pub fn show_export_options(ui: &ui::App, options: &pm_export::ExportOptions) {
@@ -566,7 +576,6 @@ pub fn connect(
     on!(Adjust.on_reset_crop release, |m| m.reset_crop());
 
     on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(2)]);
-    on!(Browse.on_open_folder release, |m, i| m.actions.push(Action::OpenRow(i as usize)));
     on!(Browse.on_search keep, |m, text| {
         m.preset_search = text.into();
         m.dirty |= m.browse.is_some();
@@ -628,6 +637,8 @@ pub fn connect(
     let state = model.clone();
     ui.on_status_clicked(move || state.borrow_mut().actions.push(Action::TakeOffer));
     let state = model.clone();
+    ui.on_activity_clicked(move || state.borrow_mut().actions.push(Action::StopActivity));
+    let state = model.clone();
     ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));
 
     on!(Commands.on_run release, |m, id| Command::named(&id).map(|c| m.choose_command(c)));
@@ -654,7 +665,7 @@ pub fn connect(
         [plain, sign].into_iter().flatten().any(|key| {
             let held = |c: Command| repeat && !c.repeats();
             // Holding a key down should not switch something on and off.
-            model.keymap.find(&key).is_some_and(held) || model.key(&key)
+            model.keymap.find(&key, model.key_place()).is_some_and(held) || model.key(&key)
         })
     });
 }

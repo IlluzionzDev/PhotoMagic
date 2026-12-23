@@ -17,11 +17,11 @@ mod view;
 
 pub use develop::{Develop, needs_detail};
 pub use gpu::Gpu;
-pub use grid::{GridLayout, Mark, THUMB, ThumbnailGrid};
+pub use grid::{GridLayout, Mark, ThumbnailGrid, Tile};
 pub use histogram::{Histogram, HistogramReader};
 pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use photo::{Photo, PreviewImage};
-pub use present::{Clipping, DisplaySpace, Presenter, Warnings, choose_surface};
+pub use present::{Clipping, DisplaySpace, Presenter, Strip, Warnings, choose_surface};
 pub use still::{Still, StillRenderer};
 pub use view::{Scene, Show, View};
 

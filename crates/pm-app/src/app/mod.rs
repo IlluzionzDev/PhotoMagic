@@ -1,27 +1,34 @@
 //! Ties the window, the engine and the interface together.
 
 mod actions;
+mod library;
 mod photos;
+mod thumbs;
+
+pub use library::CACHE_GB;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use pm_catalog::{EditStore, Saver};
+use pm_catalog::{
+    Catalog, FileId, ImportEvent, OldEdits, Opened, PhotoId, PreviewCache, SmartPreviews,
+    cache_folder,
+};
 use pm_edit::Settings;
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, HistogramReader, Mark, Photo, Presenter, PreviewImage,
-    ThumbnailGrid, choose_surface, memory_in_use_mb,
+    Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Strip,
+    choose_surface, memory_in_use_mb,
 };
 use pm_export::{Exporter, Outcome};
 use pm_preset::PresetLibrary;
 use pm_profile::ProfileLibrary;
-use pm_raw::PhotoInfo;
 use slint::{ComponentHandle, Model as _};
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -31,12 +38,13 @@ use winit::window::Window;
 use crate::commands::{Command, Keymap};
 use crate::loader::{Loaded, Loader};
 use crate::menu::MenuBar;
-use crate::model::{Compare, Held, Model, Offer};
+use crate::model::{Compare, Held, Model, Offer, Screen};
 use crate::panels::{self, Panels};
 use crate::pictures::{self, Pictures};
-use crate::session::{self, Session};
+use crate::session::Session;
+use crate::sidecars::{Sidecars, Written};
 use crate::window::{UiPlatform, UiWindow};
-use crate::{Start, Wake, colours, selftest, tracing, ui};
+use crate::{Start, Wake, colours, selftest, shelf, tracing, ui};
 
 pub enum Next {
     Wait(ControlFlow),
@@ -45,17 +53,26 @@ pub enum Next {
 
 /// Results from background threads.
 enum Message {
-    Loaded(usize, Loaded),
+    Loaded(Loaded),
     Exported(Outcome),
+    Import(i64, ImportEvent),
+    FolderRead(Box<library::FolderRead>),
+    /// Folders of the library that are not there.
+    FoldersChecked(Vec<PathBuf>),
+    SearchDone(Box<library::SearchDone>),
+    Sidecars(Written),
     Problem(String),
+    Note(String),
 }
 
-/// Everything known about one photo so far.
+/// Everything known about one file so far.
 #[derive(Default)]
 struct Entry {
-    preview: Option<PreviewImage>,
+    /// With the photo and look it shows, if it is one of our own.
+    preview: Option<(PreviewImage, Option<(PhotoId, u64)>)>,
     photo: Option<Box<Photo>>,
-    info: PhotoInfo,
+    /// Loaded from its smart preview.
+    smart: bool,
     millis: f32,
     /// Why there is nothing to show.
     failure: Option<String>,
@@ -88,12 +105,11 @@ pub struct App {
     histogram: HistogramReader,
     /// The last frame could not be measured, as the one before was not done.
     histogram_due: bool,
-    /// What the histogram was measured from in the library.
-    measured_small: Option<(usize, Settings)>,
     pub pictures: Pictures,
-    pub grid: Option<ThumbnailGrid>,
+    thumbs: thumbs::Thumbs,
     pub blank_cells: usize,
-    requested: Vec<usize>,
+    /// Only the filmstrip has to be drawn again.
+    strip_due: bool,
     loader: Loader,
     send: Arc<dyn Fn(Message) + Send + Sync>,
     results: Receiver<Message>,
@@ -103,7 +119,9 @@ pub struct App {
     photo_target: wgpu::Texture,
     pub model: Rc<RefCell<Model>>,
     panels: Panels,
-    entries: HashMap<usize, Entry>,
+    entries: HashMap<FileId, Entry>,
+    /// When the last photo was left for the grid.
+    left_photo: Option<Instant>,
     /// A full-resolution texture waiting for its next photo.
     spare_detail: Option<wgpu::Texture>,
     last_frame: Option<wgpu::SubmissionIndex>,
@@ -111,9 +129,31 @@ pub struct App {
     shown_at: Instant,
     last_input: Option<Instant>,
     label_updated: Instant,
-    subfolders: Vec<PathBuf>,
-    /// Writes edits to disk. Gone once the app has closed.
-    saver: Option<Saver>,
+
+    /// Gone once the app has closed.
+    catalog: Option<Rc<Catalog>>,
+    pub cache: Arc<PreviewCache>,
+    old: Arc<OldEdits>,
+    sidecars: Option<Sidecars>,
+    /// Photos whose sidecars are out of date, and when to write them.
+    unwritten: BTreeSet<PhotoId>,
+    sidecars_due: Option<Instant>,
+    imports: Vec<library::Running>,
+    imports_made: i64,
+    /// Folders being looked through right now.
+    reading: HashSet<PathBuf>,
+    /// A photo to show as soon as it has been added.
+    awaited: Option<PathBuf>,
+    /// The latest search for photos to import. Earlier ones stop.
+    searching: Arc<AtomicI64>,
+    /// When folders were last looked at.
+    checked_at: Instant,
+    smart_left: usize,
+    /// Thumbnails still to be made ahead of time.
+    ahead_left: usize,
+    /// When the list was last brought up to date during an import.
+    relisted: Instant,
+
     exporter: Option<Exporter>,
     exports: Exports,
     pub last_export: Option<PathBuf>,
@@ -135,7 +175,6 @@ impl App {
         proxy: EventLoopProxy<Wake>,
         start: &Start,
     ) -> Result<Self> {
-        let store = EditStore::open(start.data.join("edits"))?;
         let session = Session::load(&start.data);
 
         let mut attributes = Window::default_attributes()
@@ -201,24 +240,39 @@ impl App {
                 let _ = proxy.send_event(Wake::Results);
             }
         });
-        let loader = Loader::new(develop.clone(), store.clone(), {
-            let send = send.clone();
-            move |round, loaded| send(Message::Loaded(round, loaded))
-        });
-        let saver = Saver::new(store, {
+        let Opened { catalog, library, notice } = Catalog::open(&start.data, {
             let send = send.clone();
             move |problem| send(Message::Problem(problem))
+        })?;
+        let catalog = Rc::new(catalog);
+        let folder = cache_folder(&start.data);
+        let cache = Arc::new(PreviewCache::open(&folder).context("the previews are unusable")?);
+        let smart = SmartPreviews(folder.join("Smart Previews"));
+        let loader = Loader::new(&gpu, develop.clone(), cache.clone(), smart, {
+            let send = send.clone();
+            move |loaded| send(Message::Loaded(loaded))
+        });
+        let sidecars = Sidecars::new({
+            let send = send.clone();
+            move |written| send(Message::Sidecars(written))
+        });
+        let reader = catalog.edits()?;
+        let writer = Rc::downgrade(&catalog);
+        let read_edit = Box::new(move |id| {
+            let found = reader.read(id)?;
+            if found.is_none()
+                && let Some(catalog) = writer.upgrade()
+            {
+                // It may still be on its way to the disk.
+                catalog.wait();
+                return reader.read(id);
+            }
+            Ok(found)
         });
         let menu = MenuBar::install(proxy, &keymap)?;
-        let mut model = Model::new(presets, profiles, keymap);
+        let mut model = Model::new(presets, profiles, keymap, library, read_edit);
         model.chart = start.chart;
-        model.export = session.export;
-        if let Some(session::Panels { left, open, tabs, closed_groups, light_theme }) =
-            session.panels
-        {
-            (model.left_tab, model.open_sections, model.tabs) = (left, open, tabs);
-            (model.closed_groups, model.light_theme) = (closed_groups, light_theme);
-        }
+        session.restore(&mut model);
         panels::show_export_options(&ui, &model.export);
         let model = Rc::new(RefCell::new(model));
         panels::connect(&ui, &model, {
@@ -226,27 +280,42 @@ impl App {
             move |text| ui_window.base_key(text)
         });
 
+        let app_panels = Panels::new(&ui);
+        shelf::connect(&ui, &model, &app_panels.shelf);
         let mut app = Self {
             presenter: Presenter::new(&gpu, format, display),
             histogram: HistogramReader::new(&gpu),
             histogram_due: false,
-            measured_small: None,
             pictures: Pictures::new(&gpu, display),
-            panels: Panels::new(&ui),
-            grid: None,
+            panels: app_panels,
+            thumbs: thumbs::Thumbs::default(),
             blank_cells: 0,
-            requested: Vec::new(),
+            strip_due: false,
             ui_texture: ui_texture(&gpu, (config.width, config.height)),
             photo_target: gpu.photo_target((1, 1)),
             entries: HashMap::new(),
+            left_photo: None,
             spare_detail: None,
             last_frame: None,
             launched: false,
             shown_at: Instant::now(),
             last_input: None,
             label_updated: Instant::now(),
-            subfolders: Vec::new(),
-            saver: Some(saver),
+            catalog: Some(catalog),
+            cache,
+            old: Self::old_edits(&start.data),
+            sidecars: Some(sidecars),
+            unwritten: BTreeSet::new(),
+            sidecars_due: None,
+            imports: Vec::new(),
+            imports_made: 0,
+            reading: HashSet::new(),
+            awaited: None,
+            searching: Arc::default(),
+            checked_at: Instant::now(),
+            smart_left: 0,
+            ahead_left: 0,
+            relisted: Instant::now(),
             exporter: None,
             exports: Exports::default(),
             last_export: None,
@@ -267,11 +336,9 @@ impl App {
             ui,
             ui_window,
         };
-        match (&start.path, session.folder) {
-            (Some(path), _) => app.open(path, None),
-            // A disk that is not connected today is no reason to complain.
-            (None, Some(folder)) if folder.is_dir() => app.open(&folder, session.photo.as_deref()),
-            _ => app.describe(),
+        app.start(start.path.as_deref(), &session);
+        if let Some(notice) = notice {
+            app.say(notice, true);
         }
         app.draw()?;
         app.window.set_visible(true);
@@ -281,9 +348,39 @@ impl App {
 
 // Messages, the session and closing.
 impl App {
-    /// Where edits and the session are kept.
-    pub fn data(&self) -> &Path {
-        &self.data
+    /// Shows whatever was asked for, or else what was last on screen.
+    fn start(&mut self, path: Option<&Path>, session: &Session) {
+        if self.model.borrow().chart {
+            return;
+        }
+        self.resume_imports();
+        if let Some(path) = path {
+            self.open(path, None);
+        } else if let Some(source) = &session.source {
+            let mut model = self.model.borrow_mut();
+            let photo = session.photo.as_deref().and_then(|p| model.library.at(p));
+            model.browse_source(source.clone(), photo);
+        } else if let Some(folder) = session.folder.as_ref().filter(|f| f.is_dir()) {
+            // From before there was a catalog.
+            self.open(folder, session.photo.as_deref());
+        } else {
+            self.model.borrow_mut().relist();
+        }
+        let _ = self.act();
+        self.describe();
+        // Not during a self-test, which measures.
+        if self.self_test.is_none() {
+            self.check_folders();
+            self.look_after(false);
+            self.prepare_thumbnails(None);
+        }
+    }
+
+    /// Reads an edit back from disk, once everything has been written.
+    pub fn saved_edit(&self, photo: PhotoId) -> Result<Option<Settings>> {
+        let catalog = self.catalog.as_ref().context("there is no catalog")?;
+        catalog.wait();
+        Ok(catalog.edits()?.read(photo)?.map(|(edit, _)| edit.settings))
     }
 
     /// Shows a short message at the bottom of the window.
@@ -304,27 +401,14 @@ impl App {
     }
 
     pub(super) fn save_session(&mut self) {
-        let session = {
-            let model = self.model.borrow();
-            Session {
-                folder: model.folder.clone(),
-                photo: model.files.get(model.index).cloned(),
-                export: model.export.clone(),
-                panels: Some(session::Panels {
-                    left: model.left_tab,
-                    open: model.open_sections.clone(),
-                    tabs: model.tabs.clone(),
-                    closed_groups: model.closed_groups.clone(),
-                    light_theme: model.light_theme,
-                }),
-            }
-        };
+        let session = Session::of(&self.model.borrow());
         if let Err(e) = session.save(&self.data) {
             self.say(format!("{e:#}"), true);
         }
     }
 
-    /// Asks first if photos are still being exported.
+    /// Asks first if photos are still being exported. An import that is cut short
+    /// carries on the next time.
     pub fn may_quit(&self) -> bool {
         if !self.is_exporting() {
             return true;
@@ -342,11 +426,17 @@ impl App {
     /// Finishes and saves everything. Safe to call more than once.
     pub fn close(&mut self) {
         self.model.borrow_mut().let_go();
+        self.model.borrow_mut().finish_pending();
         let _ = self.act();
         self.read_export_options();
         self.save_session();
-        // Dropping the saver waits for the disk.
-        self.saver = None;
+        if self.sidecars_due.is_some() {
+            self.sidecars_due = Some(Instant::now());
+            self.write_sidecars();
+        }
+        // Dropping these waits for the disk.
+        self.sidecars = None;
+        self.catalog = None;
     }
 }
 
@@ -379,6 +469,10 @@ impl App {
                 self.import(std::slice::from_ref(path));
             }
             WindowEvent::DroppedFile(path) => self.open(path, None),
+            // Files may have changed while another app was in front.
+            WindowEvent::Focused(true) if self.checked_at.elapsed().as_secs() > 3 => {
+                self.check_folders();
+            }
             WindowEvent::PinchGesture { delta, .. } => {
                 self.model.borrow_mut().zoom_by(1.0 + *delta as f32);
             }
@@ -405,17 +499,24 @@ impl App {
     /// Shows the model's state in the interface.
     fn sync(&mut self) {
         self.inform();
+        if std::mem::take(&mut self.model.borrow_mut().wants_search) {
+            self.ui.set_filter_bar(true);
+            self.ui.invoke_find();
+        }
         let model = self.model.borrow();
+        if model.dialog == Some(crate::model::Dialog::Settings) {
+            self.panels.cache_bytes = self.cache.bytes();
+        }
         self.presenter.surround = if model.light_theme { 0.62 } else { 0.115 };
         self.panels.show(&self.ui, &model);
         let browsing = model.browse;
         drop(model);
+        self.show_small_histogram();
+        let activity = self.activity();
+        self.ui.set_activity(activity.as_ref().map_or("", |a| a.0.as_str()).into());
+        self.ui.set_activity_share(activity.map_or(0.0, |a| a.1));
 
-        let can_undo = self.model.borrow().can_undo_together();
-        self.status.take_if(|s| {
-            s.until.is_some_and(|t| t <= Instant::now())
-                || matches!(s.offer, Some(Offer::UndoTogether)) && !can_undo
-        });
+        self.status.take_if(|s| s.until.is_some_and(|t| t <= Instant::now()));
         let (text, is_problem, offer) = match &self.status {
             Some(s) => (s.text.as_str(), s.is_problem, s.offer.as_ref()),
             None => match browsing {
@@ -431,7 +532,6 @@ impl App {
         self.ui.set_status_button(
             match offer {
                 None => "",
-                Some(Offer::CancelExport) => "Cancel",
                 Some(Offer::ShowExported) => "Show file",
                 Some(_) => "Undo",
             }
@@ -449,6 +549,14 @@ impl App {
             self.ui.get_photo_height(),
         ]
         .map(|v| (v * scale).round())
+    }
+
+    fn show_histogram(&self, histogram: &Histogram) {
+        let adjust = self.ui.global::<ui::Adjust>();
+        adjust.set_histogram(colours::histogram(histogram));
+        let [shadows, highlights] = colours::clipped(histogram);
+        adjust.set_clips_shadows(shadows);
+        adjust.set_clips_highlights(highlights);
     }
 
     pub fn draw(&mut self) -> Result<()> {
@@ -469,7 +577,7 @@ impl App {
         self.ui_window.draw(&self.ui_texture)?;
 
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let measured = self.draw_photo(&mut encoder, size);
+        let measured = self.draw_photo(&mut encoder);
 
         // Taking the window's next image can wait for the display, so do it last.
         use wgpu::CurrentSurfaceTexture as Current;
@@ -483,11 +591,14 @@ impl App {
             _ => None,
         };
         if let Some(frame) = &frame {
+            let strip_rect = self.strip_rect();
+            let strip = self.thumbs.strip.as_ref().map(|t| Strip { texture: t, rect: strip_rect });
             self.presenter.render(
                 &mut encoder,
                 &self.photo_target.create_view(&Default::default()),
                 rect,
                 warnings,
+                strip,
                 &self.ui_texture.create_view(&Default::default()),
                 &frame.texture.create_view(&Default::default()),
             );
@@ -511,10 +622,14 @@ impl App {
 
     /// Records whatever the photo area should show. Returns whether a
     /// histogram measurement was recorded too.
-    fn draw_photo(&mut self, encoder: &mut wgpu::CommandEncoder, size: (u32, u32)) -> bool {
+    fn draw_photo(&mut self, encoder: &mut wgpu::CommandEncoder) -> bool {
         let model_cell = self.model.clone();
         let mut model = model_cell.borrow_mut();
-        if !std::mem::take(&mut model.dirty) {
+        let dirty = std::mem::take(&mut model.dirty);
+        if dirty || std::mem::take(&mut self.strip_due) {
+            self.draw_strip(encoder, &model);
+        }
+        if !dirty {
             return false;
         }
         let model = &mut *model;
@@ -526,13 +641,19 @@ impl App {
             pictures::draw_chart(&self.gpu, &self.photo_target, self.display);
             return false;
         }
-        if model.grid_view && !model.files.is_empty() {
-            let target = self.photo_target.create_view(&Default::default());
-            self.draw_grid(encoder, model, &target, size);
-            return self.measure_small(encoder, model);
+        match model.screen {
+            Screen::Grid | Screen::Import => {
+                self.draw_grid(encoder, model);
+                return false;
+            }
+            Screen::Survey => {
+                self.draw_survey(encoder, model);
+                return false;
+            }
+            Screen::Loupe | Screen::Compare | Screen::Develop => {}
         }
-        self.measured_small = None;
-        let entry = self.entries.get(&model.index);
+        let current = model.current();
+        let entry = self.open_file(model).and_then(|f| self.entries.get(&f));
         let photo = entry.and_then(|e| e.photo.as_deref());
         let (develop, target) = (&self.develop, &self.photo_target);
         if model.browse.is_some() {
@@ -546,9 +667,10 @@ impl App {
         if let (Some(photo), Some(placement)) = (photo, model.placement()) {
             let measured = if model.is_split() {
                 let other = match model.compare {
-                    Compare::Reference(index) => {
-                        let other = self.entries.get(&index).and_then(|e| e.photo.as_deref());
-                        other.map(|photo| (photo, model.settings_of(index)))
+                    Compare::Reference(id) => {
+                        let file = model.library.photo(id).map(|p| p.file);
+                        let other = file.and_then(|f| self.entries.get(&f)?.photo.as_deref());
+                        other.map(|photo| (photo, model.settings_of(id)))
                     }
                     _ => Some((photo, model.before())),
                 };
@@ -567,69 +689,21 @@ impl App {
             return recorded;
         }
         match entry.and_then(|e| e.preview.as_ref()) {
-            Some(preview) if !model.is_split() => {
+            Some((preview, None)) if !model.is_split() => {
                 let settings = model.settings();
                 develop.render_preview(encoder, preview, &settings, self.display, target);
+            }
+            // This one has everything applied to it, the crop included.
+            Some((preview, Some((id, look))))
+                if !model.is_split() && current == Some(*id) && model.look(*id) == *look =>
+            {
+                let plain = Settings::default();
+                develop.render_preview(encoder, preview, &plain, self.display, target);
             }
             // Nothing to show yet.
             _ => pictures::clear(encoder, target),
         }
         false
-    }
-
-    /// Measures the current photo for the histogram while the library shows, if
-    /// it has changed since the last time.
-    fn measure_small(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) -> bool {
-        let photo = self.entries.get(&model.index).and_then(|e| e.photo.as_deref());
-        let of = Some((model.index, model.settings()));
-        let Some(photo) = photo.filter(|_| self.measured_small != of) else { return false };
-        self.histogram_due = self.histogram.is_pending();
-        if self.histogram_due {
-            return false;
-        }
-        let small = self.pictures.draw_small(encoder, &self.develop, model, photo);
-        self.measured_small = of;
-        let size = (small.width(), small.height());
-        self.histogram.record(encoder, &small.create_view(&Default::default()), size)
-    }
-
-    fn draw_grid(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        model: &Model,
-        target: &wgpu::TextureView,
-        size: (u32, u32),
-    ) {
-        let layout = model.grid_layout();
-        let (count, scroll, height) = (model.grid_count, model.scroll, size.1 as f32);
-        // Room for what is visible and a screen either side, with a row to spare.
-        let screen = (height / (layout.cell.1 + layout.gap)).ceil() as u32 + 1;
-        // In steps, so that resizing the window rarely starts it again.
-        let needed = (screen * 3 * layout.columns as u32).next_multiple_of(48).min(256);
-        let grid = match self.grid.take() {
-            Some(grid) if grid.capacity() >= needed => self.grid.insert(grid),
-            _ => {
-                self.requested.clear();
-                self.grid.insert(ThumbnailGrid::new(&self.gpu, self.display, needed))
-            }
-        };
-        // Load what is visible first, then a screen either side.
-        let mut wanted: Vec<usize> = layout.visible(count, scroll, height).collect();
-        wanted.extend(layout.visible(count, scroll + height, height));
-        wanted.extend(layout.visible(count, scroll - height, height));
-        if wanted != self.requested {
-            let missing = wanted.iter().filter(|i| !grid.has(**i));
-            let files = &model.files;
-            let jobs = missing.map(|i| (*i, files[i % files.len()].clone())).collect();
-            self.loader.thumbnails(jobs);
-            self.requested = wanted;
-        }
-        let mark = |i: usize| Mark {
-            current: i == model.index,
-            selected: model.selection.contains(&i),
-            edited: model.is_edited(i),
-        };
-        self.blank_cells = grid.render(encoder, &layout, count, &mark, scroll, target, size);
     }
 
     fn show_timings(&mut self) {
@@ -640,8 +714,9 @@ impl App {
         }
         self.label_updated = Instant::now();
         let mut parts = Vec::new();
-        let index = self.model.borrow().index;
-        if let Some(entry) = self.entries.get(&index).filter(|e| e.photo.is_some()) {
+        let file = self.open_file(&self.model.borrow());
+        let entry = file.and_then(|f| self.entries.get(&f));
+        if let Some(entry) = entry.filter(|e| e.photo.is_some()) {
             parts.push(format!("RAW ready in {:.0} ms", entry.millis));
         }
         if let Some(latency) = latency {
@@ -658,28 +733,45 @@ impl App {
         slint::platform::update_timers_and_animations();
         while let Ok(message) = self.results.try_recv() {
             match message {
-                Message::Loaded(round, loaded) if round == self.loader.round() => {
-                    self.loaded(loaded);
-                }
-                Message::Loaded(..) => {}
+                Message::Loaded(loaded) => self.loaded(loaded),
                 Message::Exported(outcome) => self.exported(outcome),
+                Message::Import(id, event) => self.import_event(id, event),
+                Message::FolderRead(read) => self.folder_read(*read),
+                Message::FoldersChecked(missing) => {
+                    self.model.borrow_mut().folders_checked(missing);
+                }
+                Message::SearchDone(done) => self.search_done(*done),
+                Message::Sidecars(written) => self.sidecars_written(written),
                 Message::Problem(text) => self.say(text, true),
+                Message::Note(text) => self.say(text, false),
             }
         }
+        // A change to thousands of photos goes on while the window stays alive.
+        let more = {
+            let mut model = self.model.borrow_mut();
+            let start = Instant::now();
+            loop {
+                let more = model.work_through(8);
+                if !more || start.elapsed() > Duration::from_millis(8) {
+                    model.dirty |= more;
+                    break more;
+                }
+            }
+        };
         self.act()?;
         let detail_due = self.add_detail();
+        let photo_due = self.let_photo_go();
+        let sidecars_due = self.write_sidecars();
         if let Some(histogram) = self.histogram.poll() {
-            let adjust = self.ui.global::<ui::Adjust>();
-            adjust.set_histogram(colours::histogram(&histogram));
-            let [shadows, highlights] = colours::clipped(&histogram);
-            adjust.set_clips_shadows(shadows);
-            adjust.set_clips_highlights(highlights);
+            if self.model.borrow().screen.shows_photo() {
+                self.show_histogram(&histogram);
+            }
             if std::mem::take(&mut self.histogram_due) {
                 self.model.borrow_mut().dirty = true;
             }
         }
-        if self.photo_ready()
-            && self.neighbours_ready()
+        if !self.is_reading()
+            && !self.model.borrow().photos.is_empty()
             && let Some(folder) = self.self_test.take()
         {
             selftest::run(self, &folder)?;
@@ -687,6 +779,7 @@ impl App {
         }
         self.sync();
         if self.model.borrow().dirty
+            || self.strip_due
             || self.ui_window.needs_redraw()
             || self.ui_window.is_animating()
         {
@@ -696,6 +789,10 @@ impl App {
         let wait = [
             slint::platform::duration_until_next_timer_update(),
             detail_due,
+            photo_due,
+            sidecars_due,
+            more.then_some(Duration::ZERO),
+            self.list_due(),
             status_ends.map(|t| t.saturating_duration_since(Instant::now())),
             self.histogram.is_pending().then_some(Duration::from_millis(4)),
         ];
@@ -726,6 +823,7 @@ impl App {
             &self.photo_target.create_view(&Default::default()),
             self.photo_rect(),
             self.model.borrow().warnings(),
+            self.thumbs.strip.as_ref().map(|t| Strip { texture: t, rect: self.strip_rect() }),
             &self.ui_texture.create_view(&Default::default()),
             &target.create_view(&Default::default()),
         );

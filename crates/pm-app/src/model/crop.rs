@@ -44,7 +44,7 @@ impl Model {
             self.tool = Tool::None;
         } else if let (Some(photo), true) = (self.photo_size(), self.can_edit()) {
             self.finish_drag();
-            self.grid_view = false;
+            self.show_screen(super::Screen::Develop);
             self.browse = None;
             self.compare = super::Compare::Nothing;
             let before = self.settings();

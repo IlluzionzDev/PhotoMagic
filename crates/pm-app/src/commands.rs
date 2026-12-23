@@ -8,8 +8,23 @@ use std::path::Path;
 use anyhow::Result;
 use slint::platform::Key;
 
+/// Where a shortcut works. The same key can do one thing in the library and
+/// another in Develop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Anywhere,
+    Library,
+    Develop,
+}
+
+impl Place {
+    fn overlaps(self, other: Self) -> bool {
+        self == other || self == Self::Anywhere || other == Self::Anywhere
+    }
+}
+
 macro_rules! commands {
-    ($($name:ident $menu:literal $label:literal [$($keys:literal),*];)+) => {
+    ($($name:ident $menu:literal $label:literal [$($keys:literal),*] $($place:ident)?;)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Command { $($name),+ }
 
@@ -30,16 +45,30 @@ macro_rules! commands {
                 match self { $(Self::$name => stringify!($name)),+ }
             }
 
+            pub fn place(self) -> Place {
+                match self { $(Self::$name => commands!(@ $($place)?)),+ }
+            }
+
             fn usual_keys(self) -> &'static [&'static str] {
                 match self { $(Self::$name => &[$($keys),*]),+ }
             }
         }
     };
+    (@) => { Place::Anywhere };
+    (@ $place:ident) => { Place::$place };
 }
 
 commands! {
     OpenFolder "File" "Open Folder…" ["Cmd+O"];
+    Import "File" "Import Photos…" ["Cmd+Shift+I"];
+    NewCollection "File" "New Collection…" ["Cmd+N"] Library;
+    NewSmartCollection "File" "New Smart Collection…" [];
+    NewCollectionSet "File" "New Collection Set…" [];
+    ShowInFolder "File" "Show File in Its Folder" ["Cmd+R"];
+    SaveMetadata "File" "Save Notes and Edits to XMP Files" ["Cmd+S"];
     ImportPresets "File" "Import Presets and Profiles…" [];
+    SmartPreviews "File" "Make Smart Previews" [];
+    Settings "File" "Settings…" ["Cmd+,"];
     Export "File" "Export…" ["Cmd+Shift+E"];
     ExportAgain "File" "Export with Last Settings" ["Cmd+Alt+Shift+E"];
 
@@ -52,11 +81,42 @@ commands! {
     AutoSync "Edit" "Auto Sync" ["Cmd+Alt+Shift+A"];
     SelectAll "Edit" "Select All Photos" ["Cmd+A"];
     SelectNone "Edit" "Select Only This Photo" ["Cmd+D"];
+    Find "Edit" "Find Photos…" ["Cmd+F"];
+    Filters "Edit" "Filters On or Off" ["Cmd+L"];
     Palette "Edit" "Find a Command…" ["Cmd+Shift+P"];
     Shortcuts "Edit" "Keyboard Shortcuts…" ["Cmd+/"];
 
     PreviousPhoto "Photo" "Previous Photo" ["Left"];
     NextPhoto "Photo" "Next Photo" ["Right"];
+    FirstPhoto "Photo" "First Photo" ["Home"];
+    LastPhoto "Photo" "Last Photo" ["End"];
+    PageUp "Photo" "Up One Screen" ["PageUp"] Library;
+    PageDown "Photo" "Down One Screen" ["PageDown"] Library;
+    Stars0 "Rate" "No Stars" ["0"];
+    Stars1 "Rate" "1 Star" ["1"];
+    Stars2 "Rate" "2 Stars" ["2"];
+    Stars3 "Rate" "3 Stars" ["3"];
+    Stars4 "Rate" "4 Stars" ["4"];
+    Stars5 "Rate" "5 Stars" ["5"];
+    Pick "Rate" "Pick" ["P"];
+    Unflag "Rate" "Remove Flag" ["U"];
+    Reject "Rate" "Reject" ["X"];
+    Red "Rate" "Red Label" ["6"];
+    Yellow "Rate" "Yellow Label" ["7"];
+    Green "Rate" "Green Label" ["8"];
+    Blue "Rate" "Blue Label" ["9"];
+    Purple "Rate" "Purple Label" [];
+    AutoAdvance "Rate" "Move On After Rating" [];
+    Keywords "Photo" "Add Keywords…" ["Cmd+K"];
+    Collect "Photo" "Add to or Remove from Target Collection" ["B"];
+    VirtualCopy "Photo" "Make Virtual Copy" ["Cmd+'"];
+    Stack "Photo" "Stack Selected Photos" ["Cmd+G"];
+    Unstack "Photo" "Unstack" ["Cmd+Shift+G"];
+    ToggleStack "Photo" "Open or Close Stack" ["S"] Library;
+    TopOfStack "Photo" "Move to Top of Stack" ["Shift+S"] Library;
+    StackByTime "Photo" "Stack by Capture Time…" [];
+    RemovePhotos "Photo" "Remove from Library or Collection" ["Backspace", "Delete"] Library;
+    RemoveRejected "Photo" "Remove Rejected Photos…" ["Cmd+Backspace"];
     Crop "Photo" "Crop and Straighten" ["R"];
     PickWhite "Photo" "Pick White Balance" ["W"];
     AutoTone "Photo" "Auto Tone" ["Cmd+U"];
@@ -68,7 +128,7 @@ commands! {
     Reset "Photo" "Reset All Edits" ["Cmd+Shift+R"];
 
     NewPreset "Presets" "New Preset…" ["Cmd+Shift+N"];
-    NewSnapshot "Presets" "New Snapshot" ["Cmd+N"];
+    NewSnapshot "Presets" "New Snapshot" ["Cmd+N"] Develop;
     BrowsePresets "Presets" "Browse Presets" ["Cmd+Shift+B"];
     BrowseProfiles "Presets" "Browse Profiles" [];
     Favourite1 "Presets" "Favourite Preset 1" ["Alt+1"];
@@ -81,12 +141,21 @@ commands! {
     Favourite8 "Presets" "Favourite Preset 8" ["Alt+8"];
     Favourite9 "Presets" "Favourite Preset 9" ["Alt+9"];
 
-    Library "View" "Library" ["G"];
-    Develop "View" "Develop" ["D", "E"];
-    Before "View" "Show Before" ["\\"];
+    Library "View" "Grid" ["G"];
+    Loupe "View" "One Photo" ["E"];
+    CompareTwo "View" "Compare Two Photos" ["C"];
+    Survey "View" "Compare Selected Photos" ["N"];
+    Develop "View" "Develop" ["D"];
+    FilterBar "View" "Filter Bar" ["\\"] Library;
+    ThumbnailMarks "View" "Stars and Flags on Thumbnails" ["J"] Library;
+    LargerThumbnails "View" "Larger Thumbnails" ["="] Library;
+    SmallerThumbnails "View" "Smaller Thumbnails" ["-"] Library;
+    Filmstrip "View" "Filmstrip" ["F6"];
+    PhotoInfo "View" "Photo Information" ["I"];
+    Before "View" "Show Before" ["\\"] Develop;
     SideBySide "View" "Before and After Side by Side" ["Y"];
     Reference "View" "Compare with a Reference Photo" ["Shift+R"];
-    Clipping "View" "Show Clipping" ["J"];
+    Clipping "View" "Show Clipping" ["J"] Develop;
     Zoom "View" "Zoom to 100% and Back" ["Z", "Space"];
     ZoomIn "View" "Zoom In" ["Cmd+=", "Cmd+Shift+="];
     ZoomOut "View" "Zoom Out" ["Cmd+-"];
@@ -94,7 +163,7 @@ commands! {
     FullScreen "View" "Full Screen" ["F"];
     SidePanels "View" "Hide or Show Side Panels" ["Tab"];
     AllPanels "View" "Hide or Show All Panels" ["Shift+Tab"];
-    FolderPanel "View" "Folders Panel" ["Cmd+Alt+1"];
+    FolderPanel "View" "Library Panel" ["Cmd+Alt+1"];
     PresetPanel "View" "Presets Panel" ["Cmd+Alt+2"];
     HistoryPanel "View" "History Panel" ["Cmd+Alt+3"];
     Theme "View" "Lighter or Darker Surroundings" [];
@@ -113,6 +182,24 @@ impl Command {
         Self::ALL.iter().copied().find(|c| c.id() == id)
     }
 
+    /// Rating, flagging and labelling.
+    pub fn is_culling(self) -> bool {
+        self.menu() == "Rate" && self != Self::AutoAdvance
+    }
+
+    pub fn works_while_importing(self) -> bool {
+        matches!(
+            self,
+            Self::Palette
+                | Self::Shortcuts
+                | Self::FullScreen
+                | Self::Theme
+                | Self::Library
+                | Self::OpenFolder
+                | Self::Import
+        )
+    }
+
     /// Whether holding its key down should keep doing it.
     pub fn repeats(self) -> bool {
         matches!(
@@ -121,12 +208,18 @@ impl Command {
                 | Self::Redo
                 | Self::PreviousPhoto
                 | Self::NextPhoto
+                | Self::FirstPhoto
+                | Self::LastPhoto
+                | Self::PageUp
+                | Self::PageDown
                 | Self::NextSlider
                 | Self::PreviousSlider
                 | Self::Increase
                 | Self::IncreaseMore
                 | Self::Decrease
                 | Self::DecreaseMore
+                | Self::LargerThumbnails
+                | Self::SmallerThumbnails
         )
     }
 
@@ -151,7 +244,7 @@ pub struct Shortcut {
     pub shift: bool,
 }
 
-const NAMED: [(&str, Key); 9] = [
+const NAMED: [(&str, Key); 17] = [
     ("left", Key::LeftArrow),
     ("right", Key::RightArrow),
     ("up", Key::UpArrow),
@@ -161,6 +254,14 @@ const NAMED: [(&str, Key); 9] = [
     ("escape", Key::Escape),
     ("backspace", Key::Backspace),
     ("delete", Key::Delete),
+    ("home", Key::Home),
+    ("end", Key::End),
+    ("pageup", Key::PageUp),
+    ("pagedown", Key::PageDown),
+    ("f2", Key::F2),
+    ("f5", Key::F5),
+    ("f6", Key::F6),
+    ("f7", Key::F7),
 ];
 
 impl Shortcut {
@@ -293,8 +394,9 @@ impl Keymap {
         &self.keys[command as usize]
     }
 
-    pub fn find(&self, shortcut: &Shortcut) -> Option<Command> {
-        Command::ALL.iter().copied().find(|c| self.keys(*c).contains(shortcut))
+    pub fn find(&self, shortcut: &Shortcut, place: Place) -> Option<Command> {
+        let suits = |c: &Command| c.place().overlaps(place) && self.keys(*c).contains(shortcut);
+        Command::ALL.iter().copied().find(suits)
     }
 
     /// The keys of a command as people would read them, or nothing.
@@ -305,8 +407,10 @@ impl Keymap {
 
     /// Gives a command one new shortcut, taking it away from any other.
     pub fn assign(&mut self, command: Command, shortcut: Shortcut) {
-        for keys in &mut self.keys {
-            keys.retain(|k| *k != shortcut);
+        for (other, keys) in Command::ALL.iter().zip(&mut self.keys) {
+            if other.place().overlaps(command.place()) {
+                keys.retain(|k| *k != shortcut);
+            }
         }
         self.keys[command as usize] = vec![shortcut];
     }
@@ -331,8 +435,10 @@ impl Keymap {
     /// Goes back to the usual keys, taking them from whatever has them now.
     pub fn restore(&mut self, command: Command) {
         let keys = usual(command);
-        for others in &mut self.keys {
-            others.retain(|k| !keys.contains(k));
+        for (other, others) in Command::ALL.iter().zip(&mut self.keys) {
+            if other.place().overlaps(command.place()) {
+                others.retain(|k| !keys.contains(k));
+            }
         }
         self.keys[command as usize] = keys;
     }
@@ -361,14 +467,18 @@ mod tests {
         for command in Command::ALL {
             assert_eq!(usual(*command).len(), command.usual_keys().len(), "{command:?}");
             for key in usual(*command) {
-                let twice = seen.iter().find(|(k, _)| *k == key);
+                let overlaps = |c: &Command| c.place().overlaps(command.place());
+                let twice = seen.iter().find(|(k, c)| *k == key && overlaps(c));
                 assert!(twice.is_none(), "{key} is used by {command:?} and {twice:?}");
                 seen.push((key, *command));
             }
         }
         let map = Keymap::default();
         let undo = Shortcut::pressed("z", true, false, false).unwrap();
-        assert_eq!(map.find(&undo), Some(Command::Undo));
+        assert_eq!(map.find(&undo, Place::Library), Some(Command::Undo));
+        let slash = Shortcut::parse("\\").unwrap();
+        assert_eq!(map.find(&slash, Place::Library), Some(Command::FilterBar));
+        assert_eq!(map.find(&slash, Place::Develop), Some(Command::Before));
         assert_eq!(Command::Favourite9.favourite(), Some(8));
         assert_eq!(Command::Library.favourite(), None);
     }
@@ -390,12 +500,12 @@ mod tests {
         let mut map = Keymap::default();
         let key = Shortcut::parse("R").unwrap();
         map.assign(Command::AutoTone, key.clone());
-        assert_eq!(map.find(&key), Some(Command::AutoTone));
+        assert_eq!(map.find(&key, Place::Develop), Some(Command::AutoTone));
         assert!(map.keys(Command::Crop).is_empty());
         map.save(&path).unwrap();
         assert_eq!(Keymap::load(&path), map);
         map.restore(Command::Crop);
-        assert_eq!(map.find(&key), Some(Command::Crop));
+        assert_eq!(map.find(&key, Place::Develop), Some(Command::Crop));
         std::fs::write(&path, "{ half").unwrap();
         assert_eq!(Keymap::load(&path), Keymap::default());
         std::fs::remove_file(path).unwrap();

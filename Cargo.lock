@@ -3917,6 +3917,7 @@ dependencies = [
  "i-slint-core",
  "image",
  "muda 0.22.3",
+ "objc2-foundation 0.3.2",
  "pm-catalog",
  "pm-edit",
  "pm-engine",

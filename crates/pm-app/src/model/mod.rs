@@ -2,8 +2,11 @@
 //! anything slow is handed over as an [`Action`].
 
 mod crop;
+mod details;
 mod dialogs;
+mod import;
 mod input;
+mod library;
 mod presets;
 mod rows;
 mod sections;
@@ -11,12 +14,15 @@ mod sections;
 mod tests;
 mod view;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use pm_catalog::{Edit, PhotoId, SaveRequest};
+use pm_catalog::{
+    CollectionId, Edit, ImportPlan, InStack, KeywordId, Library, PhotoId, Query, Rules, look_of,
+};
 use pm_edit::{Group, History, Patch, Settings, Snapshot, Warp, WhiteBalance};
 use pm_engine::Warnings;
 use pm_export::ExportOptions;
@@ -26,10 +32,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::Keymap;
 pub use crop::{CropTool, RATIOS};
+pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::Item;
 use dialogs::{Palette, ShortcutEditor};
-pub use input::Held;
-use presets::{Applied, Preview, Together};
+pub use import::{Candidate, ImportFolder, ImportScreen};
+pub use input::{FOOTER, FRAME, Held, STRIP};
+use library::{Done, Log};
+pub use library::{MOST_SURVEYED, Screen, keyword_paths};
+use presets::{Applied, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
 use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
@@ -40,17 +50,27 @@ pub use view::Compare;
 #[derive(Debug, PartialEq)]
 pub enum Action {
     ChooseFolder,
-    /// A row of the folder panel was clicked.
-    OpenRow(usize),
     Show(usize),
-    /// The library opened or closed, or a reference photo was chosen.
+    /// Another screen, or a different photo to compare with.
     ViewChanged,
+    /// See whether anything in a folder has changed on disk.
+    CheckFolder(PathBuf),
+    /// Look for a memory card to import from.
+    FindCard,
+    ChooseImportFolder(ImportFolder),
+    /// Find the photos in a folder that could be imported.
+    LookIn(PathBuf),
+    StartImport(Box<ImportPlan>),
+    /// Write ratings, keywords, edits and so on into sidecars.
+    SaveMetadata(Vec<PhotoId>),
+    MakeSmartPreviews(Vec<PhotoId>),
+    /// Move the files themselves to the bin.
+    DeleteFiles(Vec<PhotoId>),
+    ShowInFolder(PathBuf),
+    /// A folder is not where it was. Ask where it is now.
+    FindFolder(PathBuf),
     MoveWindow,
     FullScreen,
-    /// A photo has a new finished change.
-    Save(Box<SaveRequest>),
-    /// These photos have changes waiting for their edits to be read.
-    ReadEdits(Vec<usize>),
     /// Make this spot of the corrected photo neutral grey.
     PickNeutral([f32; 2]),
     PickColour([f32; 2]),
@@ -78,12 +98,21 @@ pub enum Action {
 
     ChooseExportFolder,
     Export(ExportScope),
-    ExportPhoto(usize),
+    ExportPhoto(PhotoId),
+    /// Stop whatever is going on in the background.
+    StopActivity,
+    /// A choice in the settings has changed.
+    SettingsChanged,
+    /// Make a backup of the catalog now.
+    BackUp,
+    ShowCatalog,
     /// A short message, perhaps with something to do about it.
     Say {
         text: String,
         offer: Option<Offer>,
     },
+    /// The same for something that went wrong.
+    Warn(String),
     /// The button next to the message was clicked.
     TakeOffer,
 }
@@ -91,11 +120,10 @@ pub enum Action {
 /// What the button next to a message does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Offer {
-    /// Take back a change to several photos.
-    UndoTogether,
-    PutBackSnapshot(usize, Box<Snapshot>),
+    /// Take back whatever was done last.
+    UndoLast,
+    PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
     PutBackPreset(Box<Entry>),
-    CancelExport,
     ShowExported,
 }
 
@@ -107,15 +135,15 @@ pub enum ExportScope {
 }
 
 /// What presets may depend on.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Shot {
     pub camera: String,
     pub iso: Option<u32>,
 }
 
 /// One photo's edit, kept with its undo history for as long as the app runs.
+#[derive(Clone, Debug)]
 pub struct Document {
-    pub id: PhotoId,
     pub history: History,
     pub snapshots: Vec<Snapshot>,
     /// Before anything was changed: the standard look, or the default preset
@@ -124,15 +152,8 @@ pub struct Document {
     pub shot: Shot,
 }
 
-/// What is known about a photo's edit after reading it from disk.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedEdit {
-    pub id: PhotoId,
-    /// `None` if it was never edited.
-    pub edit: Option<Edit>,
-    pub history: Option<History>,
-    pub shot: Shot,
-}
+/// Reads a photo's saved edit and the steps that led to it.
+pub type ReadEdit = Box<dyn Fn(PhotoId) -> anyhow::Result<Option<(Edit, Option<History>)>>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Tool {
@@ -156,30 +177,59 @@ pub enum Dialog {
     RenamePreset(String),
     ImportReport(ImportReport),
     Export,
+    /// A collection to make or rename, or a set of them.
+    Collection {
+        id: Option<CollectionId>,
+        is_set: bool,
+    },
+    /// A smart collection, whose rules are in `Model::rules`.
+    Rules(Option<CollectionId>),
+    Keywords,
+    Keyword(KeywordId),
+    RemoveRejected,
+    /// What an import could not do.
+    Report(String, Vec<String>),
+    Settings,
 }
 
 /// Which list is shown on the left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeftTab {
     #[default]
-    Folders,
+    #[serde(alias = "Folders")]
+    Library,
     Presets,
     History,
 }
 
 pub struct Model {
-    pub files: Vec<PathBuf>,
-    pub folder: Option<PathBuf>,
+    pub library: Library,
+    /// The photos being shown, in order. `index` and `selection` are places in
+    /// this list.
+    pub photos: Vec<PhotoId>,
+    pub stacks: HashMap<PhotoId, InStack>,
+    /// How many there would be without the filter.
+    pub unfiltered: usize,
+    /// What the list was made from.
+    pub query: Query,
+    pub filter_on: bool,
+    /// The state of the library when it was last listed.
+    listed: u64,
     pub index: usize,
     /// The photo shown before this one.
-    previous: Option<usize>,
+    previous: Option<PhotoId>,
     /// Which way the user last moved, for loading ahead.
     pub direction: isize,
-    pub documents: HashMap<usize, Document>,
-    /// Edits from folders visited earlier, so undo still works on return.
-    earlier: HashMap<PhotoId, Document>,
+    /// Edits that have been needed since the app started.
+    pub documents: HashMap<PhotoId, Document>,
+    /// Edits that cannot be read, and why.
+    pub locked: HashMap<PhotoId, String>,
+    read_edit: ReadEdit,
+    /// How photos look before they are edited, by camera and ISO.
+    start_looks: RefCell<HashMap<Shot, u64>>,
     /// Always includes the current photo.
     pub selection: BTreeSet<usize>,
+    log: Log,
 
     /// The camera's white balance, once the RAW has been decoded.
     pub as_shot: Option<WhiteBalance>,
@@ -226,9 +276,28 @@ pub struct Model {
     copied: Option<Patch>,
     pub copy_groups: Vec<Group>,
     pub auto_sync: bool,
-    /// Waiting for a photo's edit to be read from disk.
-    pending: HashMap<usize, Vec<Change>>,
-    together: Together,
+    /// Changes to many photos, done a few at a time.
+    pending: VecDeque<(PhotoId, Change)>,
+
+    /// Move on after rating or flagging a photo.
+    pub auto_advance: bool,
+    /// Put the selected photos into a new collection.
+    pub collect_selected: bool,
+    /// The rules being written for a smart collection.
+    pub rules: Rules,
+    pub keyword_search: String,
+    /// The last one used comes first.
+    pub recent_keywords: Vec<KeywordId>,
+    pub draft: Option<Draft>,
+    /// Folders whose contents are listed on the left, and sets that are closed.
+    pub open_folders: BTreeSet<PathBuf>,
+    pub closed_sets: BTreeSet<CollectionId>,
+    /// Parts of the details panel that are closed, by number.
+    pub closed_details: BTreeSet<usize>,
+    /// Folders that are not there, perhaps on a drive that is not connected.
+    pub missing_folders: Vec<PathBuf>,
+    /// Goes up when the list on the left has to be made again.
+    pub shelf: u64,
 
     pub dialog: Option<Dialog>,
     pub chosen_groups: Vec<Group>,
@@ -243,14 +312,27 @@ pub struct Model {
     pub bars: bool,
     pub light_theme: bool,
 
-    pub grid_view: bool,
+    pub screen: Screen,
     pub scroll: f32,
-    /// Grid length. Normally the file count; the self-test repeats files.
-    pub grid_count: usize,
+    /// How far the small pictures were moved away from the current one.
+    strip_scroll: f32,
+    /// The search field should get the keyboard.
+    pub wants_search: bool,
+    /// The width of thumbnails in the grid, in interface units.
+    pub thumb_size: f32,
+    /// Show stars, flags and labels around thumbnails.
+    pub thumb_marks: bool,
+    pub filter_bar: bool,
+    /// Lists of cameras, dates and so on under the filter bar.
+    pub filter_columns: bool,
+    pub filmstrip: bool,
+    /// What the photo is and how it was taken, on top of it.
+    pub show_info: bool,
     /// Show a colour chart instead of photos.
     pub chart: bool,
 
     pub export: ExportOptions,
+    pub import: ImportScreen,
 
     pub actions: Vec<Action>,
     /// Physical pixels per interface unit on the current display.
@@ -262,15 +344,29 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(presets: PresetLibrary, profiles: Arc<ProfileLibrary>, keymap: Keymap) -> Self {
+    pub fn new(
+        presets: PresetLibrary,
+        profiles: Arc<ProfileLibrary>,
+        keymap: Keymap,
+        library: Library,
+        read_edit: ReadEdit,
+    ) -> Self {
         Self {
-            files: Vec::new(),
-            folder: None,
+            library,
+            read_edit,
+            photos: Vec::new(),
+            stacks: HashMap::new(),
+            unfiltered: 0,
+            query: Query { subfolders: true, ..Query::default() },
+            filter_on: true,
+            listed: 0,
+            locked: HashMap::new(),
+            start_looks: RefCell::default(),
+            log: Log::default(),
             index: 0,
             previous: None,
             direction: 1,
             documents: HashMap::new(),
-            earlier: HashMap::new(),
             selection: [0].into(),
             as_shot: None,
             frame: None,
@@ -305,8 +401,18 @@ impl Model {
             copied: None,
             copy_groups: Group::ALL.into_iter().filter(|g| g.suits_other_photos()).collect(),
             auto_sync: false,
-            pending: HashMap::new(),
-            together: Together::default(),
+            pending: VecDeque::new(),
+            auto_advance: false,
+            collect_selected: true,
+            rules: Rules::default(),
+            keyword_search: String::new(),
+            recent_keywords: Vec::new(),
+            draft: None,
+            open_folders: BTreeSet::new(),
+            closed_sets: BTreeSet::new(),
+            closed_details: BTreeSet::new(),
+            missing_folders: Vec::new(),
+            shelf: 0,
             dialog: None,
             chosen_groups: Vec::new(),
             adapt_to_iso: false,
@@ -317,11 +423,19 @@ impl Model {
             side_panels: true,
             bars: true,
             light_theme: false,
-            grid_view: false,
+            screen: Screen::default(),
             scroll: 0.0,
-            grid_count: 0,
+            strip_scroll: 0.0,
+            wants_search: false,
+            thumb_size: 170.0,
+            thumb_marks: true,
+            filter_bar: false,
+            filter_columns: false,
+            filmstrip: true,
+            show_info: false,
             chart: false,
             export: ExportOptions::default(),
+            import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,
             area: (1.0, 1.0),
@@ -330,68 +444,29 @@ impl Model {
     }
 }
 
-// Folders, photos and edits.
+// Photos and edits.
 impl Model {
-    pub fn open(&mut self, folder: Option<PathBuf>, files: Vec<PathBuf>) {
-        self.finish_drag();
-        let finished = self.documents.drain().map(|(_, d)| (d.id.clone(), d));
-        self.earlier.extend(finished);
-        self.pending.clear();
-        self.together = Together::default();
-        self.previous = None;
-        self.compare = Compare::Nothing;
-        self.grid_count = files.len();
-        (self.folder, self.files) = (folder, files);
-        self.index = 0;
-        self.selection = [0].into();
-        self.scroll = 0.0;
-        self.leave_photo();
-    }
-
-    /// Adds a photo's saved edit, and any changes that were waiting for it. One
-    /// already in memory is newer, so it stays.
-    pub fn add_document(&mut self, index: usize, saved: SavedEdit) {
-        if !self.documents.contains_key(&index) {
-            let document = self.earlier.remove(&saved.id).unwrap_or_else(|| {
-                let start = self.start_for(&saved.shot);
-                let mut history = History::new("Original", start.clone());
-                let Edit { settings, snapshots } = saved
-                    .edit
-                    .unwrap_or_else(|| Edit { settings: start.clone(), snapshots: Vec::new() });
-                history.now = settings;
-                history.commit("Earlier edit", "", false);
-                Document {
-                    id: saved.id,
-                    history: saved.history.unwrap_or(history),
-                    snapshots,
-                    start,
-                    shot: saved.shot,
-                }
-            });
-            self.documents.insert(index, document);
-        }
-        for change in self.pending.remove(&index).unwrap_or_default() {
-            self.change_one(index, &change);
-        }
-        self.dirty = true;
-    }
-
     /// Called when a different photo is about to be shown.
     pub fn show(&mut self, index: usize) {
         self.direction = if index < self.index { -1 } else { 1 };
         self.leave_photo();
-        if index != self.index {
-            self.previous = Some(self.index);
+        let before = self.current();
+        self.strip_scroll = 0.0;
+        self.index = index.min(self.photos.len().saturating_sub(1));
+        if before != self.current() {
+            self.previous = before;
         }
-        self.index = index;
-        if !self.selection.contains(&index) {
-            self.selection = [index].into();
+        if !self.selection.contains(&self.index) {
+            self.selection = [self.index].into();
+        }
+        if let Some(id) = self.current() {
+            self.load_document(id);
         }
     }
 
     /// Called once a new photo is showing.
     pub fn shown_now(&mut self) {
-        if self.grid_view {
+        if self.screen == Screen::Grid {
             self.reveal_current();
         }
     }
@@ -411,7 +486,12 @@ impl Model {
     }
 
     fn document(&mut self) -> Option<&mut Document> {
-        self.documents.get_mut(&self.index)
+        self.documents.get_mut(&self.current()?)
+    }
+
+    /// The current photo's edit.
+    pub fn open_document(&self) -> Option<&Document> {
+        self.documents.get(&self.current()?)
     }
 
     pub fn toggle_warning(&mut self, highlights: bool) {
@@ -422,32 +502,25 @@ impl Model {
     }
 
     pub fn can_edit(&self) -> bool {
-        self.documents.contains_key(&self.index)
+        self.open_document().is_some()
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings_of(self.index)
+        self.open_document().map(|d| d.history.now.clone()).unwrap_or_default()
     }
 
-    pub fn settings_of(&self, index: usize) -> Settings {
-        self.documents.get(&index).map(|d| d.history.now.clone()).unwrap_or_default()
+    pub fn settings_of(&self, id: PhotoId) -> Settings {
+        self.documents.get(&id).map(|d| d.history.now.clone()).unwrap_or_default()
     }
 
     /// The photo before anything was changed.
     fn start(&self) -> Settings {
-        self.documents.get(&self.index).map(|d| d.start.clone()).unwrap_or_default()
-    }
-
-    pub fn is_edited(&self, index: usize) -> bool {
-        self.documents.get(&index).is_some_and(|d| d.history.now != d.start)
+        self.open_document().map(|d| d.start.clone()).unwrap_or_default()
     }
 
     /// Edited photos in the order they appear.
-    pub fn edited(&self) -> Vec<usize> {
-        let mut edited: Vec<_> =
-            self.documents.keys().copied().filter(|i| self.is_edited(*i)).collect();
-        edited.sort_unstable();
-        edited
+    pub fn edited(&self) -> Vec<PhotoId> {
+        self.photos.iter().copied().filter(|id| self.is_edited(*id)).collect()
     }
 
     /// Changes the current photo without finishing the step.
@@ -461,24 +534,27 @@ impl Model {
 
     /// Finishes a step: it can now be undone, and is saved.
     pub fn commit(&mut self, label: &str, detail: &str, merge: bool) {
-        let index = self.index;
+        self.finish_pending();
+        let Some(id) = self.current() else { return };
         let Some(history) = self.document().map(|d| &mut d.history) else { return };
         let before = history.steps()[history.position()].settings.clone();
+        let steps = history.position();
         if history.commit(label, detail, merge) {
-            self.together.is_latest = false;
-            self.save(index);
+            // A nudge that joined the step before it undoes along with that.
+            if history.position() != steps {
+                self.log.add(Done::Edit(id));
+            }
+            self.save(id);
             self.sync_change(&before, label);
         }
     }
 
-    fn save(&mut self, index: usize) {
-        if let (Some(d), Some(photo)) = (self.documents.get(&index), self.files.get(index)) {
-            self.actions.push(Action::Save(Box::new(SaveRequest {
-                id: d.id.clone(),
-                photo: photo.clone(),
-                edit: Edit { settings: d.history.now.clone(), snapshots: d.snapshots.clone() },
-                history: d.history.to_record(),
-            })));
+    /// Hands a photo's edit over to be written.
+    fn save(&mut self, id: PhotoId) {
+        if let Some(d) = self.documents.get(&id) {
+            let look = look_of(&d.history.now);
+            let edit = Edit { settings: d.history.now.clone(), snapshots: d.snapshots.clone() };
+            self.library.save_edit(id, look, edit, d.history.to_record());
         }
     }
 
@@ -515,30 +591,7 @@ impl Model {
     /// The mouse button came up, wherever it is.
     pub fn let_go(&mut self) {
         self.finish_drag();
-    }
-
-    pub fn undo(&mut self) {
-        self.finish_drag();
-        if !self.retrace_together(false) {
-            self.retrace(History::undo);
-        }
-    }
-
-    pub fn redo(&mut self) {
-        self.finish_drag();
-        if !self.retrace_together(true) {
-            self.retrace(History::redo);
-        }
-    }
-
-    fn retrace(&mut self, step: impl FnOnce(&mut History) -> bool) {
-        self.finish_drag();
-        self.end_preview();
-        let index = self.index;
-        if self.document().is_some_and(|d| step(&mut d.history)) {
-            self.save(index);
-            self.dirty = true;
-        }
+        self.finish_draft();
     }
 
     pub fn reset(&mut self) {
@@ -555,16 +608,15 @@ impl Model {
     }
 
     /// Shows a short message at the bottom of the window.
-    fn say(&mut self, text: impl Into<String>) {
+    pub fn say(&mut self, text: impl Into<String>) {
         self.actions.push(Action::Say { text: text.into(), offer: None });
     }
 
     /// Exports photos, reading the edits of any that have not been opened yet.
     pub fn export_photos(&mut self, scope: ExportScope) {
         let photos = match scope {
-            ExportScope::ThisPhoto if self.can_edit() => vec![self.index],
-            ExportScope::ThisPhoto => Vec::new(),
-            ExportScope::SelectedPhotos => self.selection.iter().copied().collect(),
+            ExportScope::ThisPhoto => self.current().into_iter().collect(),
+            ExportScope::SelectedPhotos => self.selected(),
             ExportScope::EditedPhotos => self.edited(),
         };
         self.change_many(&photos, &Change::Export);

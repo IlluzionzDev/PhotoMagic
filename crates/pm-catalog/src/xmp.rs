@@ -100,13 +100,16 @@ impl Notes {
             .or_else(|| Label::ALL.get(colour? + 1).copied());
 
         let paths = all(LR, "hierarchicalSubject").into_iter();
-        let mut keywords: Vec<Vec<String>> = paths
-            .map(|p| p.split('|').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect())
-            // darktable notes things for itself this way.
-            .filter(|p: &Vec<String>| p.first().is_some_and(|n| n != "darktable"))
-            .collect();
+        let split = |p: String| -> Vec<String> {
+            p.split('|').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect()
+        };
+        let paths = paths.map(split).filter(|p| !p.is_empty());
+        // darktable notes things for itself this way, such as which photos it has
+        // exported. It then lists the parts as plain keywords too.
+        let (own, mut keywords): (Vec<_>, Vec<_>) = paths.partition(|p| p[0] == "darktable");
         for word in all(DC, "subject") {
-            if word != "darktable" && !keywords.iter().flatten().any(|k| *k == word) {
+            let is_own = word == "darktable" || own.iter().flatten().any(|k| *k == word);
+            if !is_own && !keywords.iter().flatten().any(|k| *k == word) {
                 keywords.push(vec![word]);
             }
         }
@@ -341,7 +344,7 @@ mod tests {
    darktable:xmp_version="5">
    <darktable:colorlabels><rdf:Seq><rdf:li>3</rdf:li></rdf:Seq></darktable:colorlabels>
    <darktable:history><rdf:Seq><rdf:li darktable:params="08&#10;00"/></rdf:Seq></darktable:history>
-   <dc:subject><rdf:Bag><rdf:li>darktable</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></dc:subject>
+   <dc:subject><rdf:Bag><rdf:li>darktable</rdf:li><rdf:li>exported</rdf:li><rdf:li>beach</rdf:li></rdf:Bag></dc:subject>
    <lr:hierarchicalSubject><rdf:Bag><rdf:li>darktable|exported|jpeg</rdf:li></rdf:Bag></lr:hierarchicalSubject>
   </rdf:Description>
  </rdf:RDF>

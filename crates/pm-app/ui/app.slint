@@ -1,13 +1,17 @@
-import { Palette } from "std-widgets.slint";
+import { Palette, Slider } from "std-widgets.slint";
 import { Commands, Keys, Theme, Tip } from "theme.slint";
-import { CommandButton, CropFrame, Frame, Handle, Rows, SliderRow, TextButton } from "controls.slint";
+import { Choice, CommandButton, CropFrame, Frame, Handle, Rows, SliderRow, TextButton } from "controls.slint";
 import { Adjust, RightPanel, SectionRow, Swatch } from "right.slint";
-import { Browse, FolderRow, LeftPanel, PresetRow, StepRow } from "left.slint";
-import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, ShortcutRow } from "dialogs.slint";
+import { Browse, LeftPanel, PresetRow, StepRow } from "left.slint";
+import {
+    Column, Details, Fact, FilterBar, Filters, Importing, RowKind, SourceRow, Sources, Tag, ValueRow,
+} from "library.slint";
+import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow } from "dialogs.slint";
 
 export {
-    Adjust, Browse, Commands, Dialog, Dialogs, FolderRow, Frame, GroupRow, Handle, ItemRow, Keys, PresetRow,
-    Rows, SectionRow, ShortcutRow, SliderRow, StepRow, Swatch, Theme,
+    Adjust, Browse, Column, Commands, Details, Dialog, Dialogs, Fact, Filters, Frame, GroupRow, Handle,
+    Importing, ItemRow, Keys, PresetRow, RowKind, Rows, RuleRow, SectionRow, ShortcutRow, SliderRow,
+    SourceRow, Sources, StepRow, Swatch, Tag, Theme, ValueRow,
 }
 
 // The name under a picture to choose from.
@@ -26,6 +30,12 @@ export global Stage {
     in property <string> left-name;
     in property <string> right-name;
     in property <length> right-from;
+    // What the photo is, on top of it.
+    in property <string> info;
+
+    // The row of small pictures.
+    callback strip-clicked(length);
+    callback strip-scrolled(length);
 
     callback pressed(length, length);
     callback dragged(length, length);
@@ -70,6 +80,15 @@ component PhotoArea inherits Rectangle {
         font-size: Theme.small;
     }
     if Stage.left-name != "": PictureName { x: 10px; text: Stage.left-name; }
+    if Stage.info != "": Rectangle {
+        x: 10px;
+        y: parent.height - self.height - 10px;
+        width: info.preferred-width + 18px;
+        height: info.preferred-height + 12px;
+        border-radius: 4px;
+        background: #000000a0;
+        info := Text { text: Stage.info; color: #e8e8e8; font-size: Theme.body; }
+    }
     if Stage.right-name != "": PictureName { x: Stage.right-from + 10px; text: Stage.right-name; }
     TouchArea {
         mouse-cursor: Stage.pointer == 1 ? MouseCursor.crosshair
@@ -124,7 +143,14 @@ export component App inherits Window {
 
     in property <string> photo-name;
     in property <bool> can-edit;
-    in property <bool> grid-view;
+    // Grid, one photo, compare, survey, develop or import.
+    in property <int> screen;
+    in property <bool> filter-bar;
+    in property <bool> filmstrip;
+    in property <string> activity;
+    // From 0 to 1.
+    in property <float> activity-share;
+    callback activity-clicked;
     in property <bool> side-panels: true;
     in property <bool> bars: true;
     in property <length> titlebar-inset: 12px;
@@ -142,6 +168,10 @@ export component App inherits Window {
     out property <length> photo-y: middle.absolute-position.y;
     out property <length> photo-width: middle.width;
     out property <length> photo-height: middle.height;
+    out property <length> strip-x: strip.absolute-position.x;
+    out property <length> strip-y: strip.absolute-position.y;
+    out property <length> strip-width: strip.width;
+    out property <length> strip-height: strip.height;
     // Whether letters are being typed rather than used as shortcuts.
     out property <bool> typing: !keys.has-focus;
     // Where the self-test should click.
@@ -153,6 +183,7 @@ export component App inherits Window {
     changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
 
     public function focus-photo() { keys.focus(); }
+    public function find() { filters.find(); }
     public function reveal(top: length, height: length) { right.reveal(top, height); }
 
     keys := FocusScope {
@@ -180,8 +211,11 @@ export component App inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             spacing: 4px;
-                            CommandButton { text: "Library"; active: root.grid-view; command: "Library"; }
-                            CommandButton { text: "Develop"; active: !root.grid-view; command: "Develop"; }
+                            CommandButton { text: "Grid"; active: root.screen == 0; command: "Library"; }
+                            CommandButton { text: "Photo"; active: root.screen == 1; command: "Loupe"; }
+                            CommandButton { text: "Compare"; active: root.screen == 2; command: "CompareTwo"; }
+                            CommandButton { text: "Survey"; active: root.screen == 3; command: "Survey"; }
+                            CommandButton { text: "Develop"; active: root.screen == 4; command: "Develop"; }
                         }
                     }
                     VerticalLayout {
@@ -189,8 +223,9 @@ export component App inherits Window {
                         HorizontalLayout {
                             alignment: end;
                             spacing: 4px;
-                            CommandButton { text: "Find…"; command: "Palette"; }
-                            CommandButton { text: "Export…"; enabled: root.can-edit; command: "Export"; }
+                            CommandButton { text: "Import…"; active: root.screen == 5; command: "Import"; }
+                            CommandButton { text: "Commands…"; command: "Palette"; }
+                            CommandButton { text: "Export…"; enabled: root.photo-name != ""; command: "Export"; }
                         }
                     }
                 }
@@ -203,8 +238,27 @@ export component App inherits Window {
                     visible: root.side-panels;
                     width: root.side-panels ? 224px : 0px;
                 }
-                middle := PhotoArea { horizontal-stretch: 1; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    filters := FilterBar {
+                        visible: root.filter-bar;
+                        height: root.filter-bar ? 36px + (Filters.has-columns ? 170px : 0px) : 0px;
+                    }
+                    middle := PhotoArea { vertical-stretch: 1; }
+                    strip := Rectangle {
+                        height: root.filmstrip ? 76px : 0px;
+                        clip: true;
+                        TouchArea {
+                            clicked => { Stage.strip-clicked(self.mouse-x); }
+                            scroll-event(event) => {
+                                Stage.strip-scrolled(event.delta-x + event.delta-y);
+                                accept
+                            }
+                        }
+                    }
+                }
                 right := RightPanel {
+                    mode: root.screen == 4 ? 0 : root.screen == 5 ? 2 : 1;
                     visible: root.side-panels;
                     width: root.side-panels ? 300px : 0px;
                 }
@@ -238,11 +292,66 @@ export component App inherits Window {
                         clicked => { root.status-clicked(); }
                     }
                 }
-                Text {
+                if root.activity == "" && root.timing != "": Text {
                     x: parent.width - self.width - 14px;
                     text: root.timing;
                     color: Theme.quiet;
                     font-size: Theme.small;
+                }
+                if root.activity == "" && root.timing == "" && root.screen == 0: HorizontalLayout {
+                    x: parent.width - self.width - 8px;
+                    width: self.preferred-width;
+                    spacing: 6px;
+                    padding-top: 1px;
+                    padding-bottom: 1px;
+                    Choice {
+                        width: 118px;
+                        model: Filters.sorts;
+                        current: Filters.sort;
+                        chosen(index) => { Filters.set-sort(index); }
+                    }
+                    TextButton {
+                        text: Filters.descending ? "↓" : "↑";
+                        clicked => { Filters.turn-sort(); }
+                    }
+                    Slider {
+                        width: 100px;
+                        minimum: 0;
+                        maximum: 1;
+                        value: Filters.thumb-size;
+                        changed(value) => { Filters.set-thumb-size(value); }
+                        released => { Keys.release(); }
+                    }
+                }
+                // What is going on in the background.
+                if root.activity != "": HorizontalLayout {
+                    x: parent.width - self.width - 8px;
+                    width: self.preferred-width;
+                    spacing: 8px;
+                    padding-top: 3px;
+                    padding-bottom: 3px;
+                    Text {
+                        text: root.activity;
+                        vertical-alignment: center;
+                        color: Theme.quiet;
+                        font-size: Theme.small;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 90px;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: Theme.track;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * clamp(root.activity-share, 0, 1);
+                                border-radius: 2px;
+                                background: Theme.knob;
+                            }
+                        }
+                    }
+                    TextButton { text: "Stop"; compact: true; clicked => { root.activity-clicked(); } }
                 }
             }
         }

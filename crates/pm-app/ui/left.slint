@@ -1,10 +1,9 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Commands, Theme } from "theme.slint";
 import {
     AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, SliderRow, Star, Tabs, TextButton,
 } from "controls.slint";
-
-export struct FolderRow { name: string, depth: int, current: bool, photos: int }
+import { SourceList } from "library.slint";
 
 export struct PresetRow {
     id: string,
@@ -32,11 +31,6 @@ export global Browse {
     in property <int> tab;
     callback choose-tab(int);
 
-    in property <[FolderRow]> folders;
-    callback open;
-    callback open-folder(int);
-    in property <string> photo-details;
-
     in property <[PresetRow]> presets;
     in property <string> camera;
     in property <SliderRow> amount;
@@ -60,52 +54,6 @@ export global Browse {
     callback use-snapshot(int);
     callback rename-snapshot(int, string);
     callback remove-snapshot(int);
-}
-
-component Folders inherits VerticalLayout {
-    out property <length> list-y: list.absolute-position.y;
-    HorizontalLayout {
-        padding-right: 8px;
-        PanelTitle { text: "Folders"; }
-        VerticalLayout {
-            alignment: center;
-            CommandButton { text: "Open…"; compact: true; command: "OpenFolder"; }
-        }
-    }
-    ScrollView {
-        vertical-stretch: 1;
-        content-width: self.visible-width;
-        list := VerticalLayout {
-            alignment: start;
-            for folder[index] in Browse.folders: Rectangle {
-                height: 24px;
-                background: folder.current ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
-                accessible-role: list-item;
-                accessible-label: folder.name;
-                Text {
-                    x: 14px + folder.depth * 12px;
-                    width: parent.width - self.x - 44px;
-                    text: folder.name;
-                    overflow: elide;
-                    color: folder.current ? Theme.bright : Theme.text;
-                }
-                if folder.photos > 0: Text {
-                    x: parent.width - self.width - 14px;
-                    text: folder.photos;
-                    color: Theme.quiet;
-                    font-size: Theme.small;
-                }
-                touch := TouchArea { clicked => { Browse.open-folder(index); } }
-            }
-        }
-    }
-    PanelTitle { text: "Photo"; }
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-bottom: 14px;
-        Text { text: Browse.photo-details; color: Theme.text; wrap: word-wrap; }
-    }
 }
 
 component Presets inherits Rectangle {
@@ -332,17 +280,17 @@ component History inherits VerticalLayout {
 }
 
 export component LeftPanel inherits Rectangle {
-    out property <length> list-y: self.absolute-position.y + 34px + (Browse.tab == 0 ? 30px : 40px);
+    out property <length> list-y: self.absolute-position.y + 34px + (Browse.tab == 0 ? 0px : 40px);
     background: Theme.panel;
     clip: true;
     VerticalLayout {
         padding-top: 4px;
         Tabs {
-            names: ["Folders", "Presets", "History"];
+            names: ["Library", "Presets", "History"];
             current: Browse.tab;
             chosen(index) => { Browse.choose-tab(index); }
         }
-        if Browse.tab == 0: Folders { vertical-stretch: 1; }
+        if Browse.tab == 0: SourceList { vertical-stretch: 1; }
         if Browse.tab == 1: Presets { vertical-stretch: 1; }
         if Browse.tab == 2: History { vertical-stretch: 1; }
     }

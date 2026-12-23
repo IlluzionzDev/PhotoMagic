@@ -5,6 +5,7 @@
 //! other than the usual place. Set `PM_TRACE=1` to see timings.
 
 mod app;
+mod bin;
 mod colours;
 mod commands;
 mod folders;
@@ -15,6 +16,8 @@ mod panels;
 mod pictures;
 mod selftest;
 mod session;
+mod shelf;
+mod sidecars;
 mod window;
 
 use std::path::PathBuf;

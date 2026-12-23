@@ -6,15 +6,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use pm_catalog::{EditStore, PhotoId};
+use pm_catalog::{Flag, Handling, Kind, PhotoId, Source};
 use pm_edit::{Settings, Slider};
-use pm_engine::THUMB;
 use slint::platform::{Key, PointerEventButton, WindowEvent as UiEvent};
 use slint::{ComponentHandle, LogicalPosition, Model as _};
 
 use crate::app::App;
 use crate::commands::Command;
-use crate::model::{Dialog, LeftTab, Model, Section, Tool};
+use crate::model::{Compare, Dialog, LeftTab, Model, RowKind, Screen, Section, Tool};
 use crate::ui;
 
 const LEFT: PointerEventButton = PointerEventButton::Left;
@@ -170,6 +169,14 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     std::fs::create_dir_all(folder)?;
     let physical = app.window.inner_size();
     println!("window {}x{} pixels, {:?}", physical.width, physical.height, app.display);
+    println!("{} photos", app.model.borrow().photos.len());
+    // Each part can also be run by itself, which is quicker.
+    let part = std::env::var("PHOTOMAGIC_TEST").unwrap_or_default();
+    if part == "many" {
+        return many_photos(app, folder);
+    }
+    command(app, Command::Develop)?;
+    wait_until(app, "loading the first photo", |app| app.photo_ready())?;
     screenshot(app, folder, "01-develop")?;
     memory(app, "in Develop")?;
 
@@ -182,8 +189,16 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     crop(app, folder)?;
     export(app, folder)?;
     next_photo(app, folder)?;
+    if part == "develop" {
+        return Ok(());
+    }
     library(app, folder)?;
     several(app, folder)?;
+    culling(app, folder)?;
+    choosing(app, folder)?;
+    details(app, folder)?;
+    collections(app, folder)?;
+    importing(app, folder)?;
     saved(app)?;
     folders(app)?;
     many_photos(app, folder)?;
@@ -210,7 +225,7 @@ fn sliders(app: &mut App, folder: &Path) -> Result<()> {
         key(app, letter);
     }
     screenshot(app, folder, "02-typing")?;
-    ensure!(!app.model.borrow().grid_view, "typing triggered a shortcut");
+    ensure!(app.model.borrow().screen == Screen::Develop, "typing triggered a shortcut");
     key(app, Key::Backspace);
     key(app, Key::Return);
     settle(app)?;
@@ -475,7 +490,7 @@ fn compare(app: &mut App, folder: &Path) -> Result<()> {
     memory(app, "comparing, zoomed in")?;
     command(app, Command::Zoom)?;
     command(app, Command::SideBySide)?;
-    if app.model.borrow().files.len() > 1 {
+    if app.model.borrow().photos.len() > 1 {
         command(app, Command::Reference)?;
         command(app, Command::NextPhoto)?;
         wait_until(app, "loading the next photo", |app| app.photo_ready())?;
@@ -555,7 +570,7 @@ fn panels(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(app.ui.get_photo_width() > width + 400.0, "Tab did not hide the side panels");
     screenshot(app, folder, "23-no-panels")?;
     key(app, Key::Tab);
-    app.model.borrow_mut().left_tab = LeftTab::Folders;
+    app.model.borrow_mut().left_tab = LeftTab::Library;
     settle(app)
 }
 
@@ -619,7 +634,7 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
 }
 
 fn next_photo(app: &mut App, folder: &Path) -> Result<()> {
-    if app.model.borrow().files.len() > 1 {
+    if app.model.borrow().photos.len() > 1 {
         for (name, direction) in [
             ("next photo (starts another load)", Key::RightArrow),
             ("back again (nothing to load)", Key::LeftArrow),
@@ -663,7 +678,7 @@ fn library(app: &mut App, folder: &Path) -> Result<()> {
     }
     screenshot(app, folder, "30-library")?;
     memory(app, "in the library")?;
-    if app.model.borrow().files.len() > 6 {
+    if app.model.borrow().photos.len() > 6 {
         // The second cell of the second row.
         let (cell, columns) = {
             let model = app.model.borrow();
@@ -671,23 +686,25 @@ fn library(app: &mut App, folder: &Path) -> Result<()> {
             let unit = |v: f32| v / model.scale;
             let at = (
                 unit(layout.cell.0 * 1.5 + layout.gap * 2.0),
-                unit(layout.cell.1 * 1.5 + layout.gap * 2.0 - model.scroll),
+                unit(layout.rect(layout.columns)[1] + layout.cell.1 / 2.0 - model.scroll),
             );
             (at, layout.columns)
         };
         click(app, app.ui.get_photo_x() + cell.0, app.ui.get_photo_y() + cell.1)?;
         ensure!(app.model.borrow().index == columns + 1, "clicking chose the wrong photo");
     }
+    let rows = app.ui.global::<ui::Sources>().get_rows();
+    ensure!(rows.iter().any(|r| r.current && r.count > 0), "the open folder is not in the list");
     Ok(())
 }
 
 /// Settings from one photo go to every selected one, and come back off again.
 fn several(app: &mut App, folder: &Path) -> Result<()> {
-    let count = app.model.borrow().files.len();
+    let count = app.model.borrow().photos.len();
     if count < 3 {
         return Ok(());
     }
-    app.model.borrow_mut().show_grid(true);
+    app.model.borrow_mut().show_screen(Screen::Grid);
     let histogram = |app: &App| {
         app.ui.global::<ui::Adjust>().get_histogram().to_rgba8().map(|p| p.as_bytes().to_vec())
     };
@@ -695,7 +712,6 @@ fn several(app: &mut App, folder: &Path) -> Result<()> {
     let other = histogram(app);
     app.model.borrow_mut().actions.push(crate::model::Action::Show(0));
     app.act()?;
-    wait_until(app, "loading the first photo", |app| app.photo_ready())?;
     wait_until(app, "measuring it in the library", |app| histogram(app) != other)?;
     app.model.borrow_mut().copy(&[pm_edit::Group::Light]);
     command(app, Command::SelectAll)?;
@@ -703,93 +719,416 @@ fn several(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::PasteSettings)?;
     let light = settings(app).highlights;
     wait_until(app, "changing every photo", |app| {
-        (0..count).all(|i| app.model.borrow().settings_of(i).highlights == light)
+        let model = app.model.borrow();
+        model.photos.iter().all(|id| model.settings_of(*id).highlights == light)
     })?;
     println!("paste to {count} photos in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
     screenshot(app, folder, "31-selected")?;
     command(app, Command::Undo)?;
-    ensure!(app.model.borrow().edited() == [0], "undo did not take it back from every photo");
+    let edited = app.model.borrow().edited().len();
+    ensure!(edited == 1, "undo did not take it back from every photo: {edited} are edited");
     command(app, Command::SelectNone)
+}
+
+/// Rating, flagging, comparing and surveying, all from the keyboard.
+fn culling(app: &mut App, folder: &Path) -> Result<()> {
+    if app.model.borrow().photos.len() < 6 {
+        return Ok(());
+    }
+    app.model.borrow_mut().actions.push(crate::model::Action::Show(1));
+    settle(app)?;
+    for (letter, wanted) in [("3", 1), ("p", 1), ("8", 1)] {
+        key(app, letter);
+        settle(app)?;
+        ensure!(app.model.borrow().index == wanted, "{letter} moved to another photo");
+    }
+    let marks = |app: &App, index: usize| {
+        let model = app.model.borrow();
+        let photo = model.library.photo(model.photos[index]).cloned();
+        photo.map(|p| (p.rating, p.flag, p.label as u8)).unwrap_or_default()
+    };
+    ensure!(marks(app, 1) == (3, Flag::Picked, 3), "the keys gave {:?}", marks(app, 1));
+
+    // Clicking a star under a thumbnail.
+    let at = {
+        let model = app.model.borrow();
+        let layout = model.grid_layout();
+        let [x, y, _, h] = layout.rect(2).map(|v| v / model.scale);
+        // The fourth star, in the middle of the strip below the picture.
+        let star = x - 5.0 + 7.0 + 20.0 + 3.0 * 12.0;
+        (star, y - model.scroll / model.scale + h + crate::model::FOOTER / 2.0)
+    };
+    // The first click selects the photo.
+    click(app, app.ui.get_photo_x() + at.0, app.ui.get_photo_y() + at.1)?;
+    ensure!(marks(app, 2).0 == 0 && app.model.borrow().index == 2, "the first click rated it");
+    click(app, app.ui.get_photo_x() + at.0, app.ui.get_photo_y() + at.1)?;
+    ensure!(marks(app, 2).0 == 4, "clicking the fourth star gave {}", marks(app, 2).0);
+    screenshot(app, folder, "33-marks")?;
+
+    key(app, "e");
+    settle(app)?;
+    wait_until(app, "loading the photo", |app| app.photo_ready())?;
+    app.model.borrow_mut().show_info = true;
+    wait_until(app, "loading the filmstrip", |app| app.photo_ready())?;
+    screenshot(app, folder, "34-photo")?;
+    app.model.borrow_mut().show_info = false;
+
+    // Quickly through photos, as when picking the good ones.
+    let mut skim = Samples::new("next photo in the library: key to GPU done");
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(250));
+        app.idle()?;
+        app.draw()?;
+        app.wait_for_frame();
+        skim.time(|| {
+            key(app, Key::RightArrow);
+            app.act()?;
+            app.idle()?;
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+        settle(app)?;
+    }
+    skim.report();
+
+    key(app, "c");
+    settle(app)?;
+    wait_until(app, "loading both photos", |app| app.photo_ready() && app.neighbours_ready())?;
+    ensure!(matches!(app.model.borrow().compare, Compare::Reference(_)), "C did not compare");
+    screenshot(app, folder, "35-compare")?;
+    key(app, "n");
+    settle(app)?;
+    wait_until(app, "loading the survey", |app| app.blank_cells == 0)?;
+    screenshot(app, folder, "36-survey")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    ensure!(app.model.borrow().screen == Screen::Grid, "Escape did not go back to the grid");
+
+    // A virtual copy next to the photo, and a stack of them.
+    command(app, Command::SelectNone)?;
+    let before = app.model.borrow().photos.len();
+    command(app, Command::VirtualCopy)?;
+    ensure!(app.model.borrow().photos.len() == before + 1, "no virtual copy appeared");
+    command(app, Command::Undo)?;
+    ensure!(app.model.borrow().photos.len() == before, "undo did not take the copy away");
+    Ok(())
+}
+
+/// Finding photos again.
+fn choosing(app: &mut App, folder: &Path) -> Result<()> {
+    let count = app.model.borrow().photos.len();
+    if count < 6 {
+        return Ok(());
+    }
+    if !app.model.borrow().filter_bar {
+        command(app, Command::FilterBar)?;
+    }
+    app.ui.global::<ui::Filters>().invoke_set_stars(3);
+    settle(app)?;
+    let shown = app.model.borrow().photos.len();
+    // Two from just now, and perhaps some that another app had rated.
+    ensure!((2..count).contains(&shown), "{shown} photos have three stars or more");
+    let all_good = {
+        let model = app.model.borrow();
+        model.photos.iter().all(|p| model.library.photo(*p).is_some_and(|p| p.rating >= 3))
+    };
+    ensure!(all_good, "the filter lets photos with fewer stars through");
+    app.ui.global::<ui::Filters>().invoke_toggle_columns();
+    screenshot(app, folder, "37-filter")?;
+    app.ui.global::<ui::Filters>().invoke_toggle_columns();
+    key(app, Key::Escape);
+    settle(app)?;
+    ensure!(app.model.borrow().photos.len() == count, "Escape did not show everything again");
+
+    // Typing goes to the search field, not to the shortcuts.
+    let name = {
+        let model = app.model.borrow();
+        model.name_of(model.photos[count / 2])
+    };
+    let stem = name.split('.').next().unwrap_or_default().to_owned();
+    command(app, Command::Find)?;
+    type_text(app, &stem.to_lowercase())?;
+    let shown = app.model.borrow().photos.len();
+    ensure!((1..count).contains(&shown), "looking for one name found {shown} of {count}");
+    app.model.borrow_mut().change_filter(|f| *f = Default::default());
+    app.ui.invoke_focus_photo();
+    command(app, Command::FilterBar)
+}
+
+/// Keywords and words, typed into the panel on the right.
+fn details(app: &mut App, folder: &Path) -> Result<()> {
+    app.ui.global::<ui::Details>().invoke_add("Kea > Birds, Christmas".into());
+    app.ui.global::<ui::Details>().invoke_write(0, "A kea".into());
+    app.ui.global::<ui::Details>().invoke_written();
+    screenshot(app, folder, "38-details")?;
+    let model = app.model.borrow();
+    let id = model.current().context("no photo is chosen")?;
+    let photo = model.library.photo(id).context("the photo is gone")?;
+    ensure!(photo.keywords.len() == 2, "it has {} keywords", photo.keywords.len());
+    ensure!(photo.words.title.to_string() == "A kea", "the title was not kept");
+    drop(model);
+    command(app, Command::Keywords)?;
+    screenshot(app, folder, "39-keywords")?;
+    key(app, Key::Escape);
+    command(app, Command::Settings)?;
+    screenshot(app, folder, "40-settings")?;
+    key(app, Key::Escape);
+    settle(app)
+}
+
+fn collections(app: &mut App, folder: &Path) -> Result<()> {
+    let source = app.model.borrow().query.source.clone();
+    let count = app.model.borrow().photos.len();
+    app.model.borrow_mut().selection = (0..count.min(4)).collect();
+    command(app, Command::NewCollection)?;
+    type_text(app, "Favourites")?;
+    screenshot(app, folder, "41-collection")?;
+    key(app, Key::Return);
+    settle(app)?;
+    command(app, Command::NewSmartCollection)?;
+    type_text(app, "Good ones")?;
+    screenshot(app, folder, "42-rules")?;
+    key(app, Key::Return);
+    settle(app)?;
+    let made = |app: &App, name: &str| {
+        let model = app.model.borrow();
+        model.library.collections().find(|c| c.name == name).cloned()
+    };
+    let favourites = made(app, "Favourites").context("the collection was not made")?;
+    let inside = app.model.borrow().library.count(&Source::Collection(favourites.id));
+    ensure!(inside == count.min(4), "the collection has {inside} photos");
+    let smart = made(app, "Good ones").context("the smart collection was not made")?;
+    ensure!(matches!(smart.kind, Kind::Smart(_)), "it is not a smart collection");
+
+    // Click it in the list.
+    app.model.borrow_mut().left_tab = LeftTab::Library;
+    settle(app)?;
+    let rows = app.model.borrow().source_rows();
+    let row = rows.iter().position(|r| r.source == Some(Source::Collection(favourites.id)));
+    app.ui.global::<ui::Sources>().invoke_choose(row.context("it is not in the list")? as i32);
+    settle(app)?;
+    ensure!(app.model.borrow().photos.len() == count.min(4), "choosing it did not show it");
+    screenshot(app, folder, "43-in-collection")?;
+    app.model.borrow_mut().browse_source(source, None);
+    settle(app)
+}
+
+/// Copies a few photos into a new folder, by way of the import screen.
+fn importing(app: &mut App, folder: &Path) -> Result<()> {
+    let source = app.model.borrow().query.source.clone();
+    let from = app.model.borrow().folder().context("no folder")?;
+    let into = folder.join("imported");
+    app.model.borrow_mut().look_in(from);
+    let start = Instant::now();
+    wait_until(app, "looking for photos", |app| !app.model.borrow().import.looking)?;
+    let (found, ticked) = {
+        let model = app.model.borrow();
+        (model.import.found.len(), model.import.ticked.len())
+    };
+    println!("import: {found} photos looked at in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    ensure!(ticked == 0, "{ticked} photos that are in the library already are ticked");
+    wait_until(app, "loading what could be imported", |app| app.blank_cells == 0)?;
+    app.model.borrow_mut().import.plan.handling = Handling::Copy;
+    app.model.borrow_mut().import.plan.into = into.clone();
+    app.model.borrow_mut().import.plan.keywords = "Imported".into();
+    app.model.borrow_mut().import.ticked = (0..found.min(3)).collect();
+    app.model.borrow_mut().dirty = true;
+    screenshot(app, folder, "44-import")?;
+    let start = Instant::now();
+    app.ui.global::<ui::Importing>().invoke_start();
+    app.act()?;
+    settle(app)?;
+    wait_until(app, "importing", |app| !app.is_importing())?;
+    let time = start.elapsed().as_secs_f64();
+    let here = app.model.borrow().photos.len();
+    ensure!(here == found.min(3), "{here} photos arrived");
+    let copies = pm_catalog::find_photos(&into, &|| false)?.0;
+    ensure!(copies.len() == here, "{} files were copied", copies.len());
+    println!("import: {here} photos copied, checked and listed in {time:.1} s");
+    wait_until(app, "loading them", |app| app.blank_cells == 0)?;
+    screenshot(app, folder, "45-imported")?;
+    app.model.borrow_mut().browse_source(source, None);
+    settle(app)
 }
 
 /// What is on disk should be what was on screen.
 fn saved(app: &mut App) -> Result<()> {
-    let expected = app.model.borrow().settings_of(0);
-    let photo = app.model.borrow().files[0].clone();
-    let store = EditStore::open(app.data().join("edits"))?;
-    let id = PhotoId::of(&photo)?;
-    let start = Instant::now();
-    while store.load(&id)?.map(|e| e.settings).as_ref() != Some(&expected) {
-        ensure!(start.elapsed() < Duration::from_secs(2), "the edit was not saved");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let first = app.model.borrow().edited().first().copied().context("nothing is edited")?;
+    let expected = app.model.borrow().settings_of(first);
+    app.act()?;
+    let saved = app.saved_edit(first)?.context("the edit was not saved")?;
+    ensure!(saved == expected, "the edit on disk is not what was on screen");
     ensure!(expected != Settings::default(), "there was no edit to save");
     println!("autosave: the edit on disk matches the screen");
     Ok(())
 }
 
-/// Up a level and back again, by clicking the folder panel.
+/// Everything and back to the folder again, by clicking the list.
 fn folders(app: &mut App) -> Result<()> {
-    let (folder, count) = {
+    let (source, count) = {
         let model = app.model.borrow();
-        (model.folder.clone().context("no folder")?, model.files.len())
+        (model.query.source.clone(), model.photos.len())
     };
-    app.model.borrow_mut().left_tab = LeftTab::Folders;
+    app.model.borrow_mut().left_tab = LeftTab::Library;
     settle(app)?;
-    let (x, y) = list_row(app, 0);
+    let row = |app: &App, wanted: &Source| {
+        let rows = app.model.borrow().source_rows();
+        rows.iter().position(|r| r.source.as_ref() == Some(wanted))
+    };
+    // Headings are a little higher than the other rows.
+    let place = |app: &App, index: usize| {
+        let rows = app.model.borrow().source_rows();
+        let is_heading = |r: &&_| {
+            matches!(
+                r,
+                crate::model::SourceRow {
+                    kind: RowKind::FolderHeading | RowKind::CollectionHeading,
+                    ..
+                }
+            )
+        };
+        let headings = rows[..index].iter().filter(is_heading).count();
+        let (x, y) = list_row(app, index);
+        (x, y + headings as f32 * 10.0)
+    };
+    let all = row(app, &Source::All).context("All Photos is not in the list")?;
+    let (x, y) = place(app, all);
     click(app, x, y)?;
-    let parent = app.model.borrow().folder.clone().context("no folder")?;
-    ensure!(Some(parent.as_path()) == folder.parent(), "the first row did not go up a level");
-    // The folders inside come after the parent and the folder itself.
-    let inside = crate::folders::list(&parent)?.folders;
-    let index = inside.iter().position(|f| *f == folder).context("the folder is not listed")?;
-    if index < 15 {
-        let (x, y) = list_row(app, index + 2);
+    let everything = app.model.borrow().photos.len();
+    ensure!(app.model.borrow().query.source == Source::All, "clicking did not show everything");
+    ensure!(everything >= count, "all photos are fewer than those of one folder");
+    let index = row(app, &source).context("the folder is not listed")?;
+    if index < 12 {
+        let (x, y) = place(app, index);
         click(app, x, y)?;
     } else {
-        app.open(&folder, None);
+        app.model.borrow_mut().browse_source(source.clone(), None);
+        settle(app)?;
     }
-    ensure!(app.model.borrow().files.len() == count, "coming back did not find the photos");
-    wait_until(app, "finding saved edits", |app| app.model.borrow().is_edited(0))?;
-    println!("folders: up and back, {count} photos, and the edit is still there");
-    app.model.borrow_mut().show_grid(true);
-    settle(app)
+    ensure!(app.model.borrow().query.source == source, "clicking did not go back to the folder");
+    ensure!(app.model.borrow().photos.len() == count, "coming back did not find the photos");
+    println!("folders: {everything} photos in all, {count} in the folder");
+    Ok(())
 }
 
+/// The same with 50,000 photos. All but the first few hundred are virtual
+/// copies, each of which has a thumbnail of its own.
 fn many_photos(app: &mut App, folder: &Path) -> Result<()> {
-    // Scroll a 50,000-cell grid through the real window.
-    app.model.borrow_mut().grid_count = 50_000;
-    app.model.borrow_mut().dirty = true;
-    app.draw()?;
-    let (layout, height) = {
+    const COUNT: usize = 50_000;
+    // Real photos have had their thumbnails made in the background by the time
+    // anyone looks. Only the ones that come into view matter here.
+    let start = Instant::now();
+    wait_until(app, "making the first thumbnails", |app| {
+        app.cache.with_small().len() >= app.model.borrow().library.live().count()
+    })?;
+    println!("first thumbnails made after {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    app.model.borrow_mut().show_screen(Screen::Grid);
+    let start = Instant::now();
+    {
+        let mut model = app.model.borrow_mut();
+        let library = &mut model.library;
+        let first: Vec<PhotoId> = library.live().map(|(p, _)| p.id).collect();
+        for id in first.iter().cycle().take(COUNT - first.len()) {
+            library.copy_photo(*id).context("no copy was made")?;
+        }
+        println!("50,000 photos: made in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    }
+    app.act()?;
+    let (seen, source) = {
         let model = app.model.borrow();
-        (model.grid_layout(), model.area.1)
+        let all: Vec<PhotoId> = {
+            let query = pm_catalog::Query { source: Source::All, ..model.query.clone() };
+            model.library.list(&query).photos
+        };
+        let ends = all[..4000].iter().chain(&all[all.len() - 200..]);
+        let first = |id: &PhotoId| {
+            let file = model.library.photo(*id)?.file;
+            model.library.versions(file).first().copied()
+        };
+        (ends.filter_map(|id| Some((*id, first(id)?))).collect::<Vec<_>>(), Source::All)
     };
-    let thumb: Vec<u8> = (0..THUMB * THUMB)
-        .flat_map(|i| [(i % THUMB / 2) as u8, (i / THUMB / 2) as u8, 120, 255])
-        .collect();
-    let mut grid = Samples::new("grid: 50,000 cells, GPU done");
+    let mut ready = std::collections::HashMap::new();
+    for (id, first) in seen {
+        if let Some(small) = ready.entry(first).or_insert_with(|| app.cache.small(first)) {
+            app.cache.keep(id, small, false);
+        }
+    }
+    let time = |app: &mut App, what: &str, change: &dyn Fn(&mut Model)| -> Result<usize> {
+        let start = Instant::now();
+        change(&mut app.model.borrow_mut());
+        app.act()?;
+        app.idle()?;
+        app.draw()?;
+        app.wait_for_frame();
+        let count = app.model.borrow().photos.len();
+        println!(
+            "50,000 photos: {what} in {:.0} ms ({count})",
+            start.elapsed().as_secs_f64() * 1e3
+        );
+        Ok(count)
+    };
+    let all = time(app, "listed", &|m| m.browse_source(source.clone(), None))?;
+    ensure!(all == COUNT, "{all} photos are listed");
+    time(app, "filtered by stars", &|m| m.change_filter(|f| f.stars = 3))?;
+    time(app, "searched", &|m| {
+        m.change_filter(|f| {
+            f.stars = 0;
+            f.text = "canon".into();
+        });
+    })?;
+    time(app, "shown again", &|m| m.change_filter(|f| *f = Default::default()))?;
+    time(app, "one rated", &|m| m.rate(2, false))?;
+    time(app, "all rated", &|m| {
+        m.selection = (0..m.photos.len()).collect();
+        m.rate(1, false);
+    })?;
+    time(app, "rating undone", &|m| m.undo())?;
+    app.model.borrow_mut().selection = [0].into();
+    memory(app, "with 50,000 photos")?;
+
+    // Scroll through them as with a trackpad, once at a steady speed and once
+    // about as fast as a hand can.
     let size = app.window.inner_size().to_logical::<f32>(app.window.scale_factor());
     let position = at(size.width / 2.0, size.height / 2.0);
     app.ui_window.send(UiEvent::PointerMoved { position });
-    for _ in 0..150 {
-        app.wait_for_frame();
-        std::thread::sleep(Duration::from_millis(17));
-        grid.time(|| {
-            app.ui_window.send(UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -90.0 });
-            let scroll = app.model.borrow().scroll;
-            if let Some(grid) = &mut app.grid {
-                for index in layout.visible(50_000, scroll, height) {
-                    grid.insert(index, &thumb, 1.5);
-                }
-            }
-            app.draw()?;
+    for (name, step) in [
+        ("grid: 50,000 photos, steady, GPU done", -30.0),
+        ("grid: 50,000 photos, fast, GPU done", -120.0),
+    ] {
+        wait_until(app, "loading thumbnails", |app| app.blank_cells == 0)?;
+        let mut grid = Samples::new(name);
+        let (mut blank_frames, mut most) = (0, 0);
+        for _ in 0..240 {
             app.wait_for_frame();
-            Ok(())
-        })?;
+            let frame = Instant::now();
+            grid.time(|| {
+                let event = UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: step };
+                app.ui_window.send(event);
+                app.act()?;
+                app.idle()?;
+                app.draw()?;
+                app.wait_for_frame();
+                Ok(())
+            })?;
+            blank_frames += usize::from(app.blank_cells > 0);
+            most = most.max(app.blank_cells);
+            std::thread::sleep(Duration::from_micros(16_667).saturating_sub(frame.elapsed()));
+        }
+        grid.report();
+        println!("  frames with blank cells {blank_frames} of 240, at most {most} cells");
     }
     ensure!(app.model.borrow().scroll > 1000.0, "scrolling did not move the grid");
-    println!("grid: blank cells at the end {}", app.blank_cells);
-    grid.report();
-    screenshot(app, folder, "32-grid")
+    // The far end, where nothing has been prepared.
+    key(app, Key::End);
+    app.idle()?;
+    app.draw()?;
+    let time = wait_until(app, "loading the last thumbnails", |app| app.blank_cells == 0)?;
+    println!("50,000 photos: the last screen filled in {:.0} ms", time.as_secs_f64() * 1e3);
+    screenshot(app, folder, "32-grid")?;
+    // Ready for measuring how long it takes to start with this many.
+    app.act()?;
+    let first = app.model.borrow().photos.first().copied().context("no photos")?;
+    app.saved_edit(first)?;
+    Ok(())
 }

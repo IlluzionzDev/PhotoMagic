@@ -1,6 +1,7 @@
 //! Pictures of photos, kept so that they do not have to be made again. Nothing
 //! is lost if they are deleted.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -86,6 +87,15 @@ impl PreviewCache {
             };
             c.prepare_cached(query)?.query_row([photo.0], row).optional()
         })?
+    }
+
+    /// The photos that have a thumbnail, whatever settings it shows.
+    pub fn with_small(&self) -> HashSet<PhotoId> {
+        self.read(|c| {
+            let mut query = c.prepare("SELECT photo FROM previews WHERE large = 0")?;
+            query.query_map([], |r| r.get(0).map(PhotoId))?.collect()
+        })
+        .unwrap_or_default()
     }
 
     /// A picture to fill the screen with, if there is one with these settings.

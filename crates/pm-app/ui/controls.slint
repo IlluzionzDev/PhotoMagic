@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme, Tip } from "theme.slint";
 
 export component PanelTitle inherits Rectangle {
@@ -411,11 +412,23 @@ export component Choice inherits Rectangle {
     list := PopupWindow {
         y: root.height + 2px;
         width: root.width;
-        height: root.line * root.model.length + 8px;
-        MenuList {
+        height: root.line * min(root.model.length, 14) + 8px;
+        if root.model.length <= 14: MenuList {
             items: root.model;
             current: root.current;
             chosen(index) => { root.chosen(index); }
+        }
+        // Long lists scroll.
+        if root.model.length > 14: ScrollView {
+            content-width: self.visible-width;
+            content-height: root.line * root.model.length + 8px;
+            MenuList {
+                width: root.width;
+                height: root.line * root.model.length + 8px;
+                items: root.model;
+                current: root.current;
+                chosen(index) => { root.chosen(index); }
+            }
         }
     }
 }

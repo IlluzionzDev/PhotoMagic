@@ -4,7 +4,9 @@
 use pm_edit::Slider;
 
 use super::rows::Row;
-use super::{Dialog, Model};
+use pm_catalog::{CollectionId, Kind, Rule, Rules};
+
+use super::{Dialog, Model, Screen};
 use crate::commands::{Command, Shortcut, match_words};
 
 /// What choosing a line in the list does.
@@ -15,6 +17,9 @@ enum Target {
     Preset(String),
     /// `None` goes back to what the photo says.
     Lens(Option<String>),
+    /// Stack photos taken within so many seconds.
+    StackTime(i64),
+    Collection(CollectionId),
 }
 
 /// A line in a list to search through.
@@ -82,7 +87,13 @@ impl Model {
             hint: format!("Preset in {}", e.group),
             target: Target::Preset(e.id()),
         });
-        self.palette = Palette::new(commands.chain(sliders).chain(presets).collect());
+        let collections = self.library.collections().map(|c| Item {
+            label: c.name.clone(),
+            hint: "Collection".into(),
+            target: Target::Collection(c.id),
+        });
+        let all = commands.chain(sliders).chain(presets).chain(collections);
+        self.palette = Palette::new(all.collect());
         self.dialog = Some(Dialog::Palette);
     }
 
@@ -102,6 +113,45 @@ impl Model {
         self.dialog = Some(Dialog::Palette);
     }
 
+    pub(super) fn open_stack_times(&mut self) {
+        let times = [(1, "1 second"), (3, "3 seconds"), (10, "10 seconds"), (30, "30 seconds")];
+        let more = [(60, "1 minute"), (300, "5 minutes"), (3600, "1 hour")];
+        let item = |(seconds, name): (i64, &str)| Item {
+            label: format!("Within {name} of the photo before"),
+            hint: String::new(),
+            target: Target::StackTime(seconds),
+        };
+        self.palette = Palette::new(times.into_iter().chain(more).map(item).collect());
+        self.dialog = Some(Dialog::Palette);
+    }
+
+    /// Starts a smart collection, or changes the rules of one.
+    pub fn edit_rules(&mut self, id: Option<CollectionId>) {
+        let known = id.and_then(|id| self.library.collection(id)).map(|c| &c.kind);
+        self.rules = match known {
+            Some(Kind::Smart(rules)) => rules.clone(),
+            _ => Rules { any: false, rules: vec![pm_catalog::Field::Rating.rule()] },
+        };
+        self.dialog = Some(Dialog::Rules(id));
+    }
+
+    /// Changes one of the rules. A different field starts afresh.
+    pub fn change_rule(&mut self, at: usize, change: impl FnOnce(&mut Rule)) {
+        if let Some(rule) = self.rules.rules.get_mut(at) {
+            let field = rule.field;
+            change(rule);
+            if rule.field != field {
+                *rule = rule.field.rule();
+            }
+        }
+    }
+
+    /// How many photos the rules find right now.
+    pub fn rules_find(&self) -> usize {
+        let suits = self.rules.matcher(&self.library);
+        self.library.live().filter(|(p, f)| suits(p, f)).count()
+    }
+
     pub fn palette_search(&mut self, typed: &str) {
         self.palette.search(typed);
     }
@@ -118,10 +168,17 @@ impl Model {
         self.dialog = None;
         match item.target {
             Target::Command(command) => {
-                self.run(command);
+                if !self.cull(command, false) {
+                    self.run(command);
+                }
+            }
+            Target::StackTime(seconds) => self.stack_by_time(seconds),
+            Target::Collection(id) => {
+                self.show_screen(Screen::Grid);
+                self.browse_source(pm_catalog::Source::Collection(id), None);
             }
             Target::Row(row) => {
-                self.show_grid(false);
+                self.show_screen(Screen::Develop);
                 self.side_panels = true;
                 self.go_to_row(row);
             }
@@ -168,7 +225,7 @@ impl Model {
             };
             return true;
         }
-        let owner = self.keymap.find(shortcut).filter(|c| *c != command);
+        let owner = self.keymap.find(shortcut, command.place()).filter(|c| *c != command);
         if let (Some(owner), false) = (owner, self.shortcuts.taken.as_ref() == Some(shortcut)) {
             self.shortcuts.message = format!(
                 "{shortcut} is already used for “{}”. Press it again to use it for “{}” instead.",

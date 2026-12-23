@@ -76,6 +76,28 @@ impl StillRenderer {
         Ok(Still { width, height, rgb })
     }
 
+    /// The whole photo at a smaller size, for thumbnails.
+    pub fn small(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        long_side: u32,
+        space: DisplaySpace,
+    ) -> Result<Still> {
+        let mut settings = settings.clone();
+        photo.measure_upright(&mut settings);
+        let settings = &settings;
+        let canvas = photo.canvas(settings);
+        let zoom = (long_side as f32 / canvas.width.max(canvas.height)).min(1.0);
+        let side = |length: f32| ((length * zoom).round() as u32).max(1);
+        let (width, height) = (side(canvas.width), side(canvas.height));
+        let placement = Placement { canvas, zoom, origin: [MARGIN as f32; 2] };
+        let scene = Scene { photo, settings, placement, space, show: Show::Picture };
+        let rgba = self.tile(&mut View::default(), &scene, [0, 0], (width, height))?;
+        let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+        Ok(Still { width, height, rgb })
+    }
+
     fn tile(
         &self,
         view: &mut View,

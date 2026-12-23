@@ -4,47 +4,25 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-const RAW_EXTENSIONS: [&str; 10] =
-    ["cr3", "cr2", "nef", "arw", "raf", "dng", "orf", "rw2", "pef", "srw"];
-
-/// Things that look like folders but are really documents or apps.
-const PACKAGES: [&str; 5] = ["app", "photoslibrary", "lrdata", "bundle", "aplibrary"];
-
-fn has_extension(path: &Path, list: &[&str]) -> bool {
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    list.iter().any(|e| e.eq_ignore_ascii_case(extension))
-}
-
-fn is_hidden(path: &Path) -> bool {
-    path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
-}
-
-pub fn is_raw(path: &Path) -> bool {
-    has_extension(path, &RAW_EXTENSIONS) && !is_hidden(path)
-}
-
-/// What is directly inside a folder.
-#[derive(Default)]
-pub struct Listing {
-    pub photos: Vec<PathBuf>,
-    pub folders: Vec<PathBuf>,
-}
-
-pub fn list(folder: &Path) -> Result<Listing> {
-    let entries = std::fs::read_dir(folder)
-        .with_context(|| format!("“{}” could not be opened", name(folder)))?;
-    let mut listing = Listing::default();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_raw(&path) {
-            listing.photos.push(path);
-        } else if !is_hidden(&path) && !has_extension(&path, &PACKAGES) && path.is_dir() {
-            listing.folders.push(path);
+/// Memory cards that are plugged in: anything with a folder that cameras make.
+pub fn memory_cards() -> Vec<PathBuf> {
+    let places: Vec<PathBuf> = if cfg!(target_os = "macos") {
+        vec!["/Volumes".into()]
+    } else if cfg!(windows) {
+        ('D'..='Z').map(|letter| format!("{letter}:\\").into()).collect()
+    } else {
+        let user = std::env::var_os("USER").unwrap_or_default();
+        ["/media", "/run/media"].map(|p| Path::new(p).join(&user)).into()
+    };
+    let inside = |place: PathBuf| -> Vec<PathBuf> {
+        if cfg!(windows) {
+            return vec![place];
         }
-    }
-    listing.photos.sort();
-    listing.folders.sort_by_key(|p| name(p).to_lowercase());
-    Ok(listing)
+        let entries = std::fs::read_dir(place).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect()
+    };
+    let cards = places.into_iter().flat_map(inside).map(|p| p.join("DCIM"));
+    cards.filter(|p| p.is_dir()).collect()
 }
 
 /// A name to show, also for the top of a disk, which has no file name.
@@ -72,30 +50,4 @@ pub fn reveal(path: &Path) -> Result<()> {
     };
     command.spawn().context("the file browser could not be opened")?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_folder_lists_photos_and_folders_in_order() {
-        let root = std::env::temp_dir().join(format!("pm-folders-{}", std::process::id()));
-        for folder in ["b", "A", ".hidden", "Pictures.photoslibrary", "odd.cr3x"] {
-            std::fs::create_dir_all(root.join(folder)).unwrap();
-        }
-        for file in ["2.CR3", "1.cr3", "notes.txt", "._1.cr3", "3.nef"] {
-            std::fs::write(root.join(file), "").unwrap();
-        }
-        let listing = list(&root).unwrap();
-        let names = |paths: &[PathBuf]| paths.iter().map(|p| name(p)).collect::<Vec<_>>();
-        assert_eq!(names(&listing.photos), ["1.cr3", "2.CR3", "3.nef"]);
-        assert_eq!(names(&listing.folders), ["A", "b", "odd.cr3x"]);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_missing_folder_is_an_error() {
-        assert!(list(Path::new("/no/such/folder")).is_err());
-    }
 }

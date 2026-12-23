@@ -54,6 +54,7 @@ struct Params {
     photo_rect: [f32; 4],
     surround: [f32; 4],
     warnings: [f32; 4],
+    strip_rect: [f32; 4],
 }
 
 /// Which clipped areas to mark on the photo.
@@ -71,6 +72,12 @@ pub enum Clipping {
     Shadows,
 }
 
+/// A row of small pictures along the bottom, and where it goes.
+pub struct Strip<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub rect: [f32; 4],
+}
+
 /// Draws the photo and the interface into the window in one pass.
 pub struct Presenter {
     /// Brightness of the grey around the photo.
@@ -79,6 +86,8 @@ pub struct Presenter {
     display: DisplaySpace,
     pipeline: wgpu::RenderPipeline,
     params: wgpu::Buffer,
+    /// Stands in for the strip when there is none.
+    nothing: wgpu::Texture,
 }
 
 impl Presenter {
@@ -108,6 +117,7 @@ impl Presenter {
         Self {
             surround: 0.115,
             params: gpu.uniform(&Params::zeroed()),
+            nothing: gpu.photo_target((1, 1)),
             pipeline,
             display,
             gpu: gpu.clone(),
@@ -121,6 +131,7 @@ impl Presenter {
         photo: &wgpu::TextureView,
         photo_rect: [f32; 4],
         warnings: Warnings,
+        strip: Option<Strip<'_>>,
         ui: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
@@ -141,14 +152,17 @@ impl Presenter {
                     },
                     0.0,
                 ],
+                strip_rect: strip.as_ref().map_or([0.0; 4], |s| s.rect),
             }),
         );
+        let strip = strip.map_or(&self.nothing, |s| s.texture).create_view(&Default::default());
         let group = self.gpu.bind(
             &self.pipeline.get_bind_group_layout(0),
             &[
                 (0, self.params.as_entire_binding()),
                 (1, Res::TextureView(photo)),
                 (2, Res::TextureView(ui)),
+                (3, Res::TextureView(&strip)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

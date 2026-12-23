@@ -4,6 +4,7 @@ import {
     AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Handle, SliderRow, Tabs, TextButton,
     Tick, TurnButton,
 } from "controls.slint";
+import { DetailsPanel, ImportPanel } from "library.slint";
 
 export struct SectionRow {
     title: string,
@@ -350,6 +351,8 @@ component Extras inherits VerticalLayout {
 }
 
 export component RightPanel inherits Rectangle {
+    // Develop, the library or an import.
+    in property <int> mode;
     // Where the self-test should click.
     out property <length> ratio-y: crop.ratio-y;
     out property <length> sections-y: sections.absolute-position.y;
@@ -366,8 +369,10 @@ export component RightPanel inherits Rectangle {
     }
 
     VerticalLayout {
-        Histogram { }
-        HorizontalLayout {
+        if root.mode != 2: Histogram { }
+        if root.mode == 1: DetailsPanel { vertical-stretch: 1; }
+        if root.mode == 2: ImportPanel { vertical-stretch: 1; }
+        if root.mode == 0: HorizontalLayout {
             padding-left: 8px;
             padding-right: 8px;
             padding-bottom: 6px;
@@ -380,7 +385,11 @@ export component RightPanel inherits Rectangle {
         }
         crop := CropPanel { }
         scroll := ScrollView {
-            vertical-stretch: 1;
+            // Kept while hidden, so that it stays where it was scrolled to.
+            visible: root.mode == 0;
+            vertical-stretch: root.mode == 0 ? 1 : 0;
+            min-height: root.mode == 0 ? 60px : 0px;
+            max-height: root.mode == 0 ? 100000px : 0px;
             content-width: self.visible-width;
             enabled: Adjust.can-edit;
             sections := VerticalLayout {
@@ -400,7 +409,7 @@ export component RightPanel inherits Rectangle {
                 }
             }
         }
-        if Adjust.selected-count > 1: HorizontalLayout {
+        if root.mode == 0 && Adjust.selected-count > 1: HorizontalLayout {
             padding-left: 14px;
             padding-right: 8px;
             padding-top: 6px;
@@ -414,7 +423,7 @@ export component RightPanel inherits Rectangle {
             CommandButton { text: "Auto Sync"; compact: true; active: Adjust.auto-sync; command: "AutoSync"; }
             CommandButton { text: "Sync…"; compact: true; command: "Sync"; }
         }
-        HorizontalLayout {
+        if root.mode == 0: HorizontalLayout {
             padding: 6px;
             alignment: space-between;
             CommandButton { text: "Copy…"; compact: true; enabled: Adjust.can-edit; command: "CopySettings"; }

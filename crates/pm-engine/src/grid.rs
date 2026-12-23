@@ -6,8 +6,6 @@ use wgpu::BindingResource as Res;
 use crate::color::to_gpu;
 use crate::{DisplaySpace, Gpu};
 
-/// Thumbnails are stored in square atlas layers of this size.
-pub const THUMB: u32 = 384;
 const NOT_LOADED: u32 = u32::MAX;
 
 /// Where cells sit. Positions are in physical pixels.
@@ -16,7 +14,7 @@ pub struct GridLayout {
     pub columns: usize,
     pub cell: (f32, f32),
     pub gap: f32,
-    /// Room for a name under each cell.
+    /// Room under each cell for a name, or for stars and flags.
     pub caption: f32,
 }
 
@@ -54,13 +52,6 @@ impl GridLayout {
         (index < count).then_some(index)
     }
 
-    /// Where a photo of the given aspect ratio sits, centred in its cell.
-    fn fitted(&self, index: usize, aspect: f32) -> [f32; 4] {
-        let [x, y, w, h] = self.rect(index);
-        let (width, height) = (w.min(h * aspect), h.min(w / aspect));
-        [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height]
-    }
-
     /// Left, top, width and height, before scrolling.
     pub fn rect(&self, index: usize) -> [f32; 4] {
         let (row, column) = (index / self.columns, index % self.columns);
@@ -73,12 +64,22 @@ impl GridLayout {
     }
 }
 
+/// Where a photo of the given shape sits, centred in a space.
+fn fitted([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
+    let (width, height) = (w.min(h * aspect), h.min(w / aspect));
+    [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height]
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Cell {
-    rect: [f32; 4],
+    card: [f32; 4],
+    photo: [f32; 4],
     layer: u32,
     state: u32,
+    /// The place in a stack, and how many there are.
+    stack: u32,
+    footer: f32,
 }
 
 #[repr(C)]
@@ -86,15 +87,15 @@ struct Cell {
 struct Params {
     srgb_to_display: [[f32; 4]; 3],
     size: [f32; 2],
-    scroll: f32,
-    corner: f32,
+    scale: f32,
+    surround: f32,
 }
 
 /// Decides which atlas layer each thumbnail lives in, reusing the layer that
 /// has gone unseen the longest.
 struct Slots {
-    layers: HashMap<usize, u32>,
-    owner: Vec<Option<usize>>,
+    layers: HashMap<i64, u32>,
+    owner: Vec<Option<i64>>,
     last_seen: Vec<u64>,
     clock: u64,
 }
@@ -110,30 +111,81 @@ impl Slots {
         }
     }
 
-    fn see(&mut self, index: usize) -> Option<u32> {
-        let layer = *self.layers.get(&index)?;
+    fn see(&mut self, key: i64) -> Option<u32> {
+        let layer = *self.layers.get(&key)?;
         self.last_seen[layer as usize] = self.clock;
         Some(layer)
     }
 
-    fn claim(&mut self, index: usize) -> Option<u32> {
+    fn claim(&mut self, key: i64) -> Option<u32> {
         let layer = (0..self.owner.len()).min_by_key(|l| self.last_seen[*l])?;
-        if let Some(old) = self.owner[layer].replace(index) {
+        if let Some(old) = self.owner[layer].replace(key) {
             self.layers.remove(&old);
         }
-        self.layers.insert(index, layer as u32);
+        self.layers.insert(key, layer as u32);
         self.last_seen[layer] = self.clock;
         Some(layer as u32)
     }
 }
 
-/// How a cell in the grid stands out.
+/// What is drawn on and around a thumbnail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mark {
     pub current: bool,
     /// One of several chosen photos.
     pub selected: bool,
     pub edited: bool,
+    pub stars: u8,
+    /// 1 for picked and -1 for rejected.
+    pub flag: i8,
+    /// 0 for none, then red, yellow, green, blue and purple.
+    pub label: u8,
+    pub copy: bool,
+    pub missing: bool,
+    /// Dimmed, as something to pass over.
+    pub faded: bool,
+    /// Counting from 1, and how many there are in all. 0 if not in a stack.
+    pub stack: (u16, u16),
+}
+
+impl Mark {
+    fn bits(self) -> u32 {
+        let flag = match self.flag {
+            0 => 0,
+            1.. => 1,
+            _ => 2,
+        };
+        u32::from(self.current)
+            | u32::from(self.edited) << 1
+            | u32::from(self.selected) << 2
+            | u32::from(self.stars.min(5)) << 3
+            | flag << 6
+            | u32::from(self.label.min(5)) << 8
+            | u32::from(self.copy) << 11
+            | u32::from(self.missing) << 12
+            | u32::from(self.faded) << 13
+    }
+}
+
+/// One thumbnail to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tile {
+    /// Which picture.
+    pub key: i64,
+    /// The space for the picture, in pixels of the target.
+    pub rect: [f32; 4],
+    /// Space around the picture for a frame, and below it for stars and flags.
+    pub frame: f32,
+    pub footer: f32,
+    pub mark: Mark,
+}
+
+/// What a layer of the atlas holds.
+#[derive(Clone, Copy)]
+struct Held {
+    /// The settings the picture was made with. `None` if it is only standing in.
+    look: Option<u64>,
+    aspect: f32,
 }
 
 /// Draws any number of thumbnails from a fixed amount of GPU memory. The least
@@ -147,18 +199,23 @@ pub struct ThumbnailGrid {
     atlas: wgpu::Texture,
     group: wgpu::BindGroup,
     slots: Slots,
-    /// Width over height of the photo in each atlas layer.
-    aspects: Vec<f32>,
+    held: Vec<Held>,
+    side: u32,
+    /// Physical pixels per interface unit.
+    pub scale: f32,
+    /// Brightness of the grey behind.
+    pub surround: f32,
 }
 
 const MAX_CELLS: usize = 4096;
 
 impl ThumbnailGrid {
-    pub fn new(gpu: &Gpu, display: DisplaySpace, capacity: u32) -> Self {
+    /// Pictures are stored as squares with sides of `side` pixels.
+    pub fn new(gpu: &Gpu, display: DisplaySpace, side: u32, capacity: u32) -> Self {
         let capacity = capacity.min(gpu.device.limits().max_texture_array_layers).min(1024);
         let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("thumbnails"),
-            size: wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: capacity },
+            size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: capacity },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -167,7 +224,9 @@ impl ThumbnailGrid {
             view_formats: &[],
         });
         let shader = gpu.shader("grid", include_str!("shaders/grid.wgsl"));
-        let attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32, 2 => Uint32];
+        let attributes = wgpu::vertex_attr_array![
+            0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32
+        ];
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid"),
             layout: None,
@@ -227,7 +286,10 @@ impl ThumbnailGrid {
             atlas,
             group,
             slots: Slots::new(capacity as usize),
-            aspects: vec![1.5; capacity as usize],
+            held: vec![Held { look: None, aspect: 1.5 }; capacity as usize],
+            side,
+            scale: 1.0,
+            surround: 0.115,
             display,
             gpu: gpu.clone(),
         }
@@ -235,23 +297,32 @@ impl ThumbnailGrid {
 
     /// How many thumbnails fit.
     pub fn capacity(&self) -> u32 {
-        self.aspects.len() as u32
+        self.held.len() as u32
     }
 
-    pub fn has(&self, index: usize) -> bool {
-        self.slots.layers.contains_key(&index)
+    pub fn side(&self) -> u32 {
+        self.side
     }
 
-    /// Stores a `THUMB`-square RGBA thumbnail, replacing the stalest one. The
-    /// photo fills the square; `aspect` is its true width over height.
-    pub fn insert(&mut self, index: usize, rgba: &[u8], aspect: f32) {
-        if self.has(index) || rgba.len() != (THUMB * THUMB * 4) as usize {
+    /// Whether there is a picture made with these settings.
+    pub fn has(&self, key: i64, look: u64) -> bool {
+        let layer = self.slots.layers.get(&key);
+        layer.is_some_and(|l| self.held[*l as usize].look == Some(look))
+    }
+
+    /// Stores a square RGBA thumbnail, replacing the one that has gone unseen
+    /// the longest. The photo fills the square; `aspect` is its true width over
+    /// height. Without a `look` it only stands in until the right one is ready.
+    pub fn insert(&mut self, key: i64, look: Option<u64>, rgba: &[u8], aspect: f32) {
+        if rgba.len() != (self.side * self.side * 4) as usize {
             return;
         }
-        let Some(layer) = self.slots.claim(index) else {
+        let known = self.slots.see(key);
+        if known.is_some_and(|l| look.is_none() && self.held[l as usize].look.is_some()) {
             return;
-        };
-        self.aspects[layer as usize] = aspect;
+        }
+        let Some(layer) = known.or_else(|| self.slots.claim(key)) else { return };
+        self.held[layer as usize] = Held { look, aspect };
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.atlas,
@@ -262,61 +333,53 @@ impl ThumbnailGrid {
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(THUMB * 4),
+                bytes_per_row: Some(self.side * 4),
                 rows_per_image: None,
             },
-            wgpu::Extent3d { width: THUMB, height: THUMB, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: self.side, height: self.side, depth_or_array_layers: 1 },
         );
     }
 
-    /// Draws the visible cells. Returns how many were still loading.
-    #[allow(clippy::too_many_arguments)]
+    /// Draws thumbnails on an empty target. Returns how many had no picture yet.
     pub fn render(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        layout: &GridLayout,
-        count: usize,
-        mark: &dyn Fn(usize) -> Mark,
-        scroll: f32,
-        target: &wgpu::TextureView,
-        size: (u32, u32),
+        tiles: &[Tile],
+        target: &wgpu::Texture,
     ) -> usize {
         self.slots.clock += 1;
         let mut blank = 0;
-        let cells: Vec<Cell> = layout
-            .visible(count, scroll, size.1 as f32)
+        let cells: Vec<Cell> = tiles
+            .iter()
             .take(MAX_CELLS)
-            .map(|index| {
-                let layer = self.slots.see(index);
+            .map(|tile| {
+                let layer = self.slots.see(tile.key);
                 blank += usize::from(layer.is_none());
+                let aspect = layer.map(|l| self.held[l as usize].aspect);
+                let ([x, y, w, h], frame) = (tile.rect, tile.frame);
+                let (place, count) = tile.mark.stack;
                 Cell {
-                    rect: match layer {
-                        Some(layer) => layout.fitted(index, self.aspects[layer as usize]),
-                        None => layout.rect(index),
-                    },
+                    card: [x - frame, y - frame, w + 2.0 * frame, h + 2.0 * frame + tile.footer],
+                    photo: aspect.map_or(tile.rect, |a| fitted(tile.rect, a)),
                     layer: layer.unwrap_or(NOT_LOADED),
-                    state: {
-                        let Mark { current, selected, edited } = mark(index);
-                        u32::from(current) | u32::from(edited) << 1 | u32::from(selected) << 2
-                    },
+                    state: tile.mark.bits(),
+                    stack: u32::from(place) | u32::from(count) << 16,
+                    footer: tile.footer,
                 }
             })
             .collect();
-        self.gpu.queue.write_buffer(
-            &self.params,
-            0,
-            bytemuck::bytes_of(&Params {
-                srgb_to_display: to_gpu(&self.display.srgb_to_display()),
-                size: [size.0 as f32, size.1 as f32],
-                scroll,
-                corner: 6.0,
-            }),
-        );
+        let params = Params {
+            srgb_to_display: to_gpu(&self.display.srgb_to_display()),
+            size: [target.width() as f32, target.height() as f32],
+            scale: self.scale,
+            surround: self.surround,
+        };
+        self.gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
         self.gpu.queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&cells));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("grid"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+                view: &target.create_view(&Default::default()),
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
@@ -374,7 +437,7 @@ mod tests {
     fn portrait_photos_keep_their_shape_inside_the_cell() {
         let layout = GridLayout::new(1700.0, 220.0, 12.0);
         let cell = layout.rect(7);
-        let [x, y, w, h] = layout.fitted(7, 2.0 / 3.0);
+        let [x, y, w, h] = fitted(cell, 2.0 / 3.0);
         assert!((w / h - 2.0 / 3.0).abs() < 1e-3);
         assert!(x > cell[0] && x + w < cell[0] + cell[2]);
         assert!((y, h) == (cell[1], cell[3]));

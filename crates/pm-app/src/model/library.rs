@@ -1,0 +1,819 @@
+//! The library: what is listed, culling, collections, keywords and stacks, and
+//! taking any of it back.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use pm_catalog::{
+    Collection, CollectionId, Flag, KeywordId, Kind, Label, Listing, PhotoId, QUICK, Query, Source,
+    Step, look_of,
+};
+use pm_edit::{History, Settings};
+use serde::{Deserialize, Serialize};
+
+use super::{Action, Change, Compare, Dialog, Document, Model, Shot, Tool};
+
+/// What fills the middle of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Screen {
+    #[default]
+    Grid,
+    /// One photo, for looking and choosing.
+    Loupe,
+    /// The best so far on the left, and the next one on the right.
+    Compare,
+    /// All the selected photos at once.
+    Survey,
+    Develop,
+    /// Choosing what to bring in.
+    Import,
+}
+
+impl Screen {
+    /// Whether the RAW itself is drawn, rather than thumbnails.
+    pub fn shows_photo(self) -> bool {
+        matches!(self, Self::Loupe | Self::Compare | Self::Develop)
+    }
+
+    pub fn is_library(self) -> bool {
+        matches!(self, Self::Grid | Self::Loupe | Self::Compare | Self::Survey)
+    }
+}
+
+/// Something that was done and can be taken back.
+#[derive(Debug)]
+pub(super) enum Done {
+    Library(Step),
+    /// Several photos changed at once, with the step each is at.
+    Together(Vec<(PhotoId, usize)>),
+    /// The next step in one photo's own history.
+    Edit(PhotoId),
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Log {
+    pub done: Vec<Done>,
+    pub undone: Vec<Done>,
+}
+
+/// More than anyone would go back by hand.
+const LONGEST: usize = 300;
+
+impl Log {
+    pub fn add(&mut self, done: Done) {
+        self.undone.clear();
+        self.done.push(done);
+        if self.done.len() > LONGEST {
+            self.done.remove(0);
+        }
+    }
+}
+
+/// The most photos that are still large enough to tell apart.
+pub const MOST_SURVEYED: usize = 24;
+
+// What is listed.
+impl Model {
+    pub fn current(&self) -> Option<PhotoId> {
+        self.photos.get(self.index).copied()
+    }
+
+    /// The selected photos in the order they are shown.
+    pub fn selected(&self) -> Vec<PhotoId> {
+        self.selection.iter().filter_map(|i| self.photos.get(*i).copied()).collect()
+    }
+
+    /// The photos an action is for: all the selected ones in the grid, and only
+    /// the one on screen otherwise.
+    pub fn targets(&self) -> Vec<PhotoId> {
+        let all = matches!(self.screen, Screen::Grid | Screen::Survey) || self.syncs();
+        if all && self.selection.len() > 1 {
+            self.selected()
+        } else {
+            self.current().into_iter().collect()
+        }
+    }
+
+    pub(super) fn syncs(&self) -> bool {
+        self.auto_sync && self.screen == Screen::Develop
+    }
+
+    fn effective_query(&self) -> Query {
+        let mut query = self.query.clone();
+        if !self.filter_on {
+            query.filter = Default::default();
+        }
+        query
+    }
+
+    pub fn is_outdated(&self) -> bool {
+        self.listed != self.library.revision
+    }
+
+    /// Brings the list up to date if anything in the library has changed.
+    pub fn refresh(&mut self) {
+        if self.is_outdated() {
+            self.relist();
+        }
+    }
+
+    /// Lists again, keeping the same photos selected as far as possible.
+    pub fn relist(&mut self) {
+        self.listed = self.library.revision;
+        let Listing { photos, stacks, unfiltered } = self.library.list(&self.effective_query());
+        (self.stacks, self.unfiltered) = (stacks, unfiltered);
+        self.dirty = true;
+        if photos == self.photos {
+            return;
+        }
+        let old = std::mem::replace(&mut self.photos, photos);
+        let places: HashMap<PhotoId, usize> =
+            self.photos.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let kept: BTreeSet<usize> =
+            self.selection.iter().filter_map(|i| places.get(old.get(*i)?).copied()).collect();
+        // Without the current photo, the next one that is still there.
+        let after = old.iter().skip(self.index).chain(old.iter().take(self.index).rev());
+        let next = after.filter_map(|id| places.get(id).copied()).next().unwrap_or(0);
+        let same = old.get(self.index) == self.photos.get(next) && !self.photos.is_empty();
+        self.selection = kept;
+        self.selection.insert(next);
+        self.index = next;
+        if same {
+            if self.screen == Screen::Grid {
+                self.scroll = self.scroll.min(self.scroll_end());
+            }
+            self.actions.push(Action::ViewChanged);
+        } else {
+            self.actions.push(Action::Show(next));
+        }
+    }
+
+    /// Shows photos from somewhere else, starting with one of them if it is
+    /// there.
+    pub fn browse_source(&mut self, source: Source, photo: Option<PhotoId>) {
+        self.finish_drag();
+        self.query.source = source;
+        let current = photo.or_else(|| self.current());
+        self.compare = Compare::Nothing;
+        self.listed = self.library.revision;
+        let Listing { photos, stacks, unfiltered } = self.library.list(&self.effective_query());
+        (self.photos, self.stacks, self.unfiltered) = (photos, stacks, unfiltered);
+        self.index = current.and_then(|c| self.photos.iter().position(|p| *p == c)).unwrap_or(0);
+        self.selection = [self.index].into();
+        self.scroll = 0.0;
+        if matches!(self.screen, Screen::Compare | Screen::Survey | Screen::Import) {
+            self.screen = Screen::Grid;
+        }
+        self.dirty = true;
+        self.actions.push(Action::Show(self.index));
+        if let Source::Folder(folder) = &self.query.source {
+            self.actions.push(Action::CheckFolder(folder.clone()));
+        }
+    }
+
+    pub fn folder(&self) -> Option<PathBuf> {
+        match &self.query.source {
+            Source::Folder(folder) => Some(folder.clone()),
+            _ => self.library.path(self.current()?)?.parent().map(Into::into),
+        }
+    }
+
+    pub fn change_filter(&mut self, change: impl FnOnce(&mut pm_catalog::Filter)) {
+        change(&mut self.query.filter);
+        self.filter_on = true;
+        self.relist();
+    }
+
+    /// The name of what is being shown.
+    pub fn source_name(&self) -> String {
+        match &self.query.source {
+            Source::All => "All Photos".into(),
+            Source::LastImport => "Last Import".into(),
+            Source::Folder(path) => crate::folders::name(path),
+            Source::Collection(id) => {
+                self.library.collection(*id).map(|c| c.name.clone()).unwrap_or_default()
+            }
+        }
+    }
+
+    pub fn name_of(&self, id: PhotoId) -> String {
+        let (Some(photo), Some(file)) = (self.library.photo(id), self.library.file_of(id)) else {
+            return String::new();
+        };
+        match photo.copy {
+            0 => file.name.to_string(),
+            _ => format!("{} ({})", file.name, photo.words.copy_name),
+        }
+    }
+}
+
+// Edits, which are read when they are first needed.
+impl Model {
+    pub(super) fn shot_of(&self, id: PhotoId) -> Shot {
+        let facts = self.library.file_of(id).map(|f| &f.facts);
+        facts.map_or_else(Shot::default, |f| Shot { camera: f.camera.to_string(), iso: f.iso })
+    }
+
+    /// Makes sure that a photo's edit is in memory. False if it cannot be read,
+    /// in which case it must not be changed either.
+    pub fn load_document(&mut self, id: PhotoId) -> bool {
+        if self.documents.contains_key(&id) {
+            return true;
+        }
+        let Some(photo) = self.library.photo(id) else { return false };
+        if self.locked.contains_key(&id) {
+            return false;
+        }
+        let saved = if photo.saved { (self.read_edit)(id) } else { Ok(None) };
+        let shot = self.shot_of(id);
+        let start = self.start_for(&shot);
+        let (history, snapshots) = match saved {
+            Ok(None) => (History::new("Original", start.clone()), Vec::new()),
+            Ok(Some((edit, history))) => {
+                let history = history.unwrap_or_else(|| {
+                    let mut history = History::new("Original", start.clone());
+                    history.now = edit.settings;
+                    history.commit("Earlier edit", "", false);
+                    history
+                });
+                (history, edit.snapshots)
+            }
+            Err(e) => {
+                let reason = format!("{}: {e:#}", self.name_of(id));
+                self.locked.insert(id, reason.clone());
+                self.actions.push(Action::Warn(reason));
+                return false;
+            }
+        };
+        self.documents.insert(id, Document { history, snapshots, start, shot });
+        true
+    }
+
+    /// A fingerprint of how a photo looks now, for its thumbnail.
+    pub fn look(&self, id: PhotoId) -> u64 {
+        match self.library.photo(id) {
+            Some(photo) if photo.saved => photo.look,
+            Some(_) => self.start_look(id),
+            None => 0,
+        }
+    }
+
+    /// How it looks before anyone has changed it.
+    fn start_look(&self, id: PhotoId) -> u64 {
+        if !self.presets.has_defaults() {
+            return 0;
+        }
+        let shot = self.shot_of(id);
+        if let Some(look) = self.start_looks.borrow().get(&shot) {
+            return *look;
+        }
+        let look = look_of(&self.start_for(&shot));
+        self.start_looks.borrow_mut().insert(shot, look);
+        look
+    }
+
+    pub fn is_edited(&self, id: PhotoId) -> bool {
+        match self.documents.get(&id) {
+            Some(d) => d.history.now != d.start,
+            None => {
+                let saved = self.library.photo(id).filter(|p| p.saved);
+                saved.is_some_and(|p| p.look != self.start_look(id))
+            }
+        }
+    }
+
+    /// Settings to render a photo with, wherever they are.
+    pub fn settings_for(&mut self, id: PhotoId) -> Option<Settings> {
+        self.load_document(id).then(|| self.settings_of(id))
+    }
+}
+
+// Changes to the library.
+impl Model {
+    /// Does something that can be undone, and says so if it went to more than
+    /// the photo on screen.
+    pub(super) fn step(&mut self, label: &str, change: impl FnOnce(&mut pm_catalog::Library)) {
+        self.finish_drag();
+        self.finish_pending();
+        if let Some(step) = self.library.step(label, change) {
+            self.log.add(Done::Library(step));
+            self.dirty = true;
+        }
+    }
+
+    /// Changes the notes of the photos an action is for.
+    fn mark(&mut self, label: &str, advance: bool, change: impl Fn(&mut pm_catalog::Photo) + Copy) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let next = self.photos.get(self.index + 1).copied();
+        self.step(label, |l| l.change_all(&targets, change));
+        if targets.len() > 1 {
+            self.say(format!("{label}: {} photos", targets.len()));
+        } else if self.screen.shows_photo() {
+            self.say(label.to_owned());
+        }
+        if (advance || self.auto_advance) && targets.len() == 1 {
+            // A filter may take the photo away, and then the next one is already
+            // the current one.
+            self.refresh();
+            if let Some(at) = next.and_then(|n| self.photos.iter().position(|p| *p == n)) {
+                self.actions.push(Action::Show(at));
+                if self.screen == Screen::Grid {
+                    self.selection = [at].into();
+                }
+            }
+        }
+    }
+
+    pub fn rate(&mut self, stars: u8, advance: bool) {
+        let label = match stars {
+            0 => "No rating".into(),
+            1 => "1 star".into(),
+            n => format!("{n} stars"),
+        };
+        self.mark(&label, advance, |p| p.rating = stars.min(5));
+    }
+
+    pub fn flag(&mut self, flag: Flag, advance: bool) {
+        let label = match flag {
+            Flag::Picked => "Picked",
+            Flag::None => "Flag removed",
+            Flag::Rejected => "Rejected",
+        };
+        self.mark(label, advance, |p| p.flag = flag);
+    }
+
+    /// The same label again takes it away.
+    pub fn label(&mut self, label: Label, advance: bool) {
+        let all = self
+            .targets()
+            .iter()
+            .all(|id| self.library.photo(*id).is_some_and(|p| p.label == label));
+        let label = if all { Label::None } else { label };
+        let name = if label == Label::None {
+            "Label removed".into()
+        } else {
+            format!("{} label", label.name())
+        };
+        self.mark(&name, advance, |p| p.label = label);
+    }
+
+    /// Adds keywords as typed: several with commas between them, and `>` in
+    /// front of what one belongs to, as in `Wellington > New Zealand`.
+    pub fn add_keywords(&mut self, typed: &str) {
+        let targets = self.targets();
+        let paths = keyword_paths(typed);
+        if targets.is_empty() || paths.is_empty() {
+            return;
+        }
+        let mut used = Vec::new();
+        self.step("Add keywords", |l| {
+            for path in &paths {
+                if let Some(keyword) = l.add_keyword(path) {
+                    l.tag(&targets, keyword, true);
+                    used.push(keyword);
+                }
+            }
+        });
+        used.into_iter().for_each(|k| self.used_keyword(k));
+        self.keyword_search.clear();
+    }
+
+    pub fn tag(&mut self, keyword: KeywordId, on: bool) {
+        let targets = self.targets();
+        let label = if on { "Add keyword" } else { "Remove keyword" };
+        self.step(label, |l| l.tag(&targets, keyword, on));
+        if on {
+            self.used_keyword(keyword);
+        }
+    }
+
+    /// Adds the photos to a collection, or takes them out if all of them are in
+    /// it already.
+    pub fn toggle_collected(&mut self, collection: CollectionId) {
+        let targets = self.targets();
+        let Some(name) = self.library.collection(collection).map(|c| c.name.clone()) else {
+            return;
+        };
+        let all = targets.iter().all(|id| self.library.is_in(collection, *id));
+        let label = format!("{} “{name}”", if all { "Remove from" } else { "Add to" });
+        self.step(&label, |l| l.collect(collection, &targets, !all));
+        let count = match targets.len() {
+            1 => "1 photo".into(),
+            n => format!("{n} photos"),
+        };
+        let verb = if all { "taken out of" } else { "added to" };
+        self.say(format!("{count} {verb} “{name}”"));
+    }
+
+    /// Where B puts photos.
+    pub fn target_collection(&self) -> CollectionId {
+        let chosen = self.library.setting("target").and_then(|v| v.parse().ok()).map(CollectionId);
+        let manual = |id: &CollectionId| {
+            let collection = self.library.collection(*id);
+            collection.is_some_and(|c| matches!(c.kind, Kind::Manual(_)))
+        };
+        chosen.filter(manual).unwrap_or(QUICK)
+    }
+
+    pub fn save_collection(&mut self, id: Option<CollectionId>, name: &str, kind: Kind) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return self.say("Give it a name first.");
+        }
+        let mut made = id;
+        // Inside the set that is being shown, if it is one.
+        let parent = match &self.query.source {
+            Source::Collection(c) => self.library.collection(*c).and_then(|c| match c.kind {
+                Kind::Set => Some(c.id),
+                _ => c.parent,
+            }),
+            _ => None,
+        };
+        let photos = if matches!(kind, Kind::Manual(_)) && id.is_none() && self.collect_selected {
+            self.targets()
+        } else {
+            Vec::new()
+        };
+        let label = if id.is_some() { "Change collection" } else { "New collection" };
+        self.step(label, |l| match id.and_then(|id| l.collection(id)).cloned() {
+            Some(old) => l.change_collection(Collection { name, kind, ..old }),
+            None => {
+                let new = l.add_collection(&name, parent, kind);
+                l.collect(new, &photos, true);
+                made = Some(new);
+            }
+        });
+        self.dialog = None;
+        if let Some(id) = made.filter(|_| self.screen.is_library()) {
+            self.browse_source(Source::Collection(id), None);
+        }
+    }
+
+    pub fn remove_collection(&mut self, id: CollectionId) {
+        let Some(name) = self.library.collection(id).map(|c| c.name.clone()) else { return };
+        self.step("Delete collection", |l| l.remove_collection(id));
+        self.offer_undo(format!("“{name}” deleted. The photos are still in the library."));
+        if self.query.source == Source::Collection(id) {
+            self.browse_source(Source::All, None);
+        }
+    }
+
+    /// Takes photos out of the collection being shown, or else out of the
+    /// library. The files stay where they are.
+    pub fn remove_photos(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let count = match targets.len() {
+            1 => "1 photo".into(),
+            n => format!("{n} photos"),
+        };
+        if let Source::Collection(id) = self.query.source {
+            let manual = self.library.collection(id).is_some_and(|c| c.items().is_some());
+            if manual {
+                self.step("Remove from collection", |l| l.collect(id, &targets, false));
+                return self.offer_undo(format!("{count} taken out of the collection"));
+            }
+        }
+        self.step("Remove from library", |l| l.change_all(&targets, |p| p.removed = true));
+        self.offer_undo(format!("{count} removed from the library. The files were not touched."));
+    }
+
+    /// Takes everything in a folder out of the library. The files stay.
+    pub fn remove_folder(&mut self, folder: &std::path::Path) {
+        let inside: std::collections::HashSet<_> = self
+            .library
+            .folders()
+            .filter(|(_, p)| p.starts_with(folder))
+            .map(|(id, _)| id)
+            .collect();
+        let photos = self.library.live().filter(|(_, f)| inside.contains(&f.folder));
+        let photos: Vec<PhotoId> = photos.map(|(p, _)| p.id).collect();
+        self.step("Remove folder", |l| l.change_all(&photos, |p| p.removed = true));
+        let name = crate::folders::name(folder);
+        self.offer_undo(format!("“{name}” removed from the library. The files were not touched."));
+        if matches!(&self.query.source, Source::Folder(f) if f.starts_with(folder)) {
+            self.browse_source(Source::All, None);
+        }
+    }
+
+    /// Takes out the rejected photos, perhaps with their files.
+    pub fn remove_rejected(&mut self, files: bool) {
+        self.dialog = None;
+        let rejected = self.rejected();
+        if files {
+            self.actions.push(Action::DeleteFiles(rejected));
+        } else {
+            let count = rejected.len();
+            self.step("Remove rejected", |l| l.change_all(&rejected, |p| p.removed = true));
+            let photos = if count == 1 { "1 photo".into() } else { format!("{count} photos") };
+            self.offer_undo(format!("{photos} removed from the library"));
+        }
+    }
+
+    /// Photos marked as rejected in what is being shown.
+    pub fn rejected(&self) -> Vec<PhotoId> {
+        let is = |id: &PhotoId| self.library.photo(*id).is_some_and(|p| p.flag == Flag::Rejected);
+        self.photos.iter().copied().filter(is).collect()
+    }
+
+    pub fn virtual_copy(&mut self) {
+        let targets = self.targets();
+        let mut made = Vec::new();
+        for id in &targets {
+            // Read before the copy exists, so that it starts from the same.
+            self.load_document(*id);
+        }
+        self.step("Virtual copy", |l| made.extend(targets.iter().filter_map(|t| l.copy_photo(*t))));
+        for (from, to) in targets.iter().zip(&made) {
+            if let Some(document) = self.documents.get(from).cloned() {
+                self.documents.insert(*to, document);
+            }
+        }
+        self.relist();
+        if let Some(at) = made.first().and_then(|m| self.photos.iter().position(|p| p == m)) {
+            self.selection =
+                made.iter().filter_map(|m| self.photos.iter().position(|p| p == m)).collect();
+            self.actions.push(Action::Show(at));
+        }
+        match made.len() {
+            0 => {}
+            1 => self.say("Virtual copy made. It can be edited by itself."),
+            n => self.say(format!("{n} virtual copies made")),
+        }
+    }
+
+    pub fn stack(&mut self) {
+        let targets = self.selected();
+        if targets.len() < 2 {
+            return self.say("Select the photos that belong together first.");
+        }
+        self.step("Stack", |l| _ = l.make_stack(&targets));
+    }
+
+    /// Takes whole stacks apart, whichever of their photos is selected.
+    pub fn unstack(&mut self) {
+        let targets = self.targets();
+        let stacks: BTreeSet<_> =
+            targets.iter().filter_map(|id| self.library.photo(*id)?.stack).collect();
+        if stacks.is_empty() {
+            return self.say("This photo is not in a stack.");
+        }
+        let photos: Vec<PhotoId> = stacks.into_iter().flat_map(|s| self.library.stack(s)).collect();
+        self.step("Unstack", |l| l.unstack(&photos));
+    }
+
+    pub fn toggle_stack(&mut self) {
+        let Some(stack) = self.current().and_then(|id| self.library.photo(id)?.stack) else {
+            return self.say("This photo is not in a stack.");
+        };
+        let open = !self.library.is_open(stack);
+        let top = self.library.stack(stack).first().copied();
+        self.library.open_stack(stack, open);
+        self.relist();
+        // Closed, only the top photo is left to stand on.
+        if let Some(at) =
+            top.filter(|_| !open).and_then(|t| self.photos.iter().position(|p| *p == t))
+        {
+            self.selection = [at].into();
+            self.actions.push(Action::Show(at));
+        }
+    }
+
+    /// Stacks photos taken within so many seconds of the one before.
+    pub fn stack_by_time(&mut self, seconds: i64) {
+        let mut shown: Vec<(i64, PhotoId)> = self
+            .photos
+            .iter()
+            .filter_map(|id| Some((self.library.file_of(*id)?.facts.time(), *id)))
+            .filter(|(_, id)| self.library.photo(*id).is_some_and(|p| p.stack.is_none()))
+            .collect();
+        shown.sort_unstable();
+        let groups: Vec<Vec<PhotoId>> = shown
+            .chunk_by(|a, b| b.0 - a.0 <= seconds)
+            .filter(|g| g.len() > 1)
+            .map(|g| g.iter().map(|(_, id)| *id).collect())
+            .collect();
+        let count = groups.len();
+        self.step("Stack by time", |l| {
+            for group in &groups {
+                l.make_stack(group);
+            }
+        });
+        match count {
+            0 => self.say("No photos were taken that close together."),
+            1 => self.offer_undo("1 stack made".into()),
+            n => self.offer_undo(format!("{n} stacks made")),
+        }
+    }
+
+    pub(super) fn offer_undo(&mut self, text: String) {
+        self.actions.push(Action::Say { text, offer: Some(super::Offer::UndoLast) });
+    }
+}
+
+/// `Birds, Wellington > New Zealand` becomes `[Birds]` and `[New Zealand,
+/// Wellington]`, which start at the top.
+pub fn keyword_paths(typed: &str) -> Vec<Vec<String>> {
+    let path = |text: &str| -> Vec<String> {
+        let names = text.split('>').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        let mut names: Vec<String> = names.collect();
+        names.reverse();
+        names
+    };
+    typed.split([',', ';']).map(path).filter(|p| !p.is_empty()).collect()
+}
+
+// Undo and redo, which take back whatever happened last.
+impl Model {
+    /// The last thing that can be taken back from here. Edits of photos that
+    /// are not on screen are left alone.
+    fn last(&self, log: &[Done]) -> Option<usize> {
+        let here = self.current();
+        log.iter().rposition(|d| !matches!(d, Done::Edit(id) if Some(*id) != here))
+    }
+
+    pub fn undo(&mut self) {
+        self.retrace(false);
+    }
+
+    pub fn redo(&mut self) {
+        self.retrace(true);
+    }
+
+    fn retrace(&mut self, redo: bool) {
+        self.finish_drag();
+        self.finish_pending();
+        self.end_preview();
+        let from = if redo { &mut self.log.undone } else { &mut self.log.done };
+        let entries = std::mem::take(from);
+        let at = self.last(&entries);
+        let from = if redo { &mut self.log.undone } else { &mut self.log.done };
+        *from = entries;
+        let taken = at.map(|at| from.remove(at));
+        let step = if redo { History::redo } else { History::undo };
+        let mut moved = None;
+        match taken {
+            Some(Done::Library(step)) => {
+                let back = self.library.swap(step);
+                let verb = if redo { "Redone" } else { "Undone" };
+                self.say(format!("{verb}: {}", back.label));
+                self.refresh();
+                moved = Some(Done::Library(back));
+            }
+            Some(Done::Together(photos)) => {
+                let photos = self.retrace_all(photos, step);
+                self.say(match photos.len() {
+                    1 => "1 photo changed back".into(),
+                    n => format!("{n} photos changed back"),
+                });
+                moved = Some(Done::Together(photos));
+            }
+            Some(Done::Edit(id)) => {
+                if self.retrace_photo(id, step) {
+                    moved = Some(Done::Edit(id));
+                }
+            }
+            // Steps from before the app was started.
+            None => {
+                if let Some(id) = self.current().filter(|_| self.screen == Screen::Develop) {
+                    self.retrace_photo(id, step);
+                }
+            }
+        }
+        let to = if redo { &mut self.log.done } else { &mut self.log.undone };
+        to.extend(moved);
+        self.dirty = true;
+    }
+
+    fn retrace_photo(&mut self, id: PhotoId, step: fn(&mut History) -> bool) -> bool {
+        let done = self.documents.get_mut(&id).is_some_and(|d| step(&mut d.history));
+        if done {
+            self.save(id);
+        }
+        done
+    }
+
+    /// Leaves out photos that have been worked on since.
+    fn retrace_all(
+        &mut self,
+        photos: Vec<(PhotoId, usize)>,
+        step: fn(&mut History) -> bool,
+    ) -> Vec<(PhotoId, usize)> {
+        let mut moved = Vec::new();
+        for (id, at) in photos {
+            let Some(document) = self.documents.get_mut(&id) else { continue };
+            if document.history.position() == at && step(&mut document.history) {
+                moved.push((id, document.history.position()));
+                self.save(id);
+            }
+        }
+        moved
+    }
+}
+
+// Moving between screens.
+impl Model {
+    pub fn show_screen(&mut self, screen: Screen) {
+        if self.screen == screen {
+            return;
+        }
+        self.finish_drag();
+        self.end_preview();
+        self.tool = Tool::None;
+        self.browse = None;
+        self.dialog = None;
+        let leaves_pair = self.screen == Screen::Compare || screen != Screen::Develop;
+        if leaves_pair {
+            self.compare = Compare::Nothing;
+        }
+        self.screen = screen;
+        match screen {
+            Screen::Compare => self.start_compare(),
+            Screen::Survey if self.selection.len() < 2 => {
+                // Something to look at: this one and those that follow.
+                let last = (self.index + 4).min(self.photos.len());
+                self.selection = (self.index..last.max(self.index + 1)).collect();
+            }
+            Screen::Grid => self.reveal_current(),
+            _ => {}
+        }
+        self.actions.push(Action::ViewChanged);
+        self.dirty = true;
+    }
+
+    /// Puts the current photo on the left, and the next selected one, or simply
+    /// the next one, on the right.
+    fn start_compare(&mut self) {
+        let next = self.selection.iter().copied().find(|i| *i != self.index);
+        let after = Some(self.index + 1).filter(|i| *i < self.photos.len());
+        let Some(next) = next.or(after).or_else(|| self.index.checked_sub(1)) else {
+            self.screen = Screen::Loupe;
+            return self.say("There is only one photo here.");
+        };
+        if let Some(best) = self.current() {
+            self.load_document(best);
+            self.compare = Compare::Reference(best);
+            self.actions.push(Action::Show(next));
+        }
+    }
+
+    /// The photo on the right becomes the best so far, and the next one takes
+    /// its place.
+    pub fn promote(&mut self) {
+        let Some(id) = self.current().filter(|_| self.screen == Screen::Compare) else { return };
+        self.compare = Compare::Reference(id);
+        let more = self.neighbour(1);
+        if let Some(next) = more.or_else(|| self.neighbour(-1)) {
+            self.actions.push(Action::Show(next));
+        }
+        self.actions.push(Action::ViewChanged);
+        self.dirty = true;
+    }
+
+    /// Swaps the two photos being compared.
+    pub fn swap_compared(&mut self) {
+        let (Compare::Reference(best), Some(id)) = (self.compare, self.current()) else { return };
+        if let Some(at) = self.photos.iter().position(|p| *p == best) {
+            self.compare = Compare::Reference(id);
+            self.actions.push(Action::Show(at));
+        }
+    }
+
+    /// The photo before or after this one, among those selected if there are
+    /// several. When comparing, the best so far is skipped.
+    pub fn neighbour(&self, by: isize) -> Option<usize> {
+        let best = match self.compare {
+            Compare::Reference(id) if self.screen == Screen::Compare => Some(id),
+            _ => None,
+        };
+        let among = self.selection.len() > 1 && self.screen != Screen::Grid;
+        let mut at = self.index;
+        loop {
+            at = if among {
+                let mut others = self.selection.iter().copied();
+                if by < 0 { others.rfind(|i| *i < at) } else { others.find(|i| *i > at) }
+            } else {
+                at.checked_add_signed(by).filter(|i| *i < self.photos.len())
+            }?;
+            if self.photos.get(at).copied() != best || best.is_none() {
+                return Some(at);
+            }
+        }
+    }
+
+    pub(super) fn edit_all(&mut self, change: &Change) {
+        self.change_many(&self.targets(), change);
+    }
+
+    pub(super) fn ask_remove_rejected(&mut self) {
+        match self.rejected().len() {
+            0 => self.say("No photos here are marked as rejected. Press X to reject one."),
+            _ => self.dialog = Some(Dialog::RemoveRejected),
+        }
+    }
+}

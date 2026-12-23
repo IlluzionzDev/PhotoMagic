@@ -190,6 +190,11 @@ impl PresetLibrary {
     }
 
     /// What photos from a camera start with, if the user has chosen something.
+    /// Whether new photos from any camera start with a preset.
+    pub fn has_defaults(&self) -> bool {
+        !self.arrangement.defaults.is_empty()
+    }
+
     pub fn default_for(&self, camera: &str) -> Option<&Entry> {
         self.find(self.arrangement.defaults.get(camera)?)
     }
