@@ -4,7 +4,9 @@ use pm_edit::{Placement, Settings};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
-use crate::{Develop, DisplaySpace, Gpu, Photo};
+use std::sync::Arc;
+
+use crate::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
 /// A finished picture in memory, as packed 8-bit RGB.
 pub struct Still {
@@ -21,27 +23,31 @@ struct Params {
 
 /// Large enough to be efficient, small enough not to hold up the window, which
 /// shares the GPU.
-const TILE: u32 = 2048;
+const TILE: u32 = 1536;
 
-/// Renders photos at full size with the same shaders as the screen. It has its
-/// own `Develop`, so it can run on another thread while the user keeps editing.
+/// Extra pixels drawn around each tile, so that sharpening and noise reduction
+/// see the same neighbours on both sides of a seam.
+const MARGIN: u32 = 48;
+
+/// Renders photos at full size with the same shaders as the screen. It can run
+/// on another thread while the user keeps editing.
 pub struct StillRenderer {
     gpu: Gpu,
-    pub develop: Develop,
+    pub develop: Arc<Develop>,
     finish: wgpu::ComputePipeline,
 }
 
 impl StillRenderer {
-    pub fn new(gpu: &Gpu, space: DisplaySpace) -> Self {
+    pub fn new(gpu: &Gpu, develop: Arc<Develop>) -> Self {
         let shader = gpu.shader("finish", include_str!("shaders/finish.wgsl"));
-        Self {
-            develop: Develop::new(gpu, space),
-            finish: gpu.compute(&shader, "main"),
-            gpu: gpu.clone(),
-        }
+        Self { develop, finish: gpu.compute(&shader, "main"), gpu: gpu.clone() }
     }
 
-    pub fn render(&self, photo: &Photo, settings: &Settings) -> Result<Still> {
+    pub fn render(&self, photo: &Photo, settings: &Settings, space: DisplaySpace) -> Result<Still> {
+        let mut settings = settings.clone();
+        photo.measure_upright(&mut settings);
+        let settings = &settings;
+        let mut view = View::default();
         let canvas = photo.canvas(settings);
         let (width, height) = (canvas.width as u32, canvas.height as u32);
         let mut rgb = vec![0u8; width as usize * height as usize * 3];
@@ -49,7 +55,12 @@ impl StillRenderer {
         for top in (0..height).step_by(TILE as usize) {
             for left in (0..width).step_by(TILE as usize) {
                 let size = ((width - left).min(TILE), (height - top).min(TILE));
-                let tile = self.tile(photo, settings, &Placement::tile(canvas, left, top), size)?;
+                let margin = MARGIN as f32;
+                let origin = [margin - left as f32, margin - top as f32];
+                let placement = Placement { canvas, zoom: 1.0, origin };
+                let show = Show::Picture;
+                let scene = Scene { photo, settings, placement, space, show };
+                let tile = self.tile(&mut view, &scene, [left, top], size)?;
                 let rows = tile.chunks_exact(size.0 as usize * 4);
                 for (row, source) in rows.enumerate() {
                     let start = (top as usize + row) * stride + left as usize * 3;
@@ -67,13 +78,12 @@ impl StillRenderer {
 
     fn tile(
         &self,
-        photo: &Photo,
-        settings: &Settings,
-        placement: &Placement,
+        view: &mut View,
+        scene: &Scene<'_>,
+        offset: [u32; 2],
         size: (u32, u32),
     ) -> Result<Vec<u8>> {
-        let target = self.gpu.photo_target(size);
-        let target = target.create_view(&Default::default());
+        let target = self.gpu.photo_target((size.0 + 2 * MARGIN, size.1 + 2 * MARGIN));
         let output = self.gpu.texture(
             "tile",
             size,
@@ -82,14 +92,13 @@ impl StillRenderer {
             Use::STORAGE_BINDING | Use::COPY_SRC,
         );
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.develop.render(&mut encoder, photo, settings, placement, &target, size);
-        let offset = placement.origin.map(|v| (-v) as u32);
-        let params = self.gpu.uniform(&Params { offset: [offset[0], offset[1], 0, 0] });
+        self.develop.render(&mut encoder, view, scene, &target);
+        let params = self.gpu.uniform(&Params { offset: [offset[0], offset[1], MARGIN, 0] });
         let group = self.gpu.bind(
             &self.finish.get_bind_group_layout(0),
             &[
                 (0, params.as_entire_binding()),
-                (1, Res::TextureView(&target)),
+                (1, Res::TextureView(&target.create_view(&Default::default()))),
                 (2, Res::TextureView(&output.create_view(&Default::default()))),
             ],
         );

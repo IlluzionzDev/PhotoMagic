@@ -43,18 +43,96 @@ fn bradford(from: [f64; 3], to: [f64; 3]) -> Mat3 {
     mul(&invert(&B), &mul(&scale, &B))
 }
 
+/// The xy coordinates of red, green and blue, and the white they add up to.
+#[derive(Clone, Copy)]
+pub(crate) struct Chromaticities([[f64; 2]; 3], [f64; 3]);
+
+pub(crate) const SRGB: Chromaticities =
+    Chromaticities([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]], D65);
+pub(crate) const DISPLAY_P3: Chromaticities =
+    Chromaticities([[0.680, 0.320], [0.265, 0.690], [0.150, 0.060]], D65);
+pub(crate) const ADOBE_RGB: Chromaticities =
+    Chromaticities([[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]], D65);
+pub(crate) const REC2020: Chromaticities =
+    Chromaticities([[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]], D65);
+pub(crate) const PROPHOTO: Chromaticities =
+    Chromaticities([[0.7347, 0.2653], [0.1596, 0.8404], [0.0366, 0.0001]], D50);
+
+impl Chromaticities {
+    fn to_xyz_d65(self) -> Mat3 {
+        let m = rgb_to_xyz(self.0, self.1);
+        if self.1 == D65 { m } else { mul(&bradford(self.1, D65), &m) }
+    }
+}
+
+pub const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
 /// Linear ProPhoto (the working space) to XYZ under D65.
 fn work_to_xyz_d65() -> Mat3 {
-    let prophoto = rgb_to_xyz([[0.7347, 0.2653], [0.1596, 0.8404], [0.0366, 0.0001]], D50);
-    mul(&bradford(D50, D65), &prophoto)
+    PROPHOTO.to_xyz_d65()
 }
 
 fn srgb_to_xyz() -> Mat3 {
-    rgb_to_xyz([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06]], D65)
+    SRGB.to_xyz_d65()
 }
 
 fn p3_to_xyz() -> Mat3 {
-    rgb_to_xyz([[0.680, 0.320], [0.265, 0.690], [0.150, 0.060]], D65)
+    DISPLAY_P3.to_xyz_d65()
+}
+
+/// Linear Display P3 to another set of primaries.
+pub(crate) fn p3_to(primaries: impl Into<Chromaticities>) -> Mat3 {
+    mul(&invert(&primaries.into().to_xyz_d65()), &p3_to_xyz())
+}
+
+/// The cone responses that Oklab is built on (Ottosson, 2020).
+pub(crate) fn work_to_lms() -> Mat3 {
+    const XYZ_TO_LMS: Mat3 = [
+        [0.8189330101, 0.3618667424, -0.1288597137],
+        [0.0329845436, 0.9293118715, 0.0361456387],
+        [0.0482003018, 0.2643662691, 0.6338517070],
+    ];
+    let m = mul(&XYZ_TO_LMS, &work_to_xyz_d65());
+    // White should be exactly even, or greys would get a slight hue.
+    m.map(|row| {
+        let sum: f64 = row.iter().sum();
+        row.map(|v| v / sum)
+    })
+}
+
+/// A camera profile's forward matrix (balanced camera colour to XYZ under D50),
+/// continued to the working space.
+pub(crate) fn forward_to_work(forward: &[[f32; 3]; 3]) -> Mat3 {
+    let m = mul(&invert(&rgb_to_xyz(PROPHOTO.0, D50)), &forward.map(|row| row.map(f64::from)));
+    m.map(|row| {
+        let sum: f64 = row.iter().sum();
+        row.map(|v| v / sum)
+    })
+}
+
+/// Moves the three primaries, as fractions: hue towards the next one (red to
+/// green to blue to red) and saturation away from grey. White stays white.
+pub(crate) fn calibration(primaries: [[f32; 2]; 3]) -> Mat3 {
+    if primaries == [[0.0; 2]; 3] {
+        return IDENTITY;
+    }
+    let luma = srgb_to_xyz()[1];
+    let columns: [[f64; 3]; 3] = std::array::from_fn(|c| {
+        let [hue, saturation] = primaries[c].map(f64::from);
+        let mut column = [0.0; 3];
+        column[c] = 1.0;
+        let next = if hue > 0.0 { (c + 1) % 3 } else { (c + 2) % 3 };
+        column[next] += hue.abs() * 0.35;
+        let grey: f64 = (0..3).map(|i| column[i] * luma[i]).sum();
+        column.map(|v| grey + (v - grey) * (1.0 + saturation * 0.6))
+    });
+    let moved: Mat3 = std::array::from_fn(|r| {
+        let row: [f64; 3] = std::array::from_fn(|c| columns[c][r]);
+        let sum: f64 = row.iter().sum();
+        row.map(|v| v / sum.max(0.2))
+    });
+    let to_srgb = work_to_srgb();
+    mul(&invert(&to_srgb), &mul(&moved, &to_srgb))
 }
 
 pub fn work_to_srgb() -> Mat3 {
@@ -148,6 +226,11 @@ pub fn light_to_gains(xyz_to_cam: &[[f32; 3]; 3], light: WhiteBalance) -> [f32; 
 /// Contribution of each working-space channel to luminance.
 pub fn work_luma() -> [f64; 3] {
     work_to_xyz_d65()[1]
+}
+
+/// The same for linear Display P3.
+pub(crate) fn p3_luma() -> [f64; 3] {
+    p3_to_xyz()[1]
 }
 
 /// WGSL stores matrices as columns padded to four floats.

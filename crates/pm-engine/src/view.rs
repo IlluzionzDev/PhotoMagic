@@ -1,0 +1,715 @@
+//! Draws a photo in four stages, each of which is only done again when
+//! something it depends on has changed. Moving a slider usually repeats just
+//! the last two.
+//!
+//! 1. Geometry: lens, perspective, crop and zoom, in one resampling step.
+//! 2. Noise: noise reduction and texture.
+//! 3. Tone: everything that looks at one pixel at a time.
+//! 4. Effects: sharpening, defringing, vignette, grain and the final colours.
+
+use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
+use pm_edit::{LENS_REACH, LENS_STEPS, MOST_POINTS, Placement, Settings, curve_tables};
+use wgpu::BindingResource as Res;
+use wgpu::TextureUsages as Use;
+
+use crate::color::{self, to_gpu, vec4};
+use crate::develop::view;
+use crate::look::GpuLook;
+use crate::photo::{scaled, unturned};
+use crate::{Develop, DisplaySpace, Gpu, Photo};
+
+/// What to draw instead of the finished picture, if anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Show {
+    #[default]
+    Picture,
+    /// For choosing a crop: the area outside the photo is left transparent.
+    WholePhoto,
+    /// White where sharpening applies, black where it is held back.
+    SharpeningMask,
+    /// Hue, vividness and lightness as numbers.
+    Probe,
+}
+
+/// Everything that decides what a picture looks like.
+#[derive(Clone, Copy)]
+pub struct Scene<'a> {
+    pub photo: &'a Photo,
+    pub settings: &'a Settings,
+    pub placement: Placement,
+    pub space: DisplaySpace,
+    pub show: Show,
+}
+
+/// The unfinished stages of one picture on screen. Letting go of it frees the
+/// memory; the next drawing then takes a little longer.
+#[derive(Default)]
+pub struct View {
+    size: (u32, u32),
+    layers: Option<Layers>,
+    /// What the first three stages were last made from.
+    made_from: [Vec<u8>; 3],
+}
+
+struct Layers {
+    base: wgpu::TextureView,
+    local: wgpu::TextureView,
+    toned: wgpu::TextureView,
+    /// Only needed for noise reduction and texture.
+    smooth: Option<Smooth>,
+    /// Sums of layers while reducing noise, then the blur for sharpening.
+    sums: Option<wgpu::Buffer>,
+}
+
+struct Smooth {
+    spare: wgpu::TextureView,
+    /// Two layers at half size.
+    small: [wgpu::TextureView; 2],
+    result: wgpu::TextureView,
+}
+
+impl View {
+    /// GPU memory in use.
+    pub fn bytes(&self) -> u64 {
+        let Some(layers) = &self.layers else { return 0 };
+        // In quarters of a full-size layer.
+        let smooth = if layers.smooth.is_some() { 10 } else { 0 };
+        let sums = if layers.sums.is_some() { 5 } else { 0 };
+        (12 + smooth + sums) * 2 * u64::from(self.size.0) * u64::from(self.size.1)
+    }
+}
+
+impl Layers {
+    fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+        let make = || layer(gpu, size);
+        Self { base: make(), local: make(), toned: make(), smooth: None, sums: None }
+    }
+
+    fn sums(&mut self, gpu: &Gpu, size: (u32, u32)) -> wgpu::Buffer {
+        let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
+        let make = || {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sums"),
+                size: (area(size) + area(halved(size))) * 8,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        self.sums.get_or_insert_with(make).clone()
+    }
+}
+
+fn halved((width, height): (u32, u32)) -> (u32, u32) {
+    (width.div_ceil(2), height.div_ceil(2))
+}
+
+fn layer(gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
+    let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
+    view(&gpu.texture("layer", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
+}
+
+pub(crate) struct Stages {
+    geometry: wgpu::ComputePipeline,
+    layer: wgpu::ComputePipeline,
+    halve: wgpu::ComputePipeline,
+    finish: wgpu::ComputePipeline,
+    tone: wgpu::ComputePipeline,
+    blur: wgpu::ComputePipeline,
+    effects: wgpu::ComputePipeline,
+    clamped: wgpu::Sampler,
+    around: wgpu::Sampler,
+}
+
+impl Stages {
+    pub fn new(gpu: &Gpu) -> Self {
+        let geometry = gpu.shader("geometry", include_str!("shaders/geometry.wgsl"));
+        let noise = gpu.shader("noise", include_str!("shaders/noise.wgsl"));
+        let tone = gpu.shader("tone", include_str!("shaders/tone.wgsl"));
+        let effects = gpu.shader("effects", include_str!("shaders/effects.wgsl"));
+        let sampler = |address_mode_u| {
+            gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        };
+        Self {
+            geometry: gpu.compute(&geometry, "main"),
+            layer: gpu.compute(&noise, "layer"),
+            halve: gpu.compute(&noise, "halve"),
+            finish: gpu.compute(&noise, "finish"),
+            tone: gpu.compute(&tone, "main"),
+            blur: gpu.compute(&effects, "blur"),
+            effects: gpu.compute(&effects, "main"),
+            clamped: sampler(wgpu::AddressMode::ClampToEdge),
+            around: sampler(wgpu::AddressMode::Repeat),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GeometryParams {
+    matrix: [[f32; 4]; 3],
+    to_uv_x: [f32; 4],
+    to_uv_y: [f32; 4],
+    luma: [f32; 4],
+    level: f32,
+    sharp: u32,
+    lens: u32,
+    reach: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct NoiseParams {
+    offset: [f32; 4],
+    noise: [f32; 4],
+    shrink: [f32; 4],
+    gain: [f32; 4],
+    spacing: i32,
+    first: u32,
+    raw: u32,
+    halves: u32,
+    width: u32,
+    start: u32,
+    half_width: u32,
+    half_start: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ToneParams {
+    camera_to_work: [[f32; 4]; 3],
+    work_to_look: [[f32; 4]; 3],
+    work_to_lms: [[f32; 4]; 3],
+    lms_to_work: [[f32; 4]; 3],
+    look_to_lut: [[f32; 4]; 3],
+    lut_to_look: [[f32; 4]; 3],
+    luma_camera: [f32; 4],
+    luma_work: [f32; 4],
+    luma_look: [f32; 4],
+    balance: [f32; 4],
+    haze: [f32; 4],
+    light: [f32; 4],
+    ends: [f32; 4],
+    colour: [f32; 4],
+    profile: [f32; 4],
+    hue_table: [f32; 4],
+    look_table: [f32; 4],
+    mixer: [[f32; 4]; 8],
+    points: [[[f32; 4]; 2]; MOST_POINTS],
+    grades: [[f32; 4]; 4],
+    grading: [f32; 4],
+    shadow_tint: f32,
+    probe: u32,
+    pad: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct EffectsParams {
+    look_to_display: [[f32; 4]; 3],
+    luma: [f32; 4],
+    area: [f32; 4],
+    blank: [f32; 4],
+    sharpen: [f32; 4],
+    purple: [f32; 4],
+    green: [f32; 4],
+    vignette: [f32; 4],
+    grain: [f32; 4],
+    vignette_highlights: f32,
+    show_mask: u32,
+    width: u32,
+    flags: u32,
+}
+
+/// Sliders run from -100 to 100; the shaders work from -1 to 1.
+fn unit(v: f32) -> f32 {
+    v / 100.0
+}
+
+/// Remembers what a stage was made from. True if that is new.
+fn changed(old: &mut Vec<u8>, parts: &[&[u8]]) -> bool {
+    let new = parts.concat();
+    let changed = *old != new;
+    *old = new;
+    changed
+}
+
+impl Develop {
+    /// Records whatever drawing is needed to show a scene in `target`.
+    pub fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        target: &wgpu::Texture,
+    ) {
+        let size = (target.width(), target.height());
+        if drawing.size != size || drawing.layers.is_none() {
+            // Freed first, so the old and new do not need room at once.
+            *drawing = View { size, ..View::default() };
+            drawing.layers = Some(Layers::new(&self.gpu, size));
+        }
+        let View { layers: Some(layers), made_from, .. } = drawing else { return };
+        let (gpu, stages) = (&self.gpu, &self.stages);
+        let Scene { photo, settings, .. } = *scene;
+
+        let shape = Shape::new(scene);
+        let lens = shape.lens();
+        let stored = photo.detail.as_ref().filter(|_| shape.detail).map(view);
+        let id = photo.id.to_le_bytes();
+        let mut again =
+            changed(&mut made_from[0], &[&id, bytes_of(&shape.params), cast_slice(&lens)]);
+        if again {
+            let params = gpu.uniform(&shape.params);
+            let lens = gpu.storage(&lens);
+            self.pass(
+                encoder,
+                &stages.geometry,
+                &[
+                    (0, params.as_entire_binding()),
+                    (1, lens.as_entire_binding()),
+                    (2, Res::TextureView(stored.as_ref().unwrap_or(&photo.half))),
+                    (3, Res::TextureView(&photo.analysis)),
+                    (4, Res::TextureView(&photo.haze)),
+                    (5, Res::Sampler(&self.sampler)),
+                    (6, Res::TextureView(&layers.base)),
+                    (7, Res::TextureView(&layers.local)),
+                ],
+                size,
+            );
+        }
+
+        let noise = noise_layers(photo, settings, shape.scale, size);
+        again |= changed(&mut made_from[1], &[cast_slice(&noise)]);
+        if again && !noise.is_empty() {
+            self.reduce_noise(encoder, layers, &noise, size);
+        }
+        let clean = match &layers.smooth {
+            Some(smooth) if !noise.is_empty() => &smooth.result,
+            _ => &layers.base,
+        };
+
+        let kelvin = settings.white_balance.unwrap_or_else(|| photo.as_shot()).kelvin;
+        let look = self.looks.get(settings.profile.as_ref(), kelvin);
+        let tone = tone_params(photo, settings, &look, scene.show == Show::Probe);
+        let curves = curves(settings, &look);
+        let name = settings.profile.as_ref().map_or("", |p| p.name.as_str());
+        let parts = [bytes_of(&tone), cast_slice(&curves), name.as_bytes()];
+        if changed(&mut made_from[2], &parts) || again {
+            let (params, curves) = (gpu.uniform(&tone), gpu.storage(&curves));
+            self.pass(
+                encoder,
+                &stages.tone,
+                &[
+                    (0, params.as_entire_binding()),
+                    (1, curves.as_entire_binding()),
+                    (2, Res::TextureView(clean)),
+                    (3, Res::TextureView(&layers.local)),
+                    (4, Res::Sampler(&stages.clamped)),
+                    (5, Res::Sampler(&stages.around)),
+                    (6, Res::TextureView(&look.lut)),
+                    (7, Res::TextureView(&look.hue)),
+                    (8, Res::TextureView(&look.look)),
+                    (9, Res::TextureView(&layers.toned)),
+                ],
+                size,
+            );
+        }
+        if scene.show == Show::Probe {
+            encoder.copy_texture_to_texture(
+                layers.toned.texture().as_image_copy(),
+                target.as_image_copy(),
+                target.size(),
+            );
+            return;
+        }
+
+        let effects = effects_params(photo, scene, shape.scale, size.0);
+        let params = gpu.uniform(&effects);
+        let sums = layers.sums(gpu, size);
+        if effects.flags & SHARPEN != 0 {
+            self.pass(
+                encoder,
+                &stages.blur,
+                &[
+                    (0, params.as_entire_binding()),
+                    (1, Res::TextureView(&layers.toned)),
+                    (2, sums.as_entire_binding()),
+                ],
+                size,
+            );
+        }
+        self.pass(
+            encoder,
+            &stages.effects,
+            &[
+                (0, params.as_entire_binding()),
+                (1, Res::TextureView(&layers.toned)),
+                (2, sums.as_entire_binding()),
+                (3, Res::TextureView(&view(target))),
+            ],
+            size,
+        );
+    }
+
+    fn reduce_noise(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: &mut Layers,
+        noise: &[NoiseParams],
+        size: (u32, u32),
+    ) {
+        let (gpu, stages) = (&self.gpu, &self.stages);
+        let sums = layers.sums(gpu, size);
+        let half = halved(size);
+        let smooth = layers.smooth.get_or_insert_with(|| Smooth {
+            spare: layer(gpu, size),
+            small: [layer(gpu, half), layer(gpu, half)],
+            result: layer(gpu, size),
+        });
+        // The tone stage always runs after this one, so its layer is free here.
+        let full = [&layers.toned, &smooth.spare];
+        let small = [&smooth.small[0], &smooth.small[1]];
+        let source = |t| (1, Res::TextureView(t));
+        let output = |t| (2, Res::TextureView(t));
+        let sums = (3, sums.as_entire_binding());
+        let mut last = &layers.base;
+        let mut at_half = false;
+        for step in noise {
+            let is_half = step.start > 0;
+            if is_half && !at_half {
+                self.pass(encoder, &stages.halve, &[source(last), output(small[0])], half);
+                last = small[0];
+                at_half = true;
+            }
+            let params = gpu.uniform(step);
+            let params = (0, params.as_entire_binding());
+            let pair = if is_half { small } else { full };
+            let next = if std::ptr::eq(last, pair[0]) { pair[1] } else { pair[0] };
+            let entries = [params, source(last), output(next), sums.clone()];
+            self.pass(encoder, &stages.layer, &entries, if is_half { half } else { size });
+            last = next;
+        }
+        let params = gpu.uniform(&noise[noise.len() - 1]);
+        let params = (0, params.as_entire_binding());
+        let entries = [params, source(&layers.base), output(&smooth.result), sums];
+        self.pass(encoder, &stages.finish, &entries, size);
+    }
+}
+
+/// Where each output pixel comes from.
+struct Shape {
+    params: GeometryParams,
+    curve: Option<pm_edit::LensCurve>,
+    /// Photo pixels per output pixel.
+    scale: f32,
+    /// Read the full-resolution image.
+    detail: bool,
+}
+
+impl Shape {
+    fn new(scene: &Scene<'_>) -> Self {
+        let Scene { photo, settings, placement, .. } = scene;
+        let warp = photo.warp(settings);
+        // Output pixels to the photo, then back through any extra turns.
+        let (w, h) = photo.size(settings.turns);
+        let rows = scaled(placement.output_to_photo(), 1.0 / f64::from(w), 1.0 / f64::from(h));
+        let (w, h) = photo.size(0);
+        let rows = scaled(unturned(rows, settings.turns), f64::from(w), f64::from(h));
+        let matrix = warp.after(rows);
+
+        // Then from centred places to the photo as it is stored.
+        let [half_w, half_h] = warp.half();
+        let across = [[0.5 / half_w, 0.0, 0.5], [0.0, 0.5 / half_h, 0.5]];
+        let [to_uv_x, to_uv_y] = unturned(across, photo.frame.quarter_turns)
+            .map(|row| [row[0] as f32, row[1] as f32, row[2] as f32, 0.0]);
+
+        // Perspective makes this vary; the middle of the picture is typical.
+        let [left, top, right, bottom] = placement.bounds().map(f64::from);
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let row = |r: usize| matrix[r][0] * middle[0] + matrix[r][1] * middle[1] + matrix[r][2];
+        let depth = row(2).max(1e-3);
+        let step = |r: usize, c: usize| (matrix[r][c] - row(r) / depth * matrix[2][c]) / depth;
+        let area = (step(0, 0) * step(1, 1) - step(0, 1) * step(1, 0)).abs();
+        let half_diagonal = f64::from(w).hypot(f64::from(h)) / 2.0;
+        let scale = ((area.sqrt() * half_diagonal) as f32).max(1e-3);
+
+        let detail = photo.detail.is_some() && scale < 1.999;
+        let aligned = placement.canvas.is_straight() && warp.changes_nothing();
+        let params = GeometryParams {
+            matrix: to_gpu(&matrix),
+            to_uv_x,
+            to_uv_y,
+            luma: photo.luma_camera,
+            level: if detail { 0.0 } else { (scale / 2.0).log2().max(0.0) },
+            sharp: u32::from(detail && !aligned),
+            lens: u32::from(warp.lens.is_some()),
+            reach: LENS_REACH,
+        };
+        Self { params, curve: warp.lens, scale, detail }
+    }
+
+    fn lens(&self) -> Vec<[f32; 4]> {
+        self.curve.as_ref().map_or_else(|| vec![[1.0; 4]; LENS_STEPS], |c| c.0.clone())
+    }
+}
+
+/// How strong white noise is in each layer of detail, when it was filled in
+/// from the sensor's mosaic at full size, and when it was averaged down.
+const IN_LAYER_FULL: [f32; 7] = [0.42, 0.24, 0.12, 0.058, 0.029, 0.0145, 0.0072];
+const IN_LAYER_SMALL: [f32; 7] = [0.80, 0.273, 0.12, 0.058, 0.029, 0.0145, 0.0072];
+
+/// The steps of noise reduction, finest layer first. Empty if there is nothing
+/// to do. `scale` is in photo pixels per output pixel.
+fn noise_layers(
+    photo: &Photo,
+    settings: &Settings,
+    scale: f32,
+    size: (u32, u32),
+) -> Vec<NoiseParams> {
+    let [a, b] = photo.measured.noise;
+    let zoom = 1.0 / scale;
+    // The deviation of each channel after its square root, as if every pixel
+    // had been measured in every colour. Red and blue sites are half as dense
+    // in each direction as pixels are, so their noise reaches twice as far.
+    let smaller = zoom.min(1.0);
+    let [r, g, b_] = std::array::from_fn(|c| {
+        (photo.wb[c] * a).sqrt() / 2.0 * [2.0, std::f32::consts::SQRT_2, 2.0][c] * smaller
+    });
+    let whole = [
+        (0.0625 * (r * r + b_ * b_) + 0.25 * g * g).sqrt(),
+        (r * r + g * g).sqrt(),
+        (b_ * b_ + g * g).sqrt(),
+    ];
+    let offset = |c: usize| (photo.wb[c] * b / a).min(0.1);
+    let offset = [offset(0), offset(1), offset(2), 0.0];
+
+    let light = 5.0 * unit(settings.noise_luminance).powf(0.8);
+    let mut colour = 2.4 * (settings.noise_colour / 25.0).powf(0.8);
+    // Zoomed out, averaging has already removed the noise of low ISO photos.
+    if zoom < 0.5 && whole[1].max(whole[2]) < 0.0025 {
+        colour = 0.0;
+    }
+    let texture = unit(settings.texture);
+    if light == 0.0 && colour == 0.0 && texture == 0.0 {
+        return Vec::new();
+    }
+
+    // Texture means the same thing whatever the photo's resolution.
+    let (w, h) = photo.size(0);
+    let relative = 6000.0 / w.max(h) as f32;
+    let colour_reach = 4.0 + 28.0 * unit(settings.noise_colour_smoothness);
+    let (width, half_width, half_start) = (size.0, halved(size).0, size.0 * size.1);
+    let mut layers: Vec<NoiseParams> = Vec::new();
+    for i in 0..IN_LAYER_FULL.len() {
+        let spacing = ((1 << i) as f32 * zoom.max(1.0)).round().max(1.0);
+        // The size of what this layer holds, in photo pixels.
+        let holds = spacing * scale;
+        let blend = ((zoom - 0.5) * 2.0).clamp(0.0, 1.0);
+        let share = IN_LAYER_SMALL[i] + (IN_LAYER_FULL[i] - IN_LAYER_SMALL[i]) * blend;
+        let noise = whole.map(|v| v * share);
+
+        let off = ((holds * relative).log2() - 1.6) / 1.1;
+        let strengthen = texture * (-off * off).exp() * if texture > 0.0 { 1.3 } else { 0.9 };
+        let mut limits = [0.0f32; 3];
+        if holds <= 16.0 {
+            let fine = 1.3 - 0.6 * unit(settings.noise_detail);
+            let coarse = if holds >= 4.0 { 0.7 * unit(settings.noise_contrast) } else { 0.0 };
+            limits[0] = light * fine * (1.0 - coarse);
+        }
+        if holds <= colour_reach {
+            limits[1] = colour * (1.3 - 0.6 * unit(settings.noise_colour_detail));
+            limits[2] = limits[1];
+        }
+        if i > 0 && limits == [0.0; 3] && strengthen.abs() < 0.02 {
+            // Coarser layers have nothing to do either, but finer ones may.
+            if holds * relative > 4.0 {
+                break;
+            }
+        }
+        let edge = 0.04 + 7.0 * noise[0];
+        // Two steps at full size leave nothing that half size could not hold.
+        let is_half = i >= 2 && spacing >= 4.0;
+        let first = layers.last().is_none_or(|l| (l.start > 0) != is_half);
+        layers.push(NoiseParams {
+            offset,
+            noise: [noise[0], noise[1], noise[2], 0.0],
+            shrink: [limits[0], limits[1], limits[2], 1.0 / (edge * edge)],
+            gain: [strengthen, 0.0, 0.0, 0.0],
+            spacing: if is_half { (spacing / 2.0).round() } else { spacing } as i32,
+            first: u32::from(first),
+            raw: u32::from(i == 0),
+            halves: u32::from(is_half),
+            width: if is_half { half_width } else { width },
+            start: if is_half { half_start } else { 0 },
+            half_width,
+            half_start,
+        });
+    }
+    layers
+}
+
+fn tone_params(photo: &Photo, settings: &Settings, look: &GpuLook, probe: bool) -> ToneParams {
+    let camera_to_work =
+        look.camera_to_work.unwrap_or_else(|| color::camera_to_work(&photo.xyz_to_cam));
+    let primaries = [settings.calibrate_red, settings.calibrate_green, settings.calibrate_blue];
+    let calibration = color::calibration(primaries.map(|p| p.map(unit)));
+    let to_lms = color::work_to_lms();
+    let balance = photo.balance(settings.white_balance);
+    let airlight = photo.measured.airlight;
+
+    let monochrome = settings.monochrome || look.monochrome;
+    let mixer = std::array::from_fn(|i| {
+        let grey = if monochrome { unit(settings.grey_mix[i]) * 1.5 } else { 0.0 };
+        [
+            unit(settings.mixer_hue[i]) * 0.52,
+            unit(settings.mixer_saturation[i]),
+            unit(settings.mixer_luminance[i]) * 1.2,
+            grey,
+        ]
+    });
+    // Whether to mix at all: 1 also takes the colour away, 2 does not.
+    let mixing = match (settings.monochrome, mixer == [[0.0; 4]; 8]) {
+        (true, _) => 1.0,
+        (false, false) => 2.0,
+        (false, true) => 0.0,
+    };
+    let mut points = [[[0.0; 4]; 2]; MOST_POINTS];
+    for (to, p) in points.iter_mut().zip(&settings.point_colours) {
+        *to = [
+            [p.hue.to_radians(), p.vividness, p.lightness, unit(p.range)],
+            [unit(p.hue_shift) * 0.8, unit(p.saturation_shift), unit(p.luminance_shift) * 1.5, 0.0],
+        ];
+    }
+
+    let luma_look = color::p3_luma();
+    let grades = [
+        settings.grade_shadows,
+        settings.grade_midtones,
+        settings.grade_highlights,
+        settings.grade_global,
+    ];
+    let grading = grades.iter().any(|g| g[1] != 0.0 || g[2] != 0.0);
+    let balance_ends = unit(settings.grade_balance) * 0.22;
+    let blending = 0.08 + 0.40 * unit(settings.grade_blending);
+
+    let kind = look.kind;
+    let amount = settings.profile.as_ref().map_or(0.0, |p| unit(p.amount));
+    ToneParams {
+        camera_to_work: to_gpu(&color::mul(&calibration, &camera_to_work)),
+        work_to_look: to_gpu(&color::work_to_p3()),
+        work_to_lms: to_gpu(&to_lms),
+        lms_to_work: to_gpu(&color::invert(&to_lms)),
+        look_to_lut: to_gpu(&look.look_to_lut),
+        lut_to_look: to_gpu(&color::invert(&look.look_to_lut)),
+        luma_camera: photo.luma_camera,
+        luma_work: vec4(color::work_luma()),
+        luma_look: vec4(luma_look),
+        balance: [balance[0], balance[1], balance[2], 0.0],
+        haze: [airlight[0], airlight[1], airlight[2], unit(settings.dehaze)],
+        light: [
+            settings.exposure + look.exposure,
+            unit(settings.contrast),
+            unit(settings.highlights),
+            unit(settings.shadows),
+        ],
+        ends: [unit(settings.whites), unit(settings.blacks), unit(settings.clarity), 0.0],
+        colour: [
+            unit(settings.vibrance),
+            unit(settings.saturation),
+            mixing,
+            settings.point_colours.len().min(MOST_POINTS) as f32,
+        ],
+        profile: [kind, amount, look.gamma, f32::from(u8::from(look.curve.is_some()))],
+        hue_table: look.hue_size,
+        look_table: look.look_size,
+        mixer,
+        points,
+        grades: grades.map(|g| grade(g, luma_look)),
+        grading: [0.34 - balance_ends, 0.66 - balance_ends, blending, f32::from(u8::from(grading))],
+        shadow_tint: unit(settings.calibrate_shadows),
+        probe: u32::from(probe),
+        pad: [0.0; 2],
+    }
+}
+
+/// A tint that leaves brightness alone, and a separate change in brightness.
+fn grade([hue, saturation, luminance]: [f32; 3], luma: [f64; 3]) -> [f32; 4] {
+    let h = hue.rem_euclid(360.0) / 60.0;
+    let rgb = [(h - 3.0).abs() - 1.0, 2.0 - (h - 2.0).abs(), 2.0 - (h - 4.0).abs()]
+        .map(|v| v.clamp(0.0, 1.0));
+    let grey: f32 = (0..3).map(|i| rgb[i] * luma[i] as f32).sum();
+    let [r, g, b] = rgb.map(|v| (v - grey) * unit(saturation) * 0.30);
+    [r, g, b, unit(luminance) * 0.6]
+}
+
+fn curves(settings: &Settings, look: &GpuLook) -> Vec<[f32; 4]> {
+    let [red, green, blue] = curve_tables(settings);
+    let own = look.curve.unwrap_or([0.0; LENS_STEPS]);
+    (0..256).map(|i| [red[i], green[i], blue[i], own[i]]).collect()
+}
+
+const SHARPEN: u32 = 1;
+const DEFRINGE: u32 = 2;
+const CONVERT: u32 = 4;
+
+fn effects_params(photo: &Photo, scene: &Scene<'_>, scale: f32, width: u32) -> EffectsParams {
+    let Scene { settings, placement, space, show, .. } = scene;
+    let zoom = 1.0 / scale;
+    let (w, h) = photo.size(0);
+    let relative = w.max(h) as f32 / 6000.0;
+    let mask = *show == Show::SharpeningMask;
+
+    // Sharpening is finer than the pixels of a zoomed-out view. It fades in
+    // rather than appearing at one particular zoom.
+    let visible = ((zoom - 0.4) / 0.6).clamp(0.0, 1.0);
+    let amount = unit(settings.sharpen_amount) * 1.7 * visible;
+    let spread = (settings.sharpen_radius * 0.8 * zoom.max(0.5)).clamp(0.35, 9.0);
+    let fringe = |amount: f32, hues: [f32; 2], start: f32| {
+        let [low, high] = hues.map(|h| (start + h * 1.2).to_radians());
+        [amount / 20.0, low, high, 0.0]
+    };
+    let mut flags = 0;
+    if mask || amount > 0.0 {
+        flags |= SHARPEN;
+    }
+    if !mask && (settings.defringe_purple > 0.0 || settings.defringe_green > 0.0) {
+        flags |= DEFRINGE;
+    }
+    if *space != DisplaySpace::DisplayP3 {
+        flags |= CONVERT;
+    }
+    let blank = if *show == Show::WholePhoto { [0.0; 4] } else { [1.0; 4] };
+    EffectsParams {
+        look_to_display: to_gpu(&color::mul(
+            &space.work_to_display(),
+            &color::invert(&color::work_to_p3()),
+        )),
+        luma: vec4(color::p3_luma()),
+        area: placement.bounds(),
+        blank,
+        sharpen: [amount, spread, unit(settings.sharpen_detail), unit(settings.sharpen_masking)],
+        purple: fringe(settings.defringe_purple, settings.defringe_purple_hues, 240.0),
+        green: fringe(settings.defringe_green, settings.defringe_green_hues, 60.0),
+        vignette: [
+            unit(settings.vignette_amount),
+            unit(settings.vignette_midpoint),
+            unit(settings.vignette_roundness),
+            unit(settings.vignette_feather),
+        ],
+        grain: [
+            unit(settings.grain_amount),
+            ((0.7 + 3.3 * unit(settings.grain_size)) * relative * zoom).max(0.05),
+            unit(settings.grain_roughness),
+            zoom,
+        ],
+        vignette_highlights: unit(settings.vignette_highlights),
+        show_mask: u32::from(mask),
+        width,
+        flags,
+    }
+}

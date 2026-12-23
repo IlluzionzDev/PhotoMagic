@@ -9,6 +9,7 @@
 
 struct Params {
     luma: vec4f,       // camera RGB to luminance
+    airlight: vec4f,   // the colour of haze
     direction: vec2i,
     radius: vec2i,     // for channels .xy and .zw
 }
@@ -46,6 +47,34 @@ fn box_blur(at: vec2i) -> vec4f {
     }
     let count = vec2f(p.radius * 2 + 1);
     return sum / count.xxyy;
+}
+
+// The darkest channel nearby, compared with haze: near 1 in thick haze.
+@compute @workgroup_size(8, 8)
+fn prepare_haze(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(output);
+    if any(id.xy >= size) { return; }
+    let lod = log2(f32(textureDimensions(source).x) / f32(size.x));
+    var dark = 1.0;
+    for (var y = -3; y <= 3; y++) {
+        for (var x = -3; x <= 3; x++) {
+            let uv = (vec2f(id.xy) + 0.5 + vec2f(vec2i(x, y)) * 1.5) / vec2f(size);
+            let c = textureSampleLevel(source, smooth_sampler, uv, lod).rgb / p.airlight.rgb;
+            dark = min(dark, min(c.r, min(c.g, c.b)));
+        }
+    }
+    let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+    let i = log_luma(textureSampleLevel(source, smooth_sampler, uv, lod).rgb);
+    dark = max(dark, 0.0);
+    textureStore(output, id.xy, vec4f(i, i * i, dark, i * dark));
+}
+
+@compute @workgroup_size(8, 8)
+fn coefficients_haze(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(output)) { return; }
+    let m = textureLoad(source, id.xy, 0);
+    let a = (m.w - m.x * m.z) / (max(m.y - m.x * m.x, 0.0) + EPSILON);
+    textureStore(output, id.xy, vec4f(a, m.z - a * m.x, 0.0, 0.0));
 }
 
 @compute @workgroup_size(8, 8)

@@ -12,8 +12,10 @@ anyhow.workspace = true
 bytemuck.workspace = true
 half.workspace = true
 pm-edit.workspace = true
+pm-profile.workspace = true
 pm-raw.workspace = true
 pollster.workspace = true
+rayon.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -1,7 +1,7 @@
 // Rounds a finished tile to 8 bits for a file. A little noise, the same size as
 // the rounding step, stops smooth skies from showing bands.
 
-struct Params { offset: vec4u }   // where this tile sits in the picture
+struct Params { offset: vec4u }   // where this tile sits in the picture, and its margin
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var source: texture_2d<f32>;
@@ -19,11 +19,12 @@ fn hash(v: vec3u) -> vec3u {
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= textureDimensions(output)) { return; }
-    let colour = textureLoad(source, id.xy, 0).rgb;
+    let colour = textureLoad(source, id.xy + p.offset.z, 0).rgb;
     let at = id.xy + p.offset.xy;
     let a = vec3f(hash(vec3u(at, 1u))) / 4294967295.0;
     let b = vec3f(hash(vec3u(at, 2u))) / 4294967295.0;
-    // Pure black and white stay pure.
-    let noise = select((a - b) * 0.5, vec3f(0.0), (colour <= vec3f(0.0)) | (colour >= vec3f(1.0)));
+    // Pure black and white stay pure, give or take rounding.
+    let pure = (colour <= vec3f(0.0)) | (colour >= vec3f(0.9975));
+    let noise = select((a - b) * 0.5, vec3f(0.0), pure);
     textureStore(output, id.xy, vec4f(colour + noise / 255.0, 1.0));
 }

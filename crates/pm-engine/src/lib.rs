@@ -5,17 +5,24 @@ mod develop;
 mod gpu;
 mod grid;
 mod histogram;
+mod look;
+mod measure;
 mod memory;
+mod photo;
 mod present;
 mod still;
+mod upright;
+mod view;
 
-pub use develop::{Develop, Photo, PreviewImage, needs_detail};
+pub use develop::{Develop, needs_detail};
 pub use gpu::Gpu;
 pub use grid::{GridLayout, THUMB, ThumbnailGrid};
 pub use histogram::{Histogram, HistogramReader};
 pub use memory::{memory_in_use_mb, release_freed_memory};
+pub use photo::{Photo, PreviewImage};
 pub use present::{DisplaySpace, Presenter, Warnings, choose_surface};
 pub use still::{Still, StillRenderer};
+pub use view::{Scene, Show, View};
 
 /// Every view renders into this format before the final display pass.
 pub const PHOTO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;

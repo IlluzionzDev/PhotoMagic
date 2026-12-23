@@ -1,74 +1,65 @@
-// The merged adjustment pass. It samples the photo for the visible area and
-// applies every slider in one go, writing display-encoded colour.
+// Every adjustment that looks at one pixel at a time, merged into one pass.
+//
+// It works in three spaces in turn: linear light (white balance, haze,
+// exposure, colour mixing), then a film-like curve into Display P3, and finally
+// the encoded picture (profile, curves, colour grading). The colours of the
+// screen or file only come in after this, so both always show the same edit.
 
 struct Params {
     camera_to_work: mat3x3f,
-    work_to_display: mat3x3f,
-    to_photo_x: vec4f,      // output pixel to photo coordinates (affine rows)
-    to_photo_y: vec4f,
+    work_to_look: mat3x3f,
+    work_to_lms: mat3x3f,
+    lms_to_work: mat3x3f,
+    look_to_lut: mat3x3f,
+    lut_to_look: mat3x3f,
     luma_camera: vec4f,
     luma_work: vec4f,
-    area: vec4f,            // the picture in output pixels: left, top, right, bottom
-    balance: vec4f,         // relative white balance gains, w = level of detail
+    luma_look: vec4f,
+    balance: vec4f,         // relative white balance gains
+    haze: vec4f,            // its colour, and how much to remove
     light: vec4f,           // exposure (stops), contrast, highlights, shadows
-    ends: vec4f,            // whites, blacks, clarity, 1 = sharp resampling
-    colour: vec4f,          // vibrance, saturation, 0, 0
+    ends: vec4f,            // whites, blacks, clarity
+    colour: vec4f,          // vibrance, saturation, 1 = black and white, points
+    profile: vec4f,         // 0 none 1 LUT 2 camera 3 grey LUT, amount, LUT encoding, 1 = own curve
+    hue_table: vec4f,       // hues, saturations, values, 1 = values are encoded
+    look_table: vec4f,
+    // Hue shift in radians, saturation, brightness and grey level in stops.
+    mixer: array<vec4f, 8>,
+    // Hue, vividness, lightness, reach; then the three shifts.
+    points: array<array<vec4f, 2>, 8>,
+    // A tint with no brightness of its own, and a brightness.
+    grades: array<vec4f, 4>,
+    grading: vec4f,         // centre of shadows, of highlights, softness, 1 = on
+    shadow_tint: f32,
+    probe: u32,             // 1 = report the colour for picking instead
+    pad: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var<storage, read> curve: array<f32, 256>;
+// Red, green and blue curves, and a camera profile's own curve.
+@group(0) @binding(1) var<storage, read> curves: array<vec4f, 256>;
 @group(0) @binding(2) var photo: texture_2d<f32>;
-@group(0) @binding(3) var analysis: texture_2d<f32>;
-@group(0) @binding(4) var smooth_sampler: sampler;
-@group(0) @binding(5) var output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(3) var local: texture_2d<f32>;
+@group(0) @binding(4) var clamped: sampler;
+@group(0) @binding(5) var around: sampler;      // repeats, for hue
+@group(0) @binding(6) var lut: texture_3d<f32>;
+@group(0) @binding(7) var hue_map: texture_3d<f32>;
+@group(0) @binding(8) var look_map: texture_3d<f32>;
+@group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 
 const MIDDLE_GREY = 0.18;
 const BASE_EXPOSURE = 0.85;  // stops; with the contrast, fitted to the camera's own JPEGs
 const BASE_CONTRAST = 1.6;
 const HEADROOM = 1.0;        // stops above sensor saturation that reach white
-
-fn shoulder(x: vec3f, contrast: f32) -> vec3f {
-    let k = pow(MIDDLE_GREY, contrast) * (1.0 / MIDDLE_GREY - 1.0);
-    let y = pow(max(x, vec3f(0.0)), vec3f(contrast));
-    return y / (y + k);
-}
+const PI = 3.14159265;
 
 fn encode(x: vec3f) -> vec3f {
-    let low = x * 12.92;
     let high = 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
-    return select(high, low, x <= vec3f(0.0031308));
+    return select(high, x * 12.92, x <= vec3f(0.0031308));
 }
-
-fn apply_curve(x: f32) -> f32 {
-    let at = clamp(x, 0.0, 1.0) * 255.0;
-    let i = u32(at);
-    return mix(curve[i], curve[min(i + 1u, 255u)], fract(at));
-}
-
-// Catmull-Rom interpolation (as nine bilinear reads). Straightening at full
-// size needs it: bilinear alone would soften the picture.
-fn sample_sharp(uv: vec2f) -> vec4f {
-    let size = vec2f(textureDimensions(photo));
-    let at = uv * size;
-    let middle = floor(at - 0.5) + 0.5;
-    let f = at - middle;
-    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    let w3 = f * f * (-0.5 + 0.5 * f);
-    let w12 = w1 + w2;
-    let x = array(middle.x - 1.0, middle.x + w2.x / w12.x, middle.x + 2.0);
-    let y = array(middle.y - 1.0, middle.y + w2.y / w12.y, middle.y + 2.0);
-    let wx = array(w0.x, w12.x, w3.x);
-    let wy = array(w0.y, w12.y, w3.y);
-    var sum = vec4f(0.0);
-    for (var j = 0; j < 3; j++) {
-        for (var i = 0; i < 3; i++) {
-            let point = vec2f(x[i], y[j]) / size;
-            sum += textureSampleLevel(photo, smooth_sampler, point, 0.0) * wx[i] * wy[j];
-        }
-    }
-    return sum;
+fn decode(x: vec3f) -> vec3f {
+    return select(pow((max(x, vec3f(0.0)) + 0.055) / 1.055, vec3f(2.4)), x / 12.92,
+        x <= vec3f(0.04045));
 }
 
 // Channels clip at different levels once balanced, which would tint blown
@@ -78,40 +69,234 @@ fn neutralise(rgb: vec3f, clipped: f32) -> vec3f {
     return mix(rgb, vec3f(peak), clamp(clipped, 0.0, 1.0));
 }
 
+// Haze adds its own light and hides some of the scene's (Koschmieder's law).
+fn dehaze(camera: vec3f, amount: f32) -> vec3f {
+    if p.haze.w >= 0.0 {
+        let through = max(1.0 - 0.95 * p.haze.w * amount, 0.12);
+        return max((camera - p.haze.rgb) / through + p.haze.rgb, camera * 0.02);
+    }
+    let through = 1.0 + 0.6 * p.haze.w;
+    return mix(p.haze.rgb, camera, through);
+}
+
+// ---- Hue tables of camera profiles (DNG specification, chapter 6)
+
+fn to_hsv(c: vec3f) -> vec3f {
+    let top = max(c.x, max(c.y, c.z));
+    let gap = top - min(c.x, min(c.y, c.z));
+    if gap <= 1e-9 || top <= 0.0 { return vec3f(0.0, 0.0, top); }
+    var h: f32;
+    if c.x == top {
+        h = (c.y - c.z) / gap;
+        if h < 0.0 { h += 6.0; }
+    } else if c.y == top {
+        h = 2.0 + (c.z - c.x) / gap;
+    } else {
+        h = 4.0 + (c.x - c.y) / gap;
+    }
+    return vec3f(h, gap / top, top);
+}
+
+fn from_hsv(c: vec3f) -> vec3f {
+    let h = c.x - 6.0 * floor(c.x / 6.0);
+    let ramp = clamp(abs(vec3f(h - 3.0, h - 2.0, h - 4.0)) * vec3f(1.0, -1.0, -1.0)
+        + vec3f(-1.0, 2.0, 2.0), vec3f(0.0), vec3f(1.0));
+    return c.z * mix(vec3f(1.0), ramp, c.y);
+}
+
+fn apply_table(rgb: vec3f, map: texture_3d<f32>, size: vec4f) -> vec3f {
+    if size.x == 0.0 { return rgb; }
+    var hsv = to_hsv(max(rgb, vec3f(0.0)));
+    var value = clamp(hsv.z, 0.0, 1.0);
+    if size.w == 1.0 { value = encode(vec3f(value)).x; }
+    let at = vec3f(
+        (hsv.x / 6.0 * size.x + 0.5) / size.x,
+        (clamp(hsv.y, 0.0, 1.0) * (size.y - 1.0) + 0.5) / size.y,
+        (value * (size.z - 1.0) + 0.5) / size.z);
+    let change = textureSampleLevel(map, around, at, 0.0).xyz;
+    hsv.x += change.x / 60.0;
+    hsv.y = clamp(hsv.y * change.y, 0.0, 1.0);
+    hsv.z *= change.z;
+    return from_hsv(hsv);
+}
+
+// ---- Colour mixing, in Oklab (Ottosson, 2020)
+
+fn to_lab(rgb: vec3f) -> vec3f {
+    let lms = p.work_to_lms * rgb;
+    let c = sign(lms) * pow(abs(lms), vec3f(1.0 / 3.0));
+    return vec3f(
+        dot(c, vec3f(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(c, vec3f(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(c, vec3f(0.0259040371, 0.7827717662, -0.8086757660)));
+}
+
+fn from_lab(lab: vec3f) -> vec3f {
+    let c = vec3f(
+        dot(lab, vec3f(1.0, 0.3963377774, 0.2158037573)),
+        dot(lab, vec3f(1.0, -0.1055613458, -0.0638541728)),
+        dot(lab, vec3f(1.0, -0.0894841775, -1.2914855480)));
+    return p.lms_to_work * (c * c * c);
+}
+
+// Where each colour of the mixer sits, in radians. The last repeats the first.
+const CENTRES = array<f32, 9>(
+    0.4363, 0.9948, 1.7977, 2.4784, 3.4034, 4.5379, 5.2709, 5.9865, 6.7195);
+
+fn mixer_at(hue: f32) -> vec4f {
+    var h = hue;
+    if h < CENTRES[0] { h += 2.0 * PI; }
+    for (var i = 0; i < 8; i++) {
+        if h < CENTRES[i + 1] {
+            let t = smoothstep(CENTRES[i], CENTRES[i + 1], h);
+            return mix(p.mixer[i], p.mixer[(i + 1) % 8], t);
+        }
+    }
+    return p.mixer[0];
+}
+
+fn angle_between(a: f32, b: f32) -> f32 {
+    let d = a - b + 3.0 * PI;
+    return d - 2.0 * PI * floor(d / (2.0 * PI)) - PI;
+}
+
+fn mix_colours(rgb: vec3f) -> vec3f {
+    var lab = to_lab(rgb);
+    var chroma = length(lab.yz);
+    var hue = atan2(lab.z, lab.y);
+    if hue < 0.0 { hue += 2.0 * PI; }
+    let vivid = chroma / max(lab.x, 1e-3);
+    // Greys have no real hue, so nothing may depend on it.
+    let certain = smoothstep(0.01, 0.10, vivid);
+
+    let change = mixer_at(hue);
+    var turn = change.x;
+    var scale = 1.0 + change.y;
+    var stops = change.z * certain;
+    for (var i = 0; i < i32(p.colour.w); i++) {
+        let picked = p.points[i][0];
+        let shift = p.points[i][1];
+        let reach = vec3f(mix(0.10, 1.10, picked.w), mix(0.03, 0.30, picked.w), mix(0.08, 0.80, picked.w));
+        let sure = clamp(min(vivid, picked.y) / 0.06, 0.0, 1.0);
+        let off = vec3f(angle_between(hue, picked.x) * sure, vivid - picked.y, lab.x - picked.z) / reach;
+        let near = 1.0 - smoothstep(0.35, 1.0, length(off));
+        turn += shift.x * near;
+        scale *= 1.0 + shift.y * near;
+        stops += shift.z * near;
+    }
+    if p.colour.z == 1.0 {
+        stops += change.w * certain;
+        scale = 0.0;
+    }
+    hue += turn;
+    chroma *= max(scale, 0.0);
+    // Oklab is a cube root, so a stop of light is a third of one here.
+    return from_lab(vec3f(lab.x, chroma * cos(hue), chroma * sin(hue)) * exp2(stops / 3.0));
+}
+
+// ---- Tone
+
+fn shoulder(x: vec3f, contrast: f32) -> vec3f {
+    let k = pow(MIDDLE_GREY, contrast) * (1.0 / MIDDLE_GREY - 1.0);
+    let y = pow(max(x, vec3f(0.0)), vec3f(contrast));
+    return y / (y + k);
+}
+
+fn own_curve(x: f32) -> f32 {
+    // Evenly spaced in square roots, to be accurate in the shadows.
+    let at = sqrt(clamp(x, 0.0, 1.0)) * 255.0;
+    let i = min(u32(at), 254u);
+    return mix(curves[i].w, curves[i + 1u].w, at - f32(i));
+}
+
+// A camera profile's curve. The middle channel keeps its place between the
+// others, so hues do not shift.
+fn camera_tone(rgb: vec3f, contrast: f32) -> vec3f {
+    let pushed = MIDDLE_GREY * pow(max(rgb, vec3f(0.0)) / MIDDLE_GREY, vec3f(contrast));
+    let c = clamp(pushed, vec3f(0.0), vec3f(1.0));
+    let top = max(c.x, max(c.y, c.z));
+    let bottom = min(c.x, min(c.y, c.z));
+    let high = own_curve(top);
+    let low = own_curve(bottom);
+    return low + (c - bottom) * ((high - low) / max(top - bottom, 1e-6));
+}
+
+fn lut_encode(x: vec3f) -> vec3f {
+    let c = clamp(x, vec3f(0.0), vec3f(1.0));
+    if p.profile.z == 0.0 { return c; }
+    if p.profile.z == 1.0 { return encode(c); }
+    return pow(c, vec3f(1.0 / p.profile.z));
+}
+fn lut_decode(x: vec3f) -> vec3f {
+    if p.profile.z == 0.0 { return x; }
+    if p.profile.z == 1.0 { return decode(x); }
+    return pow(max(x, vec3f(0.0)), vec3f(p.profile.z));
+}
+
+fn apply_lut(rgb: vec3f) -> vec3f {
+    let before_lut = lut_encode(p.look_to_lut * decode(rgb));
+    let size = f32(textureDimensions(lut).x);
+    let to = textureSampleLevel(lut, clamped, (before_lut * (size - 1.0) + 0.5) / size, 0.0).rgb;
+    // Only the change is applied, so colours outside the table's reach survive.
+    let before = encode(clamp(p.lut_to_look * lut_decode(before_lut), vec3f(0.0), vec3f(1.0)));
+    let after = encode(clamp(p.lut_to_look * lut_decode(to), vec3f(0.0), vec3f(1.0)));
+    var changed = rgb + (after - before) * p.profile.y;
+    // But black and white should not leave any colour behind.
+    if p.profile.x == 3.0 { changed -= (rgb - before) * min(p.profile.y, 1.0); }
+    return clamp(changed, vec3f(0.0), vec3f(1.0));
+}
+
+fn curve_at(x: f32, channel: u32) -> f32 {
+    let at = clamp(x, 0.0, 1.0) * 255.0;
+    let i = min(u32(at), 254u);
+    return mix(curves[i][channel], curves[i + 1u][channel], at - f32(i));
+}
+
+fn grade(rgb: vec3f) -> vec3f {
+    let y = dot(rgb, p.luma_look.xyz);
+    let soft = p.grading.z;
+    let shadows = 1.0 - smoothstep(p.grading.x - soft, p.grading.x + soft, y);
+    let highlights = smoothstep(p.grading.y - soft, p.grading.y + soft, y);
+    let middle = max(1.0 - shadows - highlights, 0.0);
+    let g = p.grades[0] * shadows + p.grades[1] * middle + p.grades[2] * highlights + p.grades[3];
+    // Black and white stay clean.
+    let room = smoothstep(0.0, 0.2, y) * (1.0 - 0.8 * smoothstep(0.8, 1.0, y));
+    return rgb * (1.0 + g.w * (1.0 - y)) + g.rgb * room;
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= textureDimensions(output)) { return; }
-    let pixel = vec3f(vec2f(id.xy) + 0.5, 1.0);
-    let uv = vec2f(dot(p.to_photo_x.xyz, pixel), dot(p.to_photo_y.xyz, pixel));
-    // A little slack keeps rounding from leaving holes along the edges.
-    let outside = any(pixel.xy < p.area.xy) || any(pixel.xy > p.area.zw);
-    if outside || any(uv < vec2f(-1e-4)) || any(uv > vec2f(1.0001)) {
-        textureStore(output, id.xy, vec4f(0.0));
-        return;
+    let texel = textureLoad(photo, id.xy, 0);
+    // Outside the photo its edge is repeated, for sharpening to work with.
+    let inside = select(1.0, 0.0, texel.a < 0.0);
+    let near = textureLoad(local, id.xy, 0);
+    var camera = texel.rgb;
+    let first = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
+    var brightness = first;
+    if p.haze.w != 0.0 {
+        camera = dehaze(camera, near.z);
+        brightness = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
     }
-
-    var texel: vec4f;
-    if p.ends.w == 1.0 {
-        texel = sample_sharp(uv);
-    } else {
-        texel = textureSampleLevel(photo, smooth_sampler, uv, p.balance.w);
-    }
-    let camera = texel.rgb;
-    let brightness = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
-    let fit = textureSampleLevel(analysis, smooth_sampler, uv, 0.0);
-    let wide = fit.x * brightness + fit.y;
-    let narrow = fit.z * brightness + fit.w;
+    // Losing haze changes the surroundings by as much as the pixel itself.
+    let wide = near.x + brightness - first;
+    let narrow = near.y + brightness - first;
 
     // Tonal regions follow the smooth base, so local contrast survives.
-    let exposure = p.light.x + BASE_EXPOSURE;
-    let stops = wide + exposure - log2(MIDDLE_GREY);
+    var base = BASE_EXPOSURE;
+    if p.profile.w == 1.0 { base = 0.0; }
+    let exposure = p.light.x + base;
+    let stops = wide + p.light.x + BASE_EXPOSURE - log2(MIDDLE_GREY);
     var gain = exposure;
     gain += p.light.z * 1.6 * smoothstep(-0.5, 3.0, stops);
     gain += p.light.w * 2.0 * (1.0 - smoothstep(-5.0, 0.0, stops)) * smoothstep(-11.0, -6.0, stops);
     let midtones = exp2(-0.08 * stops * stops);
     gain += p.ends.z * 0.8 * (brightness - narrow) * midtones;
 
-    var rgb = p.camera_to_work * neutralise(camera * p.balance.rgb, texel.a) * exp2(gain);
+    var rgb = p.camera_to_work * neutralise(camera * p.balance.rgb, texel.a);
+    if p.profile.x == 2.0 { rgb = apply_table(rgb, hue_map, p.hue_table); }
+    rgb *= exp2(gain);
+    if p.profile.x == 2.0 { rgb = apply_table(rgb, look_map, p.look_table); }
 
     // Saturation, with vibrance favouring muted colours.
     let y = dot(rgb, p.luma_work.xyz);
@@ -121,14 +306,33 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let amount = 1.0 + p.colour.y + p.colour.x * (1.0 - vividness);
     rgb = mix(vec3f(y), rgb, max(amount, 0.0));
 
-    // Film-like shoulder in display primaries.
-    rgb = p.work_to_display * rgb;
-    let contrast = BASE_CONTRAST * exp2(p.light.y * 0.6);
-    let white = shoulder(vec3f(exp2(BASE_EXPOSURE + HEADROOM - p.ends.x)), contrast).x;
-    rgb = shoulder(rgb, contrast) / white;
+    if p.probe == 1u {
+        let lab = to_lab(rgb);
+        let hue = atan2(lab.z, lab.y);
+        textureStore(output, id.xy, vec4f(hue, length(lab.yz) / max(lab.x, 1e-3), lab.x, inside));
+        return;
+    }
+    if p.colour.z != 0.0 || p.colour.w != 0.0 { rgb = mix_colours(rgb); }
+
+    let contrast = exp2(p.light.y * 0.6);
+    if p.profile.w == 1.0 {
+        rgb = p.work_to_look * camera_tone(rgb * exp2(p.ends.x), contrast);
+    } else {
+        // A film-like shoulder.
+        let power = BASE_CONTRAST * contrast;
+        let white = shoulder(vec3f(exp2(BASE_EXPOSURE + HEADROOM - p.ends.x)), power).x;
+        rgb = shoulder(p.work_to_look * rgb, power) / white;
+    }
     rgb = encode(clamp(rgb, vec3f(0.0), vec3f(1.0)));
     rgb += p.ends.y * 0.12 * (1.0 - rgb) * (1.0 - rgb) * (1.0 - rgb);
+    if p.profile.x == 1.0 || p.profile.x == 3.0 { rgb = apply_lut(rgb); }
 
-    textureStore(output, id.xy, vec4f(
-        apply_curve(rgb.x), apply_curve(rgb.y), apply_curve(rgb.z), 1.0));
+    rgb = vec3f(curve_at(rgb.x, 0u), curve_at(rgb.y, 1u), curve_at(rgb.z, 2u));
+    if p.grading.w == 1.0 { rgb = grade(rgb); }
+    if p.shadow_tint != 0.0 {
+        let dark = 1.0 - clamp(dot(rgb, p.luma_look.xyz), 0.0, 1.0);
+        let reach = dark * dark * dark * smoothstep(0.0, 0.1, 1.0 - dark);
+        rgb += p.shadow_tint * 0.10 * reach * vec3f(0.5, -0.5, 0.5);
+    }
+    textureStore(output, id.xy, vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), inside));
 }

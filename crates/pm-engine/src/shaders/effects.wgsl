@@ -1,0 +1,202 @@
+// The last touches: defringing, sharpening, vignette and grain, then the
+// colours of the screen or file.
+
+struct Params {
+    look_to_display: mat3x3f,
+    luma: vec4f,
+    area: vec4f,            // the picture in output pixels: left, top, right, bottom
+    blank: vec4f,           // shown where the picture has no photo
+    sharpen: vec4f,         // amount, spread in output pixels, detail, masking
+    purple: vec4f,          // amount, then the range of hues in radians
+    green: vec4f,
+    vignette: vec4f,        // amount, midpoint, roundness, feather
+    grain: vec4f,           // amount, size in output pixels, roughness, zoom
+    vignette_highlights: f32,
+    show_mask: u32,         // 1 = show where sharpening applies
+    width: u32,
+    flags: u32,             // 1 = sharpen, 2 = defringe, 4 = convert colours
+}
+
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var photo: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> blurred: array<vec2u>;
+@group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
+
+fn encode(x: vec3f) -> vec3f {
+    let high = 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
+    return select(high, x * 12.92, x <= vec3f(0.0031308));
+}
+fn decode(x: vec3f) -> vec3f {
+    return select(pow((max(x, vec3f(0.0)) + 0.055) / 1.055, vec3f(2.4)), x / 12.92,
+        x <= vec3f(0.04045));
+}
+
+fn luma_at(at: vec2i, last: vec2i) -> f32 {
+    return dot(textureLoad(photo, clamp(at, vec2i(0), last), 0).rgb, p.luma.xyz);
+}
+
+fn reach() -> i32 {
+    return min(i32(ceil(p.sharpen.y * 2.5)), 24);
+}
+
+fn bell(offset: i32) -> f32 {
+    let x = f32(offset) / p.sharpen.y;
+    return exp(-0.5 * x * x);
+}
+
+// Blurs brightness from side to side. `main` does the other direction.
+@compute @workgroup_size(8, 8)
+fn blur(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(photo);
+    if any(id.xy >= size) { return; }
+    let last = vec2i(size) - 1;
+    var sum = 0.0;
+    var weight = 0.0;
+    let far = reach();
+    for (var i = -far; i <= far; i++) {
+        let w = bell(i);
+        sum += luma_at(vec2i(id.xy) + vec2i(i, 0), last) * w;
+        weight += w;
+    }
+    blurred[id.y * p.width + id.x] = vec2u(bitcast<u32>(sum / weight), 0u);
+}
+
+fn blurred_at(x: i32, y: i32, last: vec2i) -> f32 {
+    return bitcast<f32>(blurred[u32(clamp(y, 0, last.y)) * p.width + u32(x)].x);
+}
+
+fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
+    var sum = 0.0;
+    var weight = 0.0;
+    let far = reach();
+    for (var i = -far; i <= far; i++) {
+        let w = bell(i);
+        sum += blurred_at(id.x, id.y + i, last) * w;
+        weight += w;
+    }
+    let here = dot(rgb, p.luma.xyz);
+    var detail = here - sum / weight;
+    // Low "detail" holds back strong edges, which prevents halos.
+    detail /= 1.0 + abs(detail) * mix(28.0, 3.0, p.sharpen.z);
+
+    var mask = 1.0;
+    if p.sharpen.w > 0.0 {
+        var gradient = vec2f(0.0);
+        for (var i = -1; i <= 1; i++) {
+            let w = f32(2 - abs(i));
+            gradient.x += (luma_at(id + vec2i(1, i), last) - luma_at(id + vec2i(-1, i), last)) * w;
+            gradient.y += (luma_at(id + vec2i(i, 1), last) - luma_at(id + vec2i(i, -1), last)) * w;
+        }
+        let limit = p.sharpen.w * p.sharpen.w * 0.30;
+        mask = smoothstep(limit * 0.4, limit, length(gradient) / 4.0);
+    }
+    if p.show_mask == 1u { return vec3f(mask); }
+    return rgb + detail * p.sharpen.x * mask;
+}
+
+// Coloured edges around bright things: less colour where the hue matches and
+// brightness changes quickly.
+fn defringed(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
+    let y = dot(rgb, p.luma.xyz);
+    let hue = atan2(0.866 * (rgb.y - rgb.z), rgb.x - 0.5 * (rgb.y + rgb.z));
+    let turn = select(hue, hue + 6.2831853, hue < 0.0);
+    let inside = vec2f(
+        smoothstep(p.purple.y - 0.2, p.purple.y, turn) * (1.0 - smoothstep(p.purple.z, p.purple.z + 0.2, turn)),
+        smoothstep(p.green.y - 0.2, p.green.y, turn) * (1.0 - smoothstep(p.green.z, p.green.z + 0.2, turn)));
+    let strength = dot(inside, vec2f(p.purple.x, p.green.x));
+    if strength <= 0.0 { return rgb; }
+    var low = y;
+    var high = y;
+    for (var i = 0; i < 8; i++) {
+        let angle = f32(i) * 0.7853982;
+        let v = luma_at(id + vec2i(round(vec2f(cos(angle), sin(angle)) * 3.0)), last);
+        low = min(low, v);
+        high = max(high, v);
+    }
+    let edge = smoothstep(0.08, 0.35, high - low);
+    return mix(rgb, vec3f(y), clamp(strength * edge, 0.0, 1.0));
+}
+
+fn vignetted(rgb: vec3f, place: vec2f) -> vec3f {
+    let size = p.area.zw - p.area.xy;
+    // From an ellipse that follows the frame towards a circle, or a rectangle.
+    var q = abs(place * 2.0 - 1.0);
+    let round_amount = p.vignette.z;
+    let longest = max(size.x, size.y);
+    q *= mix(vec2f(1.0), size / longest * sqrt(2.0) / length(size / longest), max(round_amount, 0.0));
+    let power = mix(2.0, 6.0, max(-round_amount, 0.0));
+    let d = pow(pow(q.x, power) + pow(q.y, power), 1.0 / power) / pow(2.0, 1.0 / power);
+    let middle = mix(0.15, 1.05, p.vignette.y);
+    let soft = mix(0.02, 0.75, p.vignette.w);
+    let w = smoothstep(middle - soft, middle + soft, d);
+    let amount = p.vignette.x;
+    if amount > 0.0 { return mix(rgb, vec3f(1.0), amount * w * 0.85); }
+    let y = dot(rgb, p.luma.xyz);
+    let spared = p.vignette_highlights * smoothstep(0.55, 0.95, y);
+    return rgb * (1.0 + amount * 0.9 * w * (1.0 - spared));
+}
+
+// PCG hash (Jarzynski and Olano, 2020).
+fn random(cell: vec2i, layer: u32) -> f32 {
+    var x = vec3u(vec2u(cell + 65536), layer) * 1664525u + 1013904223u;
+    x.x += x.y * x.z; x.y += x.z * x.x; x.z += x.x * x.y;
+    x ^= x >> vec3u(16u);
+    x.x += x.y * x.z;
+    return f32(x.x) / 4294967295.0 * 2.0 - 1.0;
+}
+
+fn smooth_noise(at: vec2f, layer: u32) -> f32 {
+    let cell = floor(at);
+    let f = at - cell;
+    let w = f * f * (3.0 - 2.0 * f);
+    let c = vec2i(cell);
+    return mix(
+        mix(random(c, layer), random(c + vec2i(1, 0), layer), w.x),
+        mix(random(c + vec2i(0, 1), layer), random(c + vec2i(1, 1), layer), w.x), w.y);
+}
+
+fn grained(rgb: vec3f, pixel: vec2f) -> vec3f {
+    // Tied to the picture rather than the screen, so it stays put when panning
+    // and comes out the same in the exported file.
+    let at = (pixel - p.area.xy) / p.grain.y;
+    var n = smooth_noise(at, 1u) + mix(0.2, 1.0, p.grain.z) * smooth_noise(at * 2.17 + 19.0, 2u);
+    n /= 1.0 + 0.5 * p.grain.z;
+    let y = dot(rgb, p.luma.xyz);
+    let room = mix(0.35, 1.0, 4.0 * y * (1.0 - y));
+    // Grain finer than a screen pixel averages out.
+    let visible = min(p.grain.y, 1.0);
+    return rgb + n * p.grain.x * 0.16 * room * visible;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(output)) { return; }
+    let pixel = vec2f(id.xy) + 0.5;
+    if any(pixel < p.area.xy) || any(pixel > p.area.zw) {
+        textureStore(output, id.xy, vec4f(0.0));
+        return;
+    }
+    let texel = textureLoad(photo, id.xy, 0);
+    if texel.a == 0.0 {
+        textureStore(output, id.xy, p.blank);
+        return;
+    }
+    let last = vec2i(textureDimensions(photo)) - 1;
+    var rgb = texel.rgb;
+    if (p.flags & 2u) != 0u { rgb = defringed(rgb, vec2i(id.xy), last); }
+    if (p.flags & 1u) != 0u { rgb = sharpened(rgb, vec2i(id.xy), last); }
+    if p.show_mask == 1u {
+        let shown = select(vec3f(1.0), rgb, (p.flags & 1u) != 0u);
+        textureStore(output, id.xy, vec4f(shown, 1.0));
+        return;
+    }
+    if p.vignette.x != 0.0 {
+        rgb = vignetted(rgb, (pixel - p.area.xy) / (p.area.zw - p.area.xy));
+    }
+    if p.grain.x > 0.0 { rgb = grained(rgb, pixel); }
+    rgb = clamp(rgb, vec3f(0.0), vec3f(1.0));
+    if (p.flags & 4u) != 0u {
+        rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(1.0));
+    }
+    textureStore(output, id.xy, vec4f(rgb, 1.0));
+}
