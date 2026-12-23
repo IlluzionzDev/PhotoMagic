@@ -277,6 +277,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let ends = p.ends + mask.ends;
     let haze = clamp(p.haze.w + mask.ends.w, -1.0, 1.0);
     var camera = texel.rgb;
+    if n.width > 0u {
+        camera = with_changes(camera, id.xy, textureDimensions(output), mask.colour.z);
+    }
     let first = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
     var brightness = first;
     if haze != 0.0 {
@@ -342,5 +345,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let reach = dark * dark * dark * smoothstep(0.0, 0.1, 1.0 - dark);
         rgb += p.shadow_tint * 0.10 * reach * vec3f(0.5, -0.5, 0.5);
     }
-    textureStore(output, id.xy, vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), inside));
+    // Alpha is 0 outside the photo, and around 1 inside. How far it is from 1 tells
+    // the next stage how much masks sharpen here.
+    let sharper = 1.0 + 0.25 * clamp(mask.balance.w, -2.0, 2.0);
+    textureStore(output, id.xy, vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), inside * sharper));
 }

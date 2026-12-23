@@ -130,13 +130,11 @@ fn cover(mask: Mask, id: vec2i, place: vec2f) -> f32 {
     return total;
 }
 
-// PCG hash (Jarzynski and Olano, 2020).
-fn random(cell: vec2u, layer: u32) -> vec4f {
-    var x = vec4u(cell, layer, 7u) * 1664525u + 1013904223u;
-    x.x += x.y * x.w; x.y += x.z * x.x; x.z += x.x * x.y; x.w += x.y * x.z;
-    x ^= x >> vec4u(16u);
-    x.x += x.y * x.w; x.y += x.z * x.x; x.z += x.x * x.y; x.w += x.y * x.z;
-    return vec4f(x) / 4294967296.0;
+// Evenly spread from 0 to 1, and different in each channel ("interleaved gradient
+// noise", Jimenez, 2014).
+fn scatter(id: vec2u, layer: u32) -> vec4f {
+    let v = fract(52.9829189 * fract(dot(vec2f(id), vec2f(0.06711056, 0.00583715))));
+    return fract(v + vec4f(0.0, 0.25, 0.5, 0.75) + f32(layer) * 0.618);
 }
 
 @compute @workgroup_size(8, 8)
@@ -153,6 +151,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 0u; i < 4u; i++) { v[i] = cover(masks[i], vec2i(id.xy), place); }
     // A little noise hides the steps between bytes in wide gradients. Nothing and
     // everything stay exactly that.
-    v += (random(id.xy, p.layer) - 0.5) * 0.99 / 255.0;
+    v += (scatter(id.xy, p.layer) - 0.5) * 0.99 / 255.0;
     textureStore(covers, id.xy, p.layer, clamp(v, vec4f(0.0), vec4f(1.0)));
 }

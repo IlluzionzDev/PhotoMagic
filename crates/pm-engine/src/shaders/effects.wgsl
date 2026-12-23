@@ -83,10 +83,11 @@ fn stands_out(rgb: vec3f, id: vec2i, last: vec2i) -> f32 {
     return dot(rgb, p.luma.xyz) - sum / weight;
 }
 
-fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
+// `more` is what masks add.
+fn sharpened(rgb: vec3f, more: f32, id: vec2i, last: vec2i) -> vec3f {
     var detail = stands_out(rgb, id, last);
     var amount = p.sharpen.x;
-    if p.sharper > 0.0 { amount += local_sharpness(vec2u(id)) * p.sharper; }
+    amount += more * p.sharper;
     // Less than no sharpening softens.
     if amount < 0.0 { return rgb + detail * max(amount, -1.0); }
     // Low "detail" holds back strong edges, which prevents halos.
@@ -202,7 +203,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         return;
     }
     if (p.flags & 2u) != 0u { rgb = defringed(rgb, vec2i(id.xy), last); }
-    if (p.flags & 1u) != 0u { rgb = sharpened(rgb, vec2i(id.xy), last); }
+    if (p.flags & 1u) != 0u { rgb = sharpened(rgb, (texel.a - 1.0) * 4.0, vec2i(id.xy), last); }
     if p.show == 1u {
         let shown = select(vec3f(1.0), rgb, (p.flags & 1u) != 0u);
         textureStore(output, id.xy, vec4f(shown, 1.0));

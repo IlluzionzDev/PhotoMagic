@@ -41,20 +41,11 @@ fn local_at(id: vec2u) -> Local {
     return sum;
 }
 
-// Only texture and noise reduction.
-fn local_detail(id: vec2u) -> vec2f {
+// Only noise reduction.
+fn local_noise(id: vec2u) -> f32 {
     var sum = vec4f(0.0);
     for (var layer = 0u; layer < locals.layers.x; layer++) {
         sum += locals.masks[layer].colour * textureLoad(covers, id, layer, 0);
-    }
-    return sum.zw;
-}
-
-// Only sharpness.
-fn local_sharpness(id: vec2u) -> f32 {
-    var sum = vec4f(0.0);
-    for (var layer = 0u; layer < locals.layers.x; layer++) {
-        sum += locals.masks[layer].balance * textureLoad(covers, id, layer, 0);
     }
     return sum.w;
 }

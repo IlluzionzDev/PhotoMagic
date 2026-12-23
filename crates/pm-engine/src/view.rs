@@ -69,9 +69,8 @@ pub struct Scene<'a> {
 pub struct View {
     size: (u32, u32),
     layers: Option<Layers>,
-    /// What the stages were last made from: geometry, both parts of noise
-    /// reduction, and tone.
-    made_from: [Vec<u8>; 4],
+    /// What geometry, noise reduction and tone were last made from.
+    made_from: [Vec<u8>; 3],
     /// The same for each layer of masks.
     covers_from: Vec<Vec<u8>>,
     maps: BrushMaps,
@@ -95,14 +94,13 @@ struct Smooth {
     small: [wgpu::TextureView; 2],
     /// What to do to each pixel, at full size and then at half size.
     changes: wgpu::Buffer,
-    result: wgpu::TextureView,
 }
 
 impl View {
     /// GPU memory in use.
     pub fn bytes(&self) -> u64 {
         let Some(layers) = &self.layers else { return 0 };
-        let smooth = if layers.smooth.is_some() { 35 } else { 0 };
+        let smooth = if layers.smooth.is_some() { 27 } else { 0 };
         let blurred = if layers.blurred.is_some() { 4 } else { 0 };
         let covers = layers.covers.as_ref().map_or(0, |c| c.texture().depth_or_array_layers());
         let area = area(self.size);
@@ -170,7 +168,6 @@ pub(crate) struct Stages {
     masks: wgpu::ComputePipeline,
     layer: wgpu::ComputePipeline,
     halve: wgpu::ComputePipeline,
-    finish: wgpu::ComputePipeline,
     tone: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
     effects: wgpu::ComputePipeline,
@@ -179,6 +176,7 @@ pub(crate) struct Stages {
     /// Stand in when there are no masks.
     no_covers: wgpu::TextureView,
     no_maps: wgpu::Buffer,
+    no_changes: wgpu::Buffer,
 }
 
 impl Stages {
@@ -186,20 +184,14 @@ impl Stages {
         let geometry = gpu.shader("geometry", include_str!("shaders/geometry.wgsl"));
         let brush = gpu.shader("brush", include_str!("shaders/brush.wgsl"));
         let masks = gpu.shader("masks", include_str!("shaders/masks.wgsl"));
-        macro_rules! with_masks {
-            ($name:literal) => {
-                gpu.shader(
-                    $name,
-                    concat!(
-                        include_str!("shaders/local.wgsl"),
-                        include_str!(concat!("shaders/", $name, ".wgsl"))
-                    ),
-                )
+        macro_rules! joined {
+            ($name:literal, $($part:literal),+) => {
+                gpu.shader($name, concat!($(include_str!(concat!("shaders/", $part, ".wgsl"))),+))
             };
         }
-        let noise = with_masks!("noise");
-        let tone = with_masks!("tone");
-        let effects = with_masks!("effects");
+        let noise = joined!("noise", "local", "changes", "noise");
+        let tone = joined!("tone", "local", "changes", "tone");
+        let effects = joined!("effects", "local", "effects");
         let sampler = |address_mode_u| {
             gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u,
@@ -214,7 +206,6 @@ impl Stages {
             masks: gpu.compute(&masks, "main"),
             layer: gpu.compute(&noise, "layer"),
             halve: gpu.compute(&noise, "halve"),
-            finish: gpu.compute(&noise, "finish"),
             tone: gpu.compute(&tone, "main"),
             blur: gpu.compute(&effects, "blur"),
             effects: gpu.compute(&effects, "main"),
@@ -222,6 +213,7 @@ impl Stages {
             around: sampler(wgpu::AddressMode::Repeat),
             no_covers: covers(gpu, (1, 1), 1),
             no_maps: gpu.storage(&[0u32; 4]),
+            no_changes: gpu.uniform(&NoiseParams::zeroed()),
         }
     }
 }
@@ -413,41 +405,35 @@ impl Develop {
 
         let noise = noise_layers(photo, settings, &plan.locals, shape.scale, size);
         // Most masks do nothing here, and then moving one is no reason to start
-        // from here again. Texture is only added at the end.
-        let (texture, less_noise) = (plan.locals.texture(), plan.locals.noise());
+        // from here again. Texture is only added in the tone stage.
+        let less_noise = plan.locals.noise();
         let steps: Vec<_> = noise.iter().map(NoiseParams::without_texture).collect();
         let parts = [cast_slice(&steps), cast_slice(&less_noise)];
         again |= changed(&mut made_from[1], &parts) || (new_covers && !less_noise.is_empty());
         if again && !noise.is_empty() {
             self.reduce_noise(encoder, layers, &noise, &locals, size);
         }
-        let slider = settings.texture.to_le_bytes();
-        let parts = [&slider, cast_slice(&texture)];
-        again |= changed(&mut made_from[2], &parts) || (new_covers && !texture.is_empty());
-        if again && !noise.is_empty() {
-            self.finish_noise(encoder, layers, &noise, &locals, size);
-        }
-        let clean = match &layers.smooth {
-            Some(smooth) if !noise.is_empty() => &smooth.result,
-            _ => &layers.base,
-        };
 
         let kelvin = settings.white_balance.unwrap_or_else(|| photo.as_shot()).kelvin;
         let look = self.looks.get(settings.profile.as_ref(), kelvin);
         let tone = tone_params(photo, settings, &look, scene.show == Show::Probe);
         let curves = curves(settings, &look);
         let name = settings.profile.as_ref().map_or("", |p| p.name.as_str());
-        let parts = [bytes_of(&tone), cast_slice(&curves), bytes_of(&plan.locals), name.as_bytes()];
+        let detail = noise.last().map_or(&[][..], bytes_of);
+        let parts =
+            [bytes_of(&tone), cast_slice(&curves), bytes_of(&plan.locals), detail, name.as_bytes()];
         let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
-        if changed(&mut made_from[3], &parts) || again || new_covers {
+        if changed(&mut made_from[2], &parts) || again || new_covers {
             let (params, curves) = (gpu.uniform(&tone), gpu.storage(&curves));
+            let detail = noise.last().map(|last| gpu.uniform(last));
+            let changes = layers.smooth.as_ref().map(|s| &s.changes);
             self.pass(
                 encoder,
                 &stages.tone,
                 &[
                     (0, params.as_entire_binding()),
                     (1, curves.as_entire_binding()),
-                    (2, Res::TextureView(clean)),
+                    (2, Res::TextureView(&layers.base)),
                     (3, Res::TextureView(&layers.local)),
                     (4, Res::Sampler(&stages.clamped)),
                     (5, Res::Sampler(&stages.around)),
@@ -455,6 +441,8 @@ impl Develop {
                     (7, Res::TextureView(&look.hue)),
                     (8, Res::TextureView(&look.look)),
                     (9, Res::TextureView(&layers.toned)),
+                    (10, detail.as_ref().unwrap_or(&stages.no_changes).as_entire_binding()),
+                    (11, changes.unwrap_or(&stages.no_maps).as_entire_binding()),
                     (20, locals.as_entire_binding()),
                     (21, Res::TextureView(covers)),
                 ],
@@ -495,7 +483,6 @@ impl Develop {
                 (1, Res::TextureView(&layers.toned)),
                 (2, blurred.as_entire_binding()),
                 (3, Res::TextureView(&view(target))),
-                (20, locals.as_entire_binding()),
                 (21, Res::TextureView(&covers)),
             ],
             size,
@@ -557,14 +544,13 @@ impl Develop {
             spare: layer(gpu, size),
             small: [layer(gpu, half), layer(gpu, half)],
             changes: room(gpu, "changes", (area(size) + area(half)) * 12),
-            result: layer(gpu, size),
         });
         // The tone stage always runs after this one, so its layer is free here.
         let full = [&layers.toned, &smooth.spare];
         let small = [&smooth.small[0], &smooth.small[1]];
         let source = |t| (1, Res::TextureView(t));
         let output = |t| (2, Res::TextureView(t));
-        let changes = (3, smooth.changes.as_entire_binding());
+        let changes = (11, smooth.changes.as_entire_binding());
         let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
         let locals = (20, locals.as_entire_binding());
         let covers = (21, Res::TextureView(covers));
@@ -578,7 +564,7 @@ impl Develop {
                 at_half = true;
             }
             let params = gpu.uniform(step);
-            let params = (0, params.as_entire_binding());
+            let params = (10, params.as_entire_binding());
             let pair = if is_half { small } else { full };
             let next = if std::ptr::eq(last, pair[0]) { pair[1] } else { pair[0] };
             let entries = [
@@ -592,29 +578,6 @@ impl Develop {
             self.pass(encoder, &stages.layer, &entries, if is_half { half } else { size });
             last = next;
         }
-    }
-
-    /// Lays the changes over the picture, with as much texture as is wanted.
-    fn finish_noise(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        layers: &Layers,
-        noise: &[NoiseParams],
-        locals: &wgpu::Buffer,
-        size: (u32, u32),
-    ) {
-        let (Some(smooth), Some(last)) = (&layers.smooth, noise.last()) else { return };
-        let covers = layers.covers.as_ref().unwrap_or(&self.stages.no_covers);
-        let params = self.gpu.uniform(last);
-        let entries = [
-            (0, params.as_entire_binding()),
-            (1, Res::TextureView(&layers.base)),
-            (2, Res::TextureView(&smooth.result)),
-            (3, smooth.changes.as_entire_binding()),
-            (20, locals.as_entire_binding()),
-            (21, Res::TextureView(covers)),
-        ];
-        self.pass(encoder, &self.stages.finish, &entries, size);
     }
 }
 
