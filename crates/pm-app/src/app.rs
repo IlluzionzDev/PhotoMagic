@@ -992,7 +992,8 @@ impl App {
         let (count, scroll, height) = (model.grid_count, model.scroll, size.1 as f32);
         // Room for what is visible and a screen either side, with a row to spare.
         let screen = (height / (layout.cell.1 + layout.gap)).ceil() as u32 + 1;
-        let needed = (screen * 3 * layout.columns as u32).min(256);
+        // In steps, so that resizing the window rarely starts it again.
+        let needed = (screen * 3 * layout.columns as u32).next_multiple_of(48).min(256);
         let grid = match self.grid.take() {
             Some(grid) if grid.capacity() >= needed => self.grid.insert(grid),
             _ => {

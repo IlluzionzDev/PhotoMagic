@@ -1,6 +1,6 @@
 # PhotoMagic: implementation plan
 
-Written 23 December 2026. Status: Phase 0 is done. Results are in [PHASE0.md](PHASE0.md).
+Written 23 December 2026. Status: Phases 0 and 1 are done. Results are in [PHASE0.md](PHASE0.md) and [PHASE1.md](PHASE1.md).
 
 PhotoMagic is a fast, cross-platform RAW editor and photo library in the style of Lightroom Classic. Rust does the work, the GPU renders the photo, and edits never touch the original file.
 
@@ -275,7 +275,7 @@ Two workspaces, Library and Develop, that share selection and filmstrip.
 
 - **Neutral grey surroundings.** No tinted colour next to the photo, because it skews colour judgement. A lighter theme is also available.
 - **Nothing blocks.** Import, export and AI run in an activity panel. There are no modal progress bars.
-- **Consistent sliders.** Drag, scroll, type a number, double-click to reset, Shift for coarse steps. Hold Alt on Exposure, Whites, Blacks or Sharpening to see the clipping or mask view.
+- **Consistent sliders.** Drag, type a number, use the arrow keys (Shift for coarse steps), double-click to reset. Scrolling always moves the panel, never a value. Hold Alt on Exposure, Whites, Blacks or Sharpening to see the clipping or mask view.
 - **Everything is undoable,** so confirmation dialogs are rare. Deleting files from disk is the exception.
 - **Discoverable.** A searchable command palette covers every action, and tooltips show the shortcut.
 - **Accessible.** Full keyboard use, visible focus, scalable text, reduced motion.

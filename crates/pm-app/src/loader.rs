@@ -112,8 +112,22 @@ impl Loader {
                     w.busy = Some(job.0);
                     Some(job)
                 });
-                let wanted = || work.round() == round && work.work().wanted.contains(&index);
-                let report = |loaded| done(round, loaded);
+                // Marking the photo as no longer busy has to come first: it may be
+                // asked for again at any moment after that.
+                let wanted = || {
+                    let mut queue = work.work();
+                    let wanted = work.round() == round && queue.wanted.contains(&index);
+                    if !wanted {
+                        queue.busy = None;
+                    }
+                    wanted
+                };
+                let report = |loaded| {
+                    if matches!(loaded, Loaded::Photo { .. } | Loaded::Failed { .. }) {
+                        work.work().busy = None;
+                    }
+                    done(round, loaded);
+                };
                 if let Err(e) = load(&develop, &edits, index, &path, &wanted, &report) {
                     report(Loaded::Failed { index, reason: format!("{e:#}") });
                 }
@@ -160,20 +174,7 @@ impl Loader {
         let (shared, store, report) =
             (self.shared.clone(), self.store.clone(), self.report.clone());
         std::thread::spawn(move || {
-            let known = store.known();
-            if known.is_empty() {
-                return;
-            }
-            for (index, path) in files.iter().enumerate() {
-                if shared.round() != round {
-                    return;
-                }
-                if let Some(id) = PhotoId::of(path).ok().filter(|id| known.contains(id))
-                    && let Ok(Some(settings)) = store.load(&id)
-                {
-                    report(round, Loaded::Edit { index, id, settings });
-                }
-            }
+            find_edits(&files, &store, || shared.round() == round, |found| report(round, found));
         });
     }
 
@@ -192,6 +193,30 @@ impl Loader {
         wanted.reverse();
         self.shared.work().thumbnails = wanted;
         self.shared.changed.notify_all();
+    }
+}
+
+/// Reports every photo with a saved edit, so the library can mark them.
+fn find_edits(
+    files: &[PathBuf],
+    store: &EditStore,
+    carry_on: impl Fn() -> bool,
+    report: impl Fn(Loaded),
+) {
+    let known = store.known();
+    if known.is_empty() {
+        return;
+    }
+    for (index, path) in files.iter().enumerate() {
+        if !carry_on() {
+            return;
+        }
+        let Some(id) = PhotoId::of(path).ok().filter(|id| known.contains(id)) else { continue };
+        match store.load(&id) {
+            Ok(Some(settings)) => report(Loaded::Edit { index, id, settings }),
+            Ok(None) => {}
+            Err(e) => report(Loaded::EditProblem { index, reason: format!("{e:#}") }),
+        }
     }
 }
 
@@ -309,6 +334,40 @@ mod tests {
         assert_eq!(corners(1), [3, 1, 4, 2]);
         assert_eq!(corners(2), [4, 3, 2, 1]);
         assert_eq!(corners(3), [2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn saved_edits_are_found_and_damaged_ones_are_reported() {
+        let root = std::env::temp_dir().join(format!("pm-loader-{}", std::process::id()));
+        let store = EditStore::open(root.join("edits")).unwrap();
+        let photos: Vec<PathBuf> = (0..3).map(|i| root.join(format!("{i}.cr3"))).collect();
+        for (i, photo) in photos.iter().enumerate() {
+            std::fs::write(photo, [i as u8; 50]).unwrap();
+        }
+        let edit = Settings { contrast: 20.0, ..Default::default() };
+        store.save(&PhotoId::of(&photos[2]).unwrap(), &photos[2], &edit).unwrap();
+        let good = std::fs::read_dir(root.join("edits")).unwrap().next().unwrap().unwrap().path();
+        store.save(&PhotoId::of(&photos[1]).unwrap(), &photos[1], &edit).unwrap();
+        for file in std::fs::read_dir(root.join("edits")).unwrap().flatten() {
+            if file.path() != good {
+                std::fs::write(file.path(), "{ half").unwrap();
+            }
+        }
+        let found = std::cell::RefCell::new(Vec::new());
+        find_edits(
+            &photos,
+            &store,
+            || true,
+            |loaded| {
+                found.borrow_mut().push(match loaded {
+                    Loaded::Edit { index, settings, .. } => (index, settings == edit),
+                    Loaded::EditProblem { index, .. } => (index, false),
+                    _ => panic!("unexpected result"),
+                });
+            },
+        );
+        assert_eq!(found.into_inner(), [(1, false), (2, true)]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
