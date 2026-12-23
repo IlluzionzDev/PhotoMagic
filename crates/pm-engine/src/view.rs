@@ -21,6 +21,7 @@ use crate::develop::view;
 use crate::look::GpuLook;
 use crate::masks::{Layer, Locals, MaskParams, Plan};
 use crate::photo::{scaled, unturned};
+use crate::repair::Repairs;
 use crate::{Develop, DisplaySpace, Gpu, Photo};
 
 /// What to draw instead of the finished picture, if anything.
@@ -71,6 +72,7 @@ pub struct View {
     layers: Option<Layers>,
     /// What geometry, noise reduction and tone were last made from.
     made_from: [Vec<u8>; 3],
+    repairs: Repairs,
     /// The same for each layer of masks.
     covers_from: Vec<Vec<u8>>,
     maps: BrushMaps,
@@ -164,6 +166,7 @@ fn covers(gpu: &Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::TextureV
 
 pub(crate) struct Stages {
     geometry: wgpu::ComputePipeline,
+    pub edges: wgpu::ComputePipeline,
     pub paint: wgpu::ComputePipeline,
     masks: wgpu::ComputePipeline,
     layer: wgpu::ComputePipeline,
@@ -175,13 +178,12 @@ pub(crate) struct Stages {
     around: wgpu::Sampler,
     /// Stand in when there are no masks.
     no_covers: wgpu::TextureView,
-    no_maps: wgpu::Buffer,
+    pub no_maps: wgpu::Buffer,
     no_changes: wgpu::Buffer,
 }
 
 impl Stages {
     pub fn new(gpu: &Gpu) -> Self {
-        let geometry = gpu.shader("geometry", include_str!("shaders/geometry.wgsl"));
         let brush = gpu.shader("brush", include_str!("shaders/brush.wgsl"));
         let masks = gpu.shader("masks", include_str!("shaders/masks.wgsl"));
         macro_rules! joined {
@@ -189,6 +191,17 @@ impl Stages {
                 gpu.shader($name, concat!($(include_str!(concat!("shaders/", $part, ".wgsl"))),+))
             };
         }
+        let repair: String = (0..4)
+            .map(|deeper: u32| {
+                let step = include_str!("shaders/earlier.wgsl");
+                step.replace("LEVEL", &(deeper + 1).to_string())
+                    .replace("DEEPER", &deeper.to_string())
+            })
+            .chain([include_str!("shaders/repair.wgsl").to_owned()])
+            .collect();
+        let geometry =
+            gpu.shader("geometry", &(repair.clone() + include_str!("shaders/geometry.wgsl")));
+        let edges = gpu.shader("edges", &(repair + include_str!("shaders/edges.wgsl")));
         let noise = joined!("noise", "local", "changes", "noise");
         let tone = joined!("tone", "local", "changes", "tone");
         let effects = joined!("effects", "local", "effects");
@@ -202,6 +215,7 @@ impl Stages {
         };
         Self {
             geometry: gpu.compute(&geometry, "main"),
+            edges: gpu.compute(&edges, "main"),
             paint: gpu.compute(&brush, "main"),
             masks: gpu.compute(&masks, "main"),
             layer: gpu.compute(&noise, "layer"),
@@ -220,13 +234,13 @@ impl Stages {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct GeometryParams {
-    matrix: [[f32; 4]; 3],
+pub(crate) struct GeometryParams {
+    pub matrix: [[f32; 4]; 3],
     to_uv_x: [f32; 4],
     to_uv_y: [f32; 4],
     luma: [f32; 4],
-    level: f32,
-    sharp: u32,
+    pub level: f32,
+    pub sharp: u32,
     lens: u32,
     reach: f32,
 }
@@ -333,10 +347,16 @@ impl Develop {
         let size = (target.width(), target.height());
         if drawing.size != size || drawing.layers.is_none() {
             // Freed first, so the old and new do not need room at once.
-            *drawing = View { size, maps: std::mem::take(&mut drawing.maps), ..View::default() };
+            *drawing = View {
+                size,
+                maps: std::mem::take(&mut drawing.maps),
+                repairs: std::mem::take(&mut drawing.repairs),
+                ..View::default()
+            };
             drawing.layers = Some(Layers::new(&self.gpu, size));
         }
-        let View { layers: Some(layers), made_from, covers_from, maps, .. } = drawing else {
+        let View { layers: Some(layers), made_from, covers_from, maps, repairs, .. } = drawing
+        else {
             return;
         };
         let (gpu, stages) = (&self.gpu, &self.stages);
@@ -345,9 +365,14 @@ impl Develop {
         let shape = Shape::new(scene);
         let lens = shape.lens();
         let stored = photo.detail.as_ref().filter(|_| shape.detail).map(view);
-        let id = photo.id.to_le_bytes();
-        let mut again =
-            changed(&mut made_from[0], &[&id, bytes_of(&shape.params), cast_slice(&lens)]);
+        let version = repairs.update(self, encoder, photo, settings, &shape.params, &lens);
+        let parts = [
+            &photo.id.to_le_bytes(),
+            &version.to_le_bytes(),
+            bytes_of(&shape.params),
+            cast_slice(&lens),
+        ];
+        let mut again = changed(&mut made_from[0], &parts);
         let params = gpu.uniform(&shape.params);
         let lens = gpu.storage(&lens);
         if again {
@@ -364,6 +389,9 @@ impl Develop {
                     (6, Res::TextureView(&layers.base)),
                     (7, Res::TextureView(&layers.local)),
                     (8, Res::TextureView(&photo.spill)),
+                    (9, repairs.spots(self).as_entire_binding()),
+                    (10, repairs.lists(self).as_entire_binding()),
+                    (11, repairs.edges(self).as_entire_binding()),
                 ],
                 size,
             );
@@ -605,10 +633,8 @@ impl Shape {
         let matrix = warp.after(rows);
 
         // Then from centred places to the photo as it is stored.
-        let [half_w, half_h] = warp.half();
-        let across = [[0.5 / half_w, 0.0, 0.5], [0.0, 0.5 / half_h, 0.5]];
-        let [to_uv_x, to_uv_y] = unturned(across, photo.frame.quarter_turns)
-            .map(|row| [row[0] as f32, row[1] as f32, row[2] as f32, 0.0]);
+        let [to_uv_x, to_uv_y] =
+            photo.stored(warp.half()).map(|row| [row[0] as f32, row[1] as f32, row[2] as f32, 0.0]);
 
         // Perspective makes this vary; the middle of the picture is typical.
         let [left, top, right, bottom] = placement.bounds().map(f64::from);

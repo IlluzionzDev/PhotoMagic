@@ -176,6 +176,13 @@ impl Photo {
         self.frame.turned(turns).size()
     }
 
+    /// From a centred place, in halves of the photo's diagonal, to the photo as it
+    /// is stored, in fractions.
+    pub(crate) fn stored(&self, half: [f64; 2]) -> Rows {
+        let across = [[0.5 / half[0], 0.0, 0.5], [0.0, 0.5 / half[1], 0.5]];
+        unturned(across, self.frame.quarter_turns)
+    }
+
     pub fn has_detail(&self) -> bool {
         self.detail.is_some()
     }

@@ -12,6 +12,7 @@ mod measure;
 mod memory;
 mod photo;
 mod present;
+mod repair;
 mod spill;
 mod still;
 mod upright;

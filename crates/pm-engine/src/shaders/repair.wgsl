@@ -1,0 +1,182 @@
+// Reads the photo with its spots repaired. Nothing is stored: a place inside a
+// spot is read from the source of that spot instead. Shared by the stage that
+// draws the photo and the one that compares the edges of spots.
+
+struct Params {
+    matrix: mat3x3f,    // output pixel to a place on the sensor, before the lens;
+                        // centred, with half the diagonal as the unit
+    to_uv_x: vec4f,     // from there to texture coordinates
+    to_uv_y: vec4f,
+    luma: vec4f,        // camera colour to luminance
+    level: f32,         // which mip level to read
+    sharp: u32,         // 1 = careful resampling, for full resolution
+    lens: u32,          // 1 = there is a lens to correct
+    reach: f32,         // the distance of the last lens entry
+}
+
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read> lens: array<vec4f, 256>;
+@group(0) @binding(2) var photo: texture_2d<f32>;
+@group(0) @binding(5) var smooth_sampler: sampler;
+// Half the photo's size, the number of spots, and where the edges begin. Then
+// three entries for each spot:
+//   radius, radius without its feather, opacity, kind (heal, clone, red-eye)
+//   offset to the source, how much to darken, softness of the edges
+//   first piece of its line, number of pieces, first edge, number of edges
+// Then all pieces of lines, as two ends. Then the edges: place, spot, mip level.
+@group(0) @binding(9) var<storage, read> spots: array<vec4f>;
+// Where the list of each cell starts, then the spots in each cell.
+@group(0) @binding(10) var<storage, read> lists: array<u32>;
+
+const SHARP = -1.0;         // a level: full resolution, read carefully
+const CELLS = 64u;          // from side to side, and from top to bottom
+const FLOOR = 0.002;        // keeps the noise in deep shadows from counting
+
+// Catmull-Rom interpolation (as nine bilinear reads). Bilinear alone would
+// soften the picture.
+fn sample_sharp(uv: vec2f) -> vec4f {
+    let size = vec2f(textureDimensions(photo));
+    let at = uv * size;
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let x = array(middle.x - 1.0, middle.x + w2.x / w12.x, middle.x + 2.0);
+    let y = array(middle.y - 1.0, middle.y + w2.y / w12.y, middle.y + 2.0);
+    let wx = array(w0.x, w12.x, w3.x);
+    let wy = array(w0.y, w12.y, w3.y);
+    var sum = vec4f(0.0);
+    for (var j = 0; j < 3; j++) {
+        for (var i = 0; i < 3; i++) {
+            let point = vec2f(x[i], y[j]) / size;
+            sum += textureSampleLevel(photo, smooth_sampler, point, 0.0) * wx[i] * wy[j];
+        }
+    }
+    return sum;
+}
+
+fn sample(uv: vec2f, level: f32) -> vec4f {
+    if level == SHARP { return sample_sharp(uv); }
+    return textureSampleLevel(photo, smooth_sampler, uv, level);
+}
+
+fn to_uv(place: vec2f) -> vec2f {
+    let at = vec3f(place, 1.0);
+    return vec2f(dot(p.to_uv_x.xyz, at), dot(p.to_uv_y.xyz, at));
+}
+
+fn lens_at(radius: f32) -> vec4f {
+    let at = min(radius / p.reach, 1.0) * 255.0;
+    let i = min(u32(at), 254u);
+    return mix(lens[i], lens[i + 1u], at - f32(i));
+}
+
+fn cell_of(place: vec2f) -> u32 {
+    let at = (place / spots[0].xy * 0.5 + 0.5) * f32(CELLS);
+    let cell = vec2u(clamp(at, vec2f(0.0), vec2f(f32(CELLS) - 1.0)));
+    return cell.y * CELLS + cell.x;
+}
+
+fn has_spots(place: vec2f) -> bool {
+    if spots[0].z == 0.0 { return false; }
+    let cell = cell_of(place);
+    return lists[cell] < lists[cell + 1u];
+}
+
+// How much of a spot there is at a place, from 0 to 1.
+fn coverage(spot: u32, place: vec2f) -> f32 {
+    let shape = spots[spot * 3u + 1u];
+    let span = vec4u(spots[spot * 3u + 3u]);
+    var nearest = 1e9;
+    for (var i = span.x; i < span.x + span.y; i++) {
+        let along = spots[i].zw - spots[i].xy;
+        let away = place - spots[i].xy;
+        let t = clamp(dot(away, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
+        nearest = min(nearest, length(away - along * t));
+    }
+    return (1.0 - smoothstep(shape.y, shape.x, nearest)) * shape.z;
+}
+
+// How much lighter a healed place has to be than its source, in stops of each
+// colour. It fits exactly at the edges and changes smoothly in between: for a
+// round spot these weights solve Laplace's equation (Poisson's integral).
+fn healing(spot: u32, place: vec2f) -> vec3f {
+    let span = vec4u(spots[spot * 3u + 3u]);
+    let soft = spots[spot * 3u + 2u].w;
+    let first = u32(spots[0].w);
+    var sum = vec3f(0.0);
+    var weight = 1e-9;
+    for (var i = span.z; i < span.z + span.w; i++) {
+        let away = place - spots[first + i].xy;
+        let w = 1.0 / (dot(away, away) + soft);
+        sum += edges[i].rgb * w;
+        weight += w;
+    }
+    return sum / weight;
+}
+
+// What a spot turns its source into.
+fn replaced(spot: u32, place: vec2f, own: vec4f, source: vec4f) -> vec4f {
+    let kind = u32(spots[spot * 3u + 1u].w);
+    let how = spots[spot * 3u + 2u];
+    if kind == 0u {
+        let light = max(source.rgb + FLOOR, vec3f(1e-5)) * exp2(healing(spot, place));
+        return vec4f(light - FLOOR, source.a);
+    }
+    if kind == 1u {
+        // The corners of the photo are about to be brightened more than its
+        // middle, so a copy has to make up for the difference.
+        if p.lens == 0u { return source; }
+        let gain = lens_at(length(place + how.xy)).w / lens_at(length(place)).w;
+        return vec4f(source.rgb * gain, source.a);
+    }
+    // A pupil that reflects the flash has next to no green or blue. Skin does.
+    let red = smoothstep(1.4, 2.0, own.r / max(max(own.g, own.b), 1e-4));
+    let grey = vec3f((own.g + own.b) * 0.5 * (1.0 - 0.8 * how.z));
+    return vec4f(mix(own.rgb, grey, red), own.a);
+}
+
+fn is_red_eye(spot: u32) -> bool {
+    return spots[spot * 3u + 1u].w == 2.0;
+}
+
+struct Repaired {
+    texel: vec4f,
+    // Where most of it came from, and how much lighter that was made.
+    shift: vec2f,
+    stops: f32,
+    share: f32,
+}
+
+// The photo without any spots. See `earlier.wgsl`.
+fn repaired_0(place: vec2f, level: f32, before: u32) -> vec4f {
+    return sample(to_uv(place), level);
+}
+
+// Only the spots below `before` count.
+fn repaired(place: vec2f, level: f32, before: u32) -> Repaired {
+    var all = Repaired(sample(to_uv(place), level), vec2f(0.0), 0.0, 0.0);
+    let cell = cell_of(place);
+    for (var i = lists[cell]; i < lists[cell + 1u]; i++) {
+        let spot = lists[i];
+        if spot >= before { break; }
+        let covered = coverage(spot, place);
+        if covered <= 0.0 { continue; }
+        var source = all.texel;
+        let shift = spots[spot * 3u + 2u].xy;
+        if !is_red_eye(spot) { source = repaired_4(place + shift, level, spot); }
+        let fixed = replaced(spot, place, all.texel, source);
+        if !is_red_eye(spot) && covered >= all.share {
+            all.shift = shift;
+            all.stops = log2(max(dot(fixed.rgb, p.luma.xyz) + FLOOR, 1e-5)
+                / max(dot(source.rgb, p.luma.xyz) + FLOOR, 1e-5));
+            all.share = covered;
+        }
+        all.texel = mix(all.texel, fixed, covered);
+    }
+    return all;
+}
+
