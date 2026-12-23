@@ -1,0 +1,356 @@
+//! Partial edits. Presets, copy and paste, and sync are all the same thing: a
+//! few settings by name, laid over whatever a photo already has.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::curve::{curve_table, look_up};
+use crate::{CurvePoint, Settings};
+
+/// Settings that belong together when copying or making a preset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    Profile,
+    WhiteBalance,
+    Light,
+    Presence,
+    Curve,
+    Mixer,
+    PointColour,
+    Grading,
+    Sharpening,
+    Noise,
+    Lens,
+    Transform,
+    Vignette,
+    Grain,
+    Calibration,
+    Crop,
+}
+
+impl Group {
+    pub const ALL: [Self; 16] = [
+        Self::Profile,
+        Self::WhiteBalance,
+        Self::Light,
+        Self::Presence,
+        Self::Curve,
+        Self::Mixer,
+        Self::PointColour,
+        Self::Grading,
+        Self::Sharpening,
+        Self::Noise,
+        Self::Lens,
+        Self::Transform,
+        Self::Vignette,
+        Self::Grain,
+        Self::Calibration,
+        Self::Crop,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Profile => "Profile and black and white",
+            Self::WhiteBalance => "White balance",
+            Self::Light => "Light",
+            Self::Presence => "Presence and saturation",
+            Self::Curve => "Curve",
+            Self::Mixer => "Colour mixer",
+            Self::PointColour => "Point colour",
+            Self::Grading => "Colour grading",
+            Self::Sharpening => "Sharpening",
+            Self::Noise => "Noise reduction",
+            Self::Lens => "Lens corrections",
+            Self::Transform => "Transform",
+            Self::Vignette => "Vignette",
+            Self::Grain => "Grain",
+            Self::Calibration => "Calibration",
+            Self::Crop => "Crop and rotation",
+        }
+    }
+
+    /// The settings in this group, by name.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Profile => &["profile", "monochrome"],
+            Self::WhiteBalance => &["white_balance"],
+            Self::Light => &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"],
+            Self::Presence => &["texture", "clarity", "dehaze", "vibrance", "saturation"],
+            Self::Curve => &[
+                "curve",
+                "curve_red",
+                "curve_green",
+                "curve_blue",
+                "curve_highlights",
+                "curve_lights",
+                "curve_darks",
+                "curve_shadows",
+                "curve_splits",
+            ],
+            Self::Mixer => &["mixer_hue", "mixer_saturation", "mixer_luminance", "grey_mix"],
+            Self::PointColour => &["point_colours"],
+            Self::Grading => &[
+                "grade_shadows",
+                "grade_midtones",
+                "grade_highlights",
+                "grade_global",
+                "grade_blending",
+                "grade_balance",
+            ],
+            Self::Sharpening => {
+                &["sharpen_amount", "sharpen_radius", "sharpen_detail", "sharpen_masking"]
+            }
+            Self::Noise => &[
+                "noise_luminance",
+                "noise_detail",
+                "noise_contrast",
+                "noise_colour",
+                "noise_colour_detail",
+                "noise_colour_smoothness",
+            ],
+            Self::Lens => &[
+                "lens_corrections",
+                "lens",
+                "lens_distortion",
+                "lens_vignetting",
+                "remove_fringes",
+                "defringe_purple",
+                "defringe_purple_hues",
+                "defringe_green",
+                "defringe_green_hues",
+                "distortion",
+                "vignetting",
+                "vignetting_midpoint",
+            ],
+            Self::Transform => &[
+                "upright",
+                "perspective_vertical",
+                "perspective_horizontal",
+                "perspective_rotate",
+                "perspective_aspect",
+                "perspective_scale",
+                "perspective_x",
+                "perspective_y",
+            ],
+            Self::Vignette => &[
+                "vignette_amount",
+                "vignette_midpoint",
+                "vignette_roundness",
+                "vignette_feather",
+                "vignette_highlights",
+            ],
+            Self::Grain => &["grain_amount", "grain_size", "grain_roughness"],
+            Self::Calibration => {
+                &["calibrate_shadows", "calibrate_red", "calibrate_green", "calibrate_blue"]
+            }
+            Self::Crop => &["turns", "crop"],
+        }
+    }
+
+    /// Whether it usually makes sense to carry this over to another photo.
+    pub fn suits_other_photos(self) -> bool {
+        !matches!(self, Self::Crop | Self::Transform)
+    }
+
+    fn of(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|group| group.keys().contains(&key))
+    }
+}
+
+/// Some settings and their values. Those that are missing are left alone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Patch(pub Map<String, Value>);
+
+impl Patch {
+    /// Everything in the chosen groups, including what is still at its default.
+    pub fn copy(settings: &Settings, groups: &[Group]) -> Self {
+        let mut map = settings.to_map();
+        map.retain(|key, _| Group::of(key).is_some_and(|g| groups.contains(&g)));
+        if let Some(upright) = map.get_mut("upright") {
+            // The angles belong to the photo they were measured on.
+            upright["angles"] = Value::Null;
+        }
+        Self(map)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The groups this touches.
+    pub fn groups(&self) -> Vec<Group> {
+        Group::ALL
+            .into_iter()
+            .filter(|group| group.keys().iter().any(|key| self.0.contains_key(*key)))
+            .collect()
+    }
+
+    /// Lays these settings over `base`. An amount below 1 goes part of the way
+    /// there, and above 1 goes further.
+    pub fn apply(&self, base: &Settings, amount: f32) -> Settings {
+        if amount == 1.0 {
+            return base.with(&self.0);
+        }
+        if amount <= 0.0 {
+            return base.clone();
+        }
+        let from = base.to_map();
+        let mut changes = self.0.clone();
+        for (key, value) in &mut changes {
+            let Some(from) = from.get(key) else { continue };
+            match key.as_str() {
+                "curve" | "curve_red" | "curve_green" | "curve_blue" => {
+                    scale_curve(from, value, amount);
+                }
+                // A hue is a direction. Only the strength should change.
+                "grade_shadows" | "grade_midtones" | "grade_highlights" | "grade_global" => {
+                    let hue = value.get(0).cloned();
+                    scale(from, value, amount);
+                    if let (Some(hue), Some(slot)) = (hue, value.get_mut(0)) {
+                        *slot = hue;
+                    }
+                }
+                "point_colours" => {
+                    for point in value.as_array_mut().into_iter().flatten() {
+                        for shift in ["hue_shift", "saturation_shift", "luminance_shift"] {
+                            if let Some(v) = point.get_mut(shift) {
+                                *v = Value::from(v.as_f64().unwrap_or(0.0) * f64::from(amount));
+                            }
+                        }
+                    }
+                }
+                "profile" => {
+                    if let Some(v) = value.get_mut("amount") {
+                        *v = Value::from(v.as_f64().unwrap_or(100.0) * f64::from(amount));
+                    }
+                }
+                "white_balance" if from.is_null() => {}
+                "upright" | "crop" | "turns" => {}
+                _ => scale(from, value, amount),
+            }
+        }
+        base.with(&changes)
+    }
+}
+
+/// Moves every number in `to` along the line from its counterpart in `from`.
+fn scale(from: &Value, to: &mut Value, amount: f32) {
+    match (from, to) {
+        (Value::Number(a), Value::Number(b)) => {
+            let (Some(from), Some(to)) = (a.as_f64(), b.as_f64()) else { return };
+            if let Some(n) = serde_json::Number::from_f64(from + (to - from) * f64::from(amount)) {
+                *b = n;
+            }
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.iter().zip(b).for_each(|(from, to)| scale(from, to, amount));
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            for (key, to) in b {
+                if let Some(from) = a.get(key) {
+                    scale(from, to, amount);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scale_curve(from: &Value, to: &mut Value, amount: f32) {
+    let read = |v: &Value| serde_json::from_value::<Vec<CurvePoint>>(v.clone()).unwrap_or_default();
+    let before = curve_table(&read(from));
+    let after = read(to);
+    // A straight line has no points of its own, so use those it replaces.
+    let table = curve_table(&after);
+    let at: Vec<f32> =
+        if after.is_empty() { read(from) } else { after }.iter().map(|p| p.x).collect();
+    let points: Vec<CurvePoint> = at
+        .into_iter()
+        .map(|x| {
+            let start = look_up(&before, x);
+            let y = start + (look_up(&table, x) - start) * amount;
+            CurvePoint { x, y: y.clamp(0.0, 1.0) }
+        })
+        .collect();
+    if let Ok(value) = serde_json::to_value(points) {
+        *to = value;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Crop, WhiteBalance};
+
+    #[test]
+    fn every_setting_is_in_exactly_one_group() {
+        let mut grouped: Vec<&str> =
+            Group::ALL.into_iter().flat_map(|g| g.keys()).copied().collect();
+        grouped.sort_unstable();
+        let map = Settings::default().to_map();
+        let mut all: Vec<&str> = map.keys().map(String::as_str).collect();
+        all.sort_unstable();
+        assert_eq!(grouped, all);
+    }
+
+    #[test]
+    fn pasting_changes_only_what_was_copied() {
+        let source = Settings {
+            exposure: 1.0,
+            clarity: 30.0,
+            crop: Some(Crop { width: 0.5, ..Crop::FULL }),
+            ..Default::default()
+        };
+        let target =
+            Settings { exposure: -1.0, contrast: 9.0, vibrance: 5.0, ..Default::default() };
+        let pasted = Patch::copy(&source, &[Group::Light]).apply(&target, 1.0);
+        // Contrast was zero on the source, and that is copied too.
+        assert_eq!(pasted, Settings { exposure: 1.0, vibrance: 5.0, ..Default::default() });
+        let everything = Patch::copy(&source, &Group::ALL);
+        assert_eq!(everything.apply(&target, 1.0), source);
+        assert_eq!(everything.groups(), Group::ALL);
+    }
+
+    #[test]
+    fn the_amount_scales_from_nothing_to_double() {
+        let preset = Settings {
+            exposure: 0.5,
+            shadows: 80.0,
+            grade_shadows: [200.0, 20.0, 0.0],
+            curve: vec![[0.0, 0.1].into(), [0.5, 0.6].into(), [1.0, 1.0].into()],
+            ..Default::default()
+        };
+        let patch = Patch::copy(&preset, &[Group::Light, Group::Grading, Group::Curve]);
+        let base = Settings { exposure: 1.0, saturation: 7.0, ..Default::default() };
+        assert_eq!(patch.apply(&base, 0.0), base);
+        let half = patch.apply(&base, 0.5);
+        assert_eq!((half.exposure, half.shadows, half.saturation), (0.75, 40.0, 7.0));
+        assert_eq!(half.grade_shadows, [200.0, 10.0, 0.0]);
+        assert!((half.curve[0].y - 0.05).abs() < 1e-3, "{:?}", half.curve);
+        let double = patch.apply(&base, 2.0);
+        assert_eq!((double.exposure, double.shadows), (0.0, 100.0), "limits still hold");
+        assert!((double.curve[1].y - 0.7).abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_explicit_as_shot_white_balance_is_kept_apart_from_no_opinion() {
+        let warm = Some(WhiteBalance { kelvin: 7000.0, tint: 0.0 });
+        let target = Settings { white_balance: warm, ..Default::default() };
+        let as_shot = Patch::copy(&Settings::default(), &[Group::WhiteBalance]);
+        assert_eq!(as_shot.apply(&target, 1.0).white_balance, None);
+        assert_eq!(Patch::default().apply(&target, 1.0).white_balance, warm);
+    }
+
+    #[test]
+    fn a_gap_in_a_list_leaves_that_entry_alone() {
+        let mut base = Settings::default();
+        base.mixer_hue[0] = 30.0;
+        base.mixer_hue[3] = 10.0;
+        let text = r#"{"mixer_hue": [null, null, null, 50, null, null, null, null]}"#;
+        let patch: Patch = serde_json::from_str(text).unwrap();
+        let full = patch.apply(&base, 1.0);
+        assert_eq!((full.mixer_hue[0], full.mixer_hue[3]), (30.0, 50.0));
+        assert_eq!(patch.apply(&base, 0.5).mixer_hue[3], 30.0);
+    }
+}

@@ -14,17 +14,21 @@ pm-catalog = { path = "crates/pm-catalog" }
 pm-edit = { path = "crates/pm-edit" }
 pm-engine = { path = "crates/pm-engine" }
 pm-export = { path = "crates/pm-export" }
+pm-preset = { path = "crates/pm-preset" }
+pm-profile = { path = "crates/pm-profile" }
 pm-raw = { path = "crates/pm-raw" }
 
 anyhow = "1"
 arboard = { version = "3.7", default-features = false }
 bytemuck = { version = "1.25", features = ["derive"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
+flate2 = "1"
 half = { version = "2.7", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 moxcms = "0.8"
 pollster = "1"
 rayon = "1"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

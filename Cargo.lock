@@ -3920,6 +3920,8 @@ dependencies = [
  "pm-edit",
  "pm-engine",
  "pm-export",
+ "pm-preset",
+ "pm-profile",
  "pm-raw",
  "serde_json",
  "wgpu",
@@ -3942,8 +3944,10 @@ dependencies = [
  "half",
  "libc",
  "pm-edit",
+ "pm-profile",
  "pm-raw",
  "pollster",
+ "rayon",
  "wgpu",
 ]
 
@@ -3960,6 +3964,28 @@ dependencies = [
  "pm-raw",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pm-preset"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "pm-edit",
+ "pm-profile",
+ "roxmltree",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pm-profile"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "pm-edit",
+ "roxmltree",
 ]
 
 [[package]]

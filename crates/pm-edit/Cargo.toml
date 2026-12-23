@@ -5,10 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Edit settings, crop geometry and undo. No GPU and no file access."
+description = "Edit settings, partial edits, geometry and history. No GPU and no file access."
 
 [dependencies]
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
