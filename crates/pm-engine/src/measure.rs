@@ -5,6 +5,8 @@ use pm_edit::Settings;
 use pm_raw::RawPhoto;
 use rayon::prelude::*;
 
+use crate::spill::{Block, Spill, spill};
+
 /// A small copy of the photo in shades of grey, as stored (not turned).
 pub(crate) struct SmallGrey {
     pub width: usize,
@@ -21,6 +23,8 @@ pub(crate) struct Measurements {
     /// Brightness at a number of evenly spaced ranks, dark to light, in stops.
     pub ranks: [f32; RANKS],
     pub grey: SmallGrey,
+    /// Colours for what is blown out.
+    pub spill: Spill,
 }
 
 pub const RANKS: usize = 101;
@@ -30,7 +34,7 @@ const SMALL: usize = 1024;
 
 pub fn measure(raw: &RawPhoto, luma: [f32; 3]) -> Measurements {
     let (small, width, height) = shrink(raw);
-    let bright = |c: &[f32; 3]| (0..3).map(|i| c[i] * luma[i]).sum::<f32>();
+    let bright = |c: &Block| (0..3).map(|i| c[i] * luma[i]).sum::<f32>();
     let pixels = small
         .par_iter()
         .map(|c| (bright(c).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8)
@@ -47,6 +51,7 @@ pub fn measure(raw: &RawPhoto, luma: [f32; 3]) -> Measurements {
         noise: noise(raw),
         ranks,
         grey: SmallGrey { width, height, pixels },
+        spill: spill(&small, width, height),
     }
 }
 
@@ -94,27 +99,29 @@ impl Measurements {
 }
 
 /// White-balanced colour, averaged over blocks of the sensor.
-fn shrink(raw: &RawPhoto) -> (Vec<[f32; 3]>, usize, usize) {
+fn shrink(raw: &RawPhoto) -> (Vec<Block>, usize, usize) {
     let (w, h) = (raw.width as usize, raw.height as usize);
     let block = (w.max(h).div_ceil(SMALL)).next_multiple_of(2).max(2);
     let (width, height) = (w / block, h / block);
-    let scale: [f32; 4] = std::array::from_fn(|i| {
-        raw.wb[raw.cfa[i] as usize] / (raw.white[i] - raw.black[i]).max(1.0)
-    });
-    let mut small = vec![[0.0f32; 3]; width * height];
+    let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
+    let mut small = vec![[0.0f32; 4]; width * height];
     small.par_chunks_exact_mut(width.max(1)).enumerate().for_each(|(row, out)| {
         for (column, out) in out.iter_mut().enumerate() {
-            let (mut sum, mut count) = ([0.0f32; 3], [0.0f32; 3]);
+            let (mut sum, mut count, mut full) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
             for y in 0..block {
                 let start = (row * block + y) * w + column * block;
                 for (x, sample) in raw.samples[start..start + block].iter().enumerate() {
                     let i = (y % 2) * 2 + x % 2;
                     let c = raw.cfa[i] as usize;
-                    sum[c] += (f32::from(*sample) - raw.black[i]) * scale[i];
+                    let level = (f32::from(*sample) - raw.black[i]) * scale[i];
+                    full = full.max(level);
+                    sum[c] += level;
                     count[c] += 1.0;
                 }
             }
-            *out = std::array::from_fn(|c| (sum[c] / count[c].max(1.0)).max(0.0));
+            let [r, g, b] =
+                std::array::from_fn(|c| (sum[c] / count[c].max(1.0) * raw.wb[c]).max(0.0));
+            *out = [r, g, b, full];
         }
     });
     (small, width, height)
@@ -122,9 +129,9 @@ fn shrink(raw: &RawPhoto) -> (Vec<[f32; 3]>, usize, usize) {
 
 /// Haze lifts even the darkest channel, so the places where that channel is
 /// brightest show the haze itself (He, Sun and Tang, 2009).
-fn airlight(small: &[[f32; 3]]) -> [f32; 3] {
-    let darkest = |c: &[f32; 3]| c[0].min(c[1]).min(c[2]);
-    let mut order: Vec<&[f32; 3]> = small.iter().collect();
+fn airlight(small: &[Block]) -> [f32; 3] {
+    let darkest = |c: &Block| c[0].min(c[1]).min(c[2]);
+    let mut order: Vec<&Block> = small.iter().collect();
     let count = (order.len() / 200).max(1).min(order.len());
     if count == 0 {
         return [1.0; 3];

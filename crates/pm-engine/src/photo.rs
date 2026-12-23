@@ -108,6 +108,7 @@ pub struct Photo {
     pub(crate) detail: Option<wgpu::Texture>,
     pub(crate) analysis: wgpu::TextureView,
     pub(crate) haze: wgpu::TextureView,
+    pub(crate) spill: wgpu::TextureView,
     pub(crate) luma_camera: [f32; 4],
     pub(crate) wb: [f32; 3],
     pub(crate) xyz_to_cam: [[f32; 3]; 3],
@@ -122,6 +123,7 @@ pub(crate) struct Parts {
     pub half: wgpu::TextureView,
     pub analysis: wgpu::TextureView,
     pub haze: wgpu::TextureView,
+    pub spill: wgpu::TextureView,
     pub luma_camera: [f32; 4],
     pub measured: Measurements,
 }
@@ -139,6 +141,7 @@ impl Photo {
             detail: None,
             analysis: parts.analysis,
             haze: parts.haze,
+            spill: parts.spill,
             luma_camera: parts.luma_camera,
             wb: raw.wb,
             xyz_to_cam: raw.xyz_to_cam,

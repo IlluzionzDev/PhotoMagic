@@ -12,6 +12,7 @@ use crate::color::{self, to_gpu, vec4};
 use crate::look::LookCache;
 use crate::measure::measure;
 use crate::photo::{Frame, Parts, scaled, unturned};
+use crate::spill::Spill;
 use crate::view::Stages;
 use crate::{DisplaySpace, Gpu, Photo, PreviewImage, Scene, Show, View};
 
@@ -211,10 +212,29 @@ impl Develop {
             half,
             analysis,
             haze,
+            spill: self.upload_spill(&measured.spill),
             luma_camera: luma,
             measured,
         };
         Photo::new(raw, parts)
+    }
+
+    fn upload_spill(&self, spill: &Spill) -> wgpu::TextureView {
+        let size = (spill.width as u32, spill.height as u32);
+        let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let texture = self.gpu.texture("spill", size, 1, format, usage);
+        self.gpu.queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(&spill.texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.0 * 8),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        view(&texture)
     }
 
     /// Demosaics at full resolution, for zooming in. Allocating this much

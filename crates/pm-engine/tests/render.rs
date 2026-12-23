@@ -180,6 +180,25 @@ fn blown_highlights_stay_white_whatever_the_white_balance() {
     }
 }
 
+/// A sun too bright for the sensor, in a yellow sky, brought back down.
+#[test]
+fn a_blown_sun_is_no_grey_hole_in_the_sky() {
+    let Some(studio) = studio() else { return };
+    let sky = |x: u32, y: u32| {
+        let distance = (x as f32 - 300.0).hypot(y as f32 - 200.0);
+        [1.0, 0.9, 0.5].map(|c| c * 0.3 * (400.0 / (distance + 60.0)))
+    };
+    let photo = studio.load(&photo_of(sky, 0));
+    let settings = Settings { exposure: -2.0, highlights: -100.0, ..Default::default() };
+    let still = studio.still(&photo, &settings);
+    let yellowness = |x: u32| {
+        let [r, _, b] = pixel(&still.rgb, SIZE.0, x, 200);
+        r - b
+    };
+    let (sky, sun) = (yellowness(60), yellowness(300));
+    assert!(sky > 40 && sun * 2 > sky, "sky {sky}, sun {sun}");
+}
+
 #[test]
 fn a_crop_exports_exactly_those_pixels() {
     let Some(studio) = studio() else { return };

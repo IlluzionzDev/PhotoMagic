@@ -278,6 +278,7 @@ impl Develop {
                     (5, Res::Sampler(&self.sampler)),
                     (6, Res::TextureView(&layers.base)),
                     (7, Res::TextureView(&layers.local)),
+                    (8, Res::TextureView(&photo.spill)),
                 ],
                 size,
             );

@@ -24,6 +24,8 @@ struct Params {
 @group(0) @binding(6) var output: texture_storage_2d<rgba16float, write>;
 // Wide base, narrow base (both log brightness) and haze.
 @group(0) @binding(7) var local: texture_storage_2d<rgba16float, write>;
+// Colours to borrow where the sensor was full, and how far to trust them.
+@group(0) @binding(8) var spill: texture_2d<f32>;
 
 // Catmull-Rom interpolation (as nine bilinear reads). Bilinear alone would
 // soften the picture.
@@ -79,8 +81,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         texel.r = sample(to_uv(place * bend.x)).r;
         texel.b = sample(to_uv(place * bend.z)).b;
     }
+    // A blown-out spot takes its colour from what is around it. Whatever cannot
+    // be trusted stays marked as clipped, and becomes white later on.
+    let clipped = clamp(texel.a, 0.0, 1.0);
+    let near = textureSampleLevel(spill, smooth_sampler, uv, 0.0);
+    let peak = max(texel.r, max(texel.g, texel.b));
+    let known = mix(texel.rgb, peak * near.rgb, clipped * near.a);
     // Sharp resampling can dip slightly below zero next to bright edges.
-    let camera = max(texel.rgb, vec3f(-0.002)) * bend.w;
+    let camera = max(known, vec3f(-0.002)) * bend.w;
 
     let brightness = log2(max(dot(camera, p.luma.xyz), 1.0 / 16384.0));
     let lift = log2(bend.w);
@@ -96,5 +104,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // A little slack keeps rounding from leaving holes along the edges.
     let slack = 1e-4;
     let outside = h.z <= 0.0 || any(uv < vec2f(-slack)) || any(uv > vec2f(1.0 + slack));
-    textureStore(output, id.xy, vec4f(camera, select(clamp(texel.a, 0.0, 1.0), -1.0, outside)));
+    textureStore(output, id.xy, vec4f(camera, select(clipped * (1.0 - near.a), -1.0, outside)));
 }

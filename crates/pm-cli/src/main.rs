@@ -7,13 +7,13 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use half::f16;
 use pm_catalog::{EditStore, PhotoId, data_folder};
-use pm_edit::{Crop, Placement, Profile, Settings, WhiteBalance};
+use pm_edit::{Crop, Patch, Placement, Profile, Settings, WhiteBalance};
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
     StillRenderer, THUMB, ThumbnailGrid, View,
 };
 use pm_export::{ColourSpace, ExportOptions, encode, export};
-use pm_preset::PresetLibrary;
+use pm_preset::{Preset, PresetLibrary, read_file};
 use pm_profile::ProfileLibrary;
 use pm_raw::{RawFile, RawPhoto};
 
@@ -23,8 +23,9 @@ pm export <raw>... --to <folder>    export JPEGs with the edits made in PhotoMag
     --quality <1-100>               90 unless given
     --p3                            Display P3 colour instead of sRGB
     --no-metadata                   leave out camera and exposure details
-    --settings <file.json>          use these settings instead of the saved ones
-pm render <raw> <out.png> [settings.json]   a quick look, next to the camera's own version
+    --settings <file>               use a preset or settings file instead of the saved edits
+pm render <raw> <out.png> [file]    a quick look with a preset or settings file, next to the
+                                    camera's own version
 pm presets <file or folder>...      show what Lightroom presets would bring, without adding them
 pm check <raw>...                   confirm that exports match the screen
 pm bench <open|sliders|grid|export|all> <raw>...   measure speed";
@@ -56,11 +57,24 @@ fn engine(gpu: &Gpu) -> Result<Arc<Develop>> {
     Ok(Arc::new(Develop::new(gpu, Arc::new(profiles))))
 }
 
-/// Settings from a file, which only has to name those that matter.
-fn settings_from(path: &Path) -> Result<Settings> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    Ok(Settings::default().with(&serde_json::from_str(&text)?))
+/// A preset from a file: one of ours, one of Lightroom's, or just the settings
+/// that matter.
+fn preset_from(path: &Path) -> Result<Preset> {
+    let about = || format!("cannot use {}", path.display());
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        let text = std::fs::read_to_string(path).with_context(about)?;
+        if let Ok(preset) = serde_json::from_str::<Preset>(&text) {
+            return Ok(preset);
+        }
+        let settings = serde_json::from_str::<Patch>(&text).with_context(about)?;
+        return Ok(Preset::new("", settings));
+    }
+    let found = read_file(path).with_context(about)?;
+    let profile = found.profile.iter().map(|(name, _)| format!("the profile “{name}”"));
+    for name in found.missing.iter().cloned().chain(profile) {
+        eprintln!("{}: {name} is left out", path.display());
+    }
+    Ok(found.preset)
 }
 
 /// Imports into a library that is thrown away again.
@@ -84,7 +98,7 @@ fn presets(paths: &[PathBuf]) -> Result<()> {
 
 fn export_all(args: &[String]) -> Result<()> {
     let mut options = ExportOptions::default();
-    let mut settings = None;
+    let mut preset = None;
     let mut photos = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -95,7 +109,7 @@ fn export_all(args: &[String]) -> Result<()> {
             "--quality" => options.quality = value()?.parse().context("--quality")?,
             "--p3" => options.space = ColourSpace::DisplayP3,
             "--no-metadata" => options.metadata = false,
-            "--settings" => settings = Some(settings_from(Path::new(value()?))?),
+            "--settings" => preset = Some(preset_from(Path::new(value()?))?),
             other if other.starts_with("--") => bail!("unknown option {other}\n\n{HELP}"),
             _ => photos.push(PathBuf::from(arg)),
         }
@@ -108,11 +122,14 @@ fn export_all(args: &[String]) -> Result<()> {
     let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
     let mut failed = 0;
     for photo in &photos {
-        let saved = || Ok(store.load(&PhotoId::of(photo)?)?.unwrap_or_default().settings);
-        let result = settings
-            .clone()
-            .map_or_else(saved, Ok)
-            .and_then(|settings| export(&renderer, photo, &settings, &options));
+        let settings = || -> Result<Settings> {
+            let Some(preset) = &preset else {
+                return Ok(store.load(&PhotoId::of(photo)?)?.unwrap_or_default().settings);
+            };
+            let iso = RawFile::open(photo)?.info()?.iso;
+            Ok(preset.apply(&Settings::default(), 1.0, iso))
+        };
+        let result = settings().and_then(|s| export(&renderer, photo, &s, &options));
         match result {
             Ok(path) => println!("{}", path.display()),
             Err(e) => {
@@ -176,7 +193,7 @@ fn fitted(
 }
 
 /// Renders at 1600 pixels, next to the camera's own preview.
-fn render(input: &Path, output: &Path, settings: Option<&Path>) -> Result<()> {
+fn render(input: &Path, output: &Path, preset: Option<&Path>) -> Result<()> {
     let gpu = Gpu::headless()?;
     let file = RawFile::open(input)?;
     let raw = file.decode()?;
@@ -188,7 +205,8 @@ fn render(input: &Path, output: &Path, settings: Option<&Path>) -> Result<()> {
     let photo = develop.load(&raw);
     println!("as shot {:?}", photo.as_shot());
     println!("lens    {}", photo.lens().unwrap_or("not measured"));
-    let mut settings = settings.map_or_else(|| Ok(Settings::default()), settings_from)?;
+    let preset = preset.map(preset_from).transpose()?.unwrap_or_default();
+    let mut settings = preset.apply(&Settings::default(), 1.0, raw.info.iso);
     photo.measure_upright(&mut settings);
     let still = fitted(&gpu, &develop, &photo, &settings, 1600)?;
     let ours = image::RgbImage::from_raw(still.width, still.height, still.rgb).context("size")?;

@@ -422,6 +422,11 @@ fn convert(mut raw: BTreeMap<String, Raw>, look: Option<String>) -> Converted {
     raw.retain(|name, _| !name.starts_with("Enable") && !name.starts_with("Supports"));
     raw.retain(|name, _| !name.starts_with("Requires"));
 
+    // These are off in Lightroom until someone turns them on, and most presets
+    // note that down without meaning anything by it. Here they start on, so
+    // taking "off" at its word would bring dark corners and fringes back.
+    raw.retain(|name, v| flag(v) || !["LensProfileEnable", "AutoLateralCA"].contains(&&**name));
+
     let mut map = Map::new();
     let mut missing = Vec::new();
     white_balance(&raw, &mut map, &mut missing);
@@ -689,6 +694,16 @@ mod tests {
         let mut busy = Settings::default();
         busy.mixer_hue[0] = 25.0;
         assert_eq!(found.preset.settings.apply(&busy, 1.0).mixer_hue[0], 25.0);
+    }
+
+    #[test]
+    fn lens_corrections_are_never_turned_off() {
+        let off = r#"crs:Exposure2012="0.1" crs:LensProfileEnable="0" crs:AutoLateralCA="0""#;
+        let s = applied(&read_xmp(&xmp(off, "")).unwrap());
+        assert!(s.lens_corrections && s.remove_fringes);
+        let on = off.replace("Enable=\"0\"", "Enable=\"1\"");
+        let patch = read_xmp(&xmp(&on, "")).unwrap().preset.settings;
+        assert!(patch.apply(&Settings::untouched(), 1.0).lens_corrections);
     }
 
     #[test]
