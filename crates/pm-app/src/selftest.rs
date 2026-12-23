@@ -145,7 +145,21 @@ fn type_text(app: &mut App, text: &str) -> Result<()> {
     settle(app)
 }
 
-fn memory(app: &App, when: &str) {
+/// Reports memory at once, and again when the system has had time to take back
+/// what was freed. The second is what someone would see in Activity Monitor.
+fn memory(app: &mut App, when: &str) -> Result<()> {
+    report_memory(app, when);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        app.idle()?;
+        app.draw()?;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    report_memory(app, "  two seconds later");
+    Ok(())
+}
+
+fn report_memory(app: &App, when: &str) {
     if let Some(mb) = pm_engine::memory_in_use_mb() {
         let (photos, pictures) = (app.photo_bytes() >> 20, app.pictures.bytes() >> 20);
         println!("memory {when}: {mb} MB, of which photos {photos} MB and drawing {pictures} MB");
@@ -157,7 +171,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     let physical = app.window.inner_size();
     println!("window {}x{} pixels, {:?}", physical.width, physical.height, app.display);
     screenshot(app, folder, "01-develop")?;
-    memory(app, "in Develop");
+    memory(app, "in Develop")?;
 
     sliders(app, folder)?;
     presets(app, folder)?;
@@ -352,7 +366,7 @@ fn presets(app: &mut App, folder: &Path) -> Result<()> {
     wait_until(app, "drawing the presets", |app| !app.model.borrow().dirty)?;
     println!("browser: first screen of presets in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
     screenshot(app, folder, "07-browser")?;
-    memory(app, "browsing presets");
+    memory(app, "browsing presets")?;
     let [cx, cy, cw, ch] = {
         let model = app.model.borrow();
         model.browse_layout().rect(1).map(|v| v / model.scale)
@@ -378,6 +392,52 @@ fn presets(app: &mut App, folder: &Path) -> Result<()> {
     let found = model.presets.entries().iter().find(|e| e.preset.name == "Dropped look");
     let applied = found.context("the preset was not imported")?.preset.apply(&before, 1.0, None);
     ensure!(applied.exposure == 0.5, "the imported preset has the wrong exposure");
+    drop(model);
+    many_presets(app, folder)
+}
+
+/// Collections of several hundred presets are common, and must not slow
+/// anything down.
+fn many_presets(app: &mut App, folder: &Path) -> Result<()> {
+    const COUNT: usize = 500;
+    let looks = folder.join("Many looks");
+    std::fs::create_dir_all(&looks)?;
+    for i in 0..COUNT {
+        let text = DROPPED
+            .replace("Dropped look", &format!("Look {i:03}"))
+            .replace("+0.50", &format!("{:.2}", i as f32 / COUNT as f32));
+        std::fs::write(looks.join(format!("{i:03}.xmp")), text)?;
+    }
+    let start = Instant::now();
+    app.import(std::slice::from_ref(&looks));
+    settle(app)?;
+    let count = app.model.borrow().presets.entries().len();
+    ensure!(count > COUNT, "only {count} presets after importing {COUNT}");
+    println!("import {COUNT} presets in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+
+    let before = settings(app);
+    let mut hover = Samples::new("moving over a long list of presets");
+    for i in 0..20 {
+        let (x, y) = list_row(app, 4 + i % 10);
+        app.wait_for_frame();
+        hover.time(|| {
+            app.ui_window.send(UiEvent::PointerMoved { position: at(x, y) });
+            app.idle()?;
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+    }
+    hover.report();
+    app.ui_window.send(UiEvent::PointerMoved { position: at(500.0, 300.0) });
+    settle(app)?;
+    let start = Instant::now();
+    command(app, Command::BrowsePresets)?;
+    wait_until(app, "drawing the presets", |app| !app.model.borrow().dirty)?;
+    println!("browser: first screen of many in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    key(app, Key::Escape);
+    settle(app)?;
+    ensure!(settings(app) == before, "looking at presets changed the photo");
     Ok(())
 }
 
@@ -412,7 +472,7 @@ fn compare(app: &mut App, folder: &Path) -> Result<()> {
     screenshot(app, folder, "11-side-by-side")?;
     command(app, Command::Zoom)?;
     screenshot(app, folder, "12-side-by-side-zoomed")?;
-    memory(app, "comparing, zoomed in");
+    memory(app, "comparing, zoomed in")?;
     command(app, Command::Zoom)?;
     command(app, Command::SideBySide)?;
     if app.model.borrow().files.len() > 1 {
@@ -586,7 +646,7 @@ fn next_photo(app: &mut App, folder: &Path) -> Result<()> {
     }
     key(app, "z");
     screenshot(app, folder, "29-zoomed")?;
-    memory(app, "zoomed in, neighbours loaded");
+    memory(app, "zoomed in, neighbours loaded")?;
     key(app, "z");
     settle(app)
 }
@@ -602,7 +662,7 @@ fn library(app: &mut App, folder: &Path) -> Result<()> {
         settle(app)?;
     }
     screenshot(app, folder, "30-library")?;
-    memory(app, "in the library");
+    memory(app, "in the library")?;
     if app.model.borrow().files.len() > 6 {
         // The second cell of the second row.
         let (cell, columns) = {

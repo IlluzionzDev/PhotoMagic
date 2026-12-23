@@ -84,6 +84,7 @@ An edit includes its history and snapshots. It is tied to the photo's contents, 
 ```sh
 cargo build --release -p pm-cli
 target/release/pm export photo.cr3 --to folder   # export with your saved edits, without a window
+target/release/pm export *.cr3 --to folder --settings look.xmp   # or with any preset
 target/release/pm render photo.cr3 out.png       # draw one photo to a PNG
 target/release/pm presets folder                 # try an import and list what is not supported
 target/release/pm check photo.cr3                # confirm that exports match the screen

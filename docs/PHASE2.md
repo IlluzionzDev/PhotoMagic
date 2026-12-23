@@ -1,58 +1,92 @@
-# Phase 2: in progress
+# Phase 2 results
 
-Paused on 23 December 2026. Work is on the local branch `phase-2`. Nothing has been pushed.
+Measured 24 December 2026 on a MacBook with an M1 and 16 GB, using Canon EOS M50 Mark II CR3 files (24 MP).
 
-**The code is written and works in the real window. Phase 2 is not signed off yet:** the checks under "Still to do" are open.
+**The goal is met:** you can edit a whole shoot with presets and shortcuts, and presets made for Lightroom import. Two adjustments are slower than the target.
 
-## Done
+## What works
 
-- **Every global adjustment:** curves, colour mixer, point colour, grading, calibration, black and white, texture, clarity, dehaze, sharpening, noise reduction, lens corrections, Transform and Upright, vignette and grain.
+- **Every global adjustment:** curves, colour mixer, point colour, colour grading, calibration, black and white, texture, clarity, dehaze, sharpening, noise reduction, lens corrections, Transform and Upright, vignette and grain.
 - **Profiles:** built-in looks, `.cube` LUTs and `.dcp` camera profiles.
-- **Presets:** preview on hover, Amount, favourites, search, a browser with pictures, camera defaults, ISO-adaptive values, and import of `.xmp` and `.lrtemplate`.
-- **Working on many photos:** copy, paste, sync and auto sync. One undo takes a change back from every photo.
-- **History, snapshots,** before and after, side by side, and a reference photo.
-- **Command palette,** shortcuts that can be changed, and a lighter theme.
-- **README** covers all of the above.
+- **Presets.** Rest on one to see it, click to use it, then make it weaker or stronger. There are favourites, search, a browser with pictures, a default for each camera, and presets that adapt to the ISO.
+- **Many photos at once:** copy, paste, sync and auto sync. One undo takes a change back from every photo.
+- **History and snapshots,** kept with the photo after you close the app.
+- **Comparing:** before, side by side, and a reference photo next to the one you are editing.
+- **Command palette,** shortcuts you can change, and a lighter theme.
+- **Command line:** `pm render` and `pm export` accept any preset, ours or Lightroom's.
 
-## Checks so far
+## Importing Lightroom presets
+
+Tried with 767 presets from four public collections. All of them import, in half a second or less per collection. Five more files were refused, because each held only a "404: Not Found" message.
+
+| Left out | How often |
+|---|---|
+| A third-party profile that the preset names but does not contain | About 166 |
+| Auto tone | 20 |
+| A few rare settings | A handful |
+
+The app lists these after an import. Fifteen presets were also drawn on three real photos. The looks matched their names and skin tones held up. There is no Lightroom here to compare with, so **no result has been checked against Lightroom's own.**
+
+## Does the export match the screen?
+
+`pm check` compared six real photos, unedited and with a strong edit that uses every stage:
+
+| View | Difference, out of 255 |
+|---|---|
+| 100% | At most 1, at any pixel |
+| Fitted to the window | 0.3 to 0.8 on average, over blocks of 8 by 8 pixels. 99% of blocks within 7 |
+
+## Against the targets
+
+The benchmark draws 2560 by 1600 pixels. In the app, the photo area is smaller. "p95" means 95% of attempts were at least this fast.
+
+| Action | Target | Median | p95 | Result |
+|---|---|---|---|---|
+| Exposure, in the real window | 16 ms | 5.6 ms | 7.7 ms | Met |
+| Texture, in the real window | 16 ms | 13.1 ms | 15.8 ms | Met |
+| Exposure, benchmark, fit | 16 ms | 8.3 ms | 9.3 ms | Met |
+| Vignette, benchmark, fit | 16 ms | 4.6 ms | 5.4 ms | Met |
+| Noise reduction, benchmark, fit | 16 ms | 19.8 ms | 21.2 ms | **Missed** |
+| Perspective, benchmark, fit | 16 ms | 28.1 ms | 30.1 ms | **Missed** |
+| Open: full RAW ready, benchmark | 400 ms | 166 to 172 ms | 197 to 246 ms | Met |
+| Export a full 24 MP JPEG | 1 s | 0.48 s | 0.54 s | Met |
+| Memory, library view | 300 MB | about 390 MB | | **Missed,** as in Phase 1 |
+
+These have no target:
+
+| Action | Time |
+|---|---|
+| Preset under the pointer appears on the photo | 11 to 13 ms |
+| First screen of the preset browser | 0.1 s, also with 500 presets |
+| Import 500 presets | 0.2 s |
+| Paste settings to 447 photos | 0.5 s |
+| Memory while editing, once settled | 650 to 750 MB, or about 855 MB zoomed in with the next photos loaded |
+
+Every adjustment after the slow two stays quick, because their results are kept. Perspective is slow since moving it means drawing every later stage again.
+
+In the library, 106 MB is the selected photo, kept so that Develop opens at once. Phase 3 stores edited previews, which removes the need.
+
+## Checks
 
 | Check | Result |
 |---|---|
-| Tests of every crate | Pass |
+| Unit and picture tests | All 172 pass |
+| Self-test in the real window, on folders of 164 and 447 photos | Passes, and now covers everything above |
 | Lint for macOS, Windows and Linux | Clean |
-| Self-test in the real window, one folder of 164 photos | Passed, **but before the last small fixes** (see below) |
-| Export matches the screen, 4 photos, `pm check` | Within 1 level of 255 at 100%. Fitted: 0.4 to 0.7 on average |
+| Windows and Linux | Type-checked from this Mac only. Never run |
 
-## Speed
+The self-test simulates its input. Pinching, menu clicks, folder dialogs, dropping files on the window and Option+number shortcuts have not been tried by hand.
 
-MacBook with an M1, 2560 by 1600, 24 MP. The target for sliders is 16 ms.
+## What changed along the way
 
-| Action | Median | p95 | Result |
-|---|---|---|---|
-| Exposure, benchmark, fit | 8.3 ms | 9.4 ms | Met |
-| Vignette, benchmark, fit | 4.6 ms | 5.3 ms | Met |
-| Noise reduction, benchmark, fit | 19.8 ms | 21.4 ms | **Missed** |
-| Perspective, benchmark, fit | 28.0 ms | 30.1 ms | **Missed** |
-| Exposure, in the app | 5.6 ms | 7.1 ms | Met |
-| Texture, in the app | 13.0 ms | 14.7 ms | Met |
-| Open: full RAW ready, benchmark | 167 ms | 182 ms | Met (400 ms) |
-| Export a full-size JPEG, benchmark | 484 ms | 536 ms | Met (1 s) |
-| Paste settings to 164 photos, in the app | 176 ms | | One run |
-
-Memory in the app: about 795 MB in Develop, 911 MB zoomed in with the next photos loaded, and 408 MB in the library. The library target of 300 MB is still missed, and all three are a little higher than in Phase 1.
-
-## Still to do
-
-1. Run the self-test again, on both photo folders. Since it last passed, these changed: Escape in the crop tool now restores only the crop and rotation, the Undo button disappears once a change is undone, and some types were tidied for the linter.
-2. Try imported Lightroom presets on real photos in the app. So far the import itself has been tested, not how the results look.
-3. See whether memory can come back down.
-4. Turn this file into the final results, and update the status in the plan.
-
-To run the self-test: `cargo build --release -p pm-app`, then `target/release/photomagic --self-test <folder for screenshots> <folder of photos>`. It takes about half a minute.
+- **Blown-out highlights take the colour around them.** They used to turn neutral, which left a grey patch in a sunset when a preset pulled the highlights down.
+- **Imported presets no longer switch lens corrections off.** Of 40 that mention them, 35 say "off" only because that is Lightroom's default.
+- **Undoing a change to several photos** first undid older work on photos the change had not touched. Now it only takes back that change.
+- **Escape in the crop tool** put back every setting. Now it only puts back the crop and rotation.
 
 ## Known gaps
 
-- Library thumbnails show the camera's picture, not your edit, until Phase 3.
-- "Apply a preset on import" waits for importing itself, in Phase 3.
-- Masks inside presets are skipped until Phase 4. Adobe's `.lcp` lens profiles are not read.
-- Not yet tried by hand: pinching, menu clicks, folder dialogs, dropping files on the window, and Option+number shortcuts.
+- **Library thumbnails** show the camera's picture, not your edit, until Phase 3.
+- **Applying a preset while importing photos** waits for importing itself, in Phase 3.
+- **Masks inside presets** are skipped until Phase 4.
+- **Adobe's `.lcp` lens profiles** are not read. Lens corrections come from Lensfun instead.
