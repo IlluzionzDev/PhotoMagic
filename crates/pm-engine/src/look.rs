@@ -29,13 +29,16 @@ pub(crate) struct GpuLook {
     pub monochrome: bool,
 }
 
+/// By name and colour of the light. None if it could not be used.
+type Ready = HashMap<(String, u32), Option<Arc<GpuLook>>>;
+
 /// Looks up profiles and keeps the ones used lately on the GPU.
 pub(crate) struct LookCache {
     gpu: Gpu,
     library: Arc<ProfileLibrary>,
     blank: wgpu::TextureView,
     none: Arc<GpuLook>,
-    ready: Mutex<HashMap<(String, u32), Option<Arc<GpuLook>>>>,
+    ready: Mutex<Ready>,
 }
 
 /// Enough for a screen full of presets with different profiles.

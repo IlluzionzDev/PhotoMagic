@@ -7,17 +7,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use anyhow::Result;
-use pm_catalog::{EditStore, PhotoId};
-use pm_edit::Settings;
+use pm_catalog::{Edit, EditStore, PhotoId};
 use pm_engine::{Develop, Photo, PreviewImage, THUMB, release_freed_memory};
 use pm_raw::{PhotoInfo, Preview, RawFile};
 
+use crate::model::{SavedEdit, Shot};
+
 pub enum Loaded {
-    /// A photo's saved edit, or a fresh one.
+    /// What is known about a photo's edit.
     Edit {
         index: usize,
-        id: PhotoId,
-        settings: Settings,
+        saved: Box<SavedEdit>,
     },
     /// The saved edit has a problem the user should know about.
     EditProblem {
@@ -55,7 +55,15 @@ struct Work {
     busy: Option<usize>,
     /// Photos worth finishing. Others are dropped half way.
     wanted: Vec<usize>,
+    /// Photos that only need their edit read, because they are being changed
+    /// along with others.
+    edits: Vec<Job>,
     thumbnails: Vec<Job>,
+}
+
+enum Small {
+    Edit(Job),
+    Thumbnail(Job),
 }
 
 #[derive(Default)]
@@ -77,7 +85,7 @@ impl Shared {
 
     /// Waits for a job. The round is read while the queue is locked, so the two
     /// always belong together.
-    fn next(&self, take: impl Fn(&mut Work) -> Option<Job>) -> (usize, Job) {
+    fn next<T>(&self, take: impl Fn(&mut Work) -> Option<T>) -> (usize, T) {
         let mut work = self.work();
         loop {
             if let Some(job) = take(&mut work) {
@@ -143,12 +151,26 @@ impl Loader {
 
         // Two threads keep up with scrolling without starving the decoder.
         for _ in 0..2 {
-            let (work, done) = (shared.clone(), report.clone());
+            let (work, done, edits) = (shared.clone(), report.clone(), store.clone());
             std::thread::spawn(move || {
                 loop {
-                    let (round, (index, path)) = work.next(|w| w.thumbnails.pop());
-                    if let Ok((rgba, aspect)) = thumbnail(&path) {
-                        done(round, Loaded::Thumbnail { index, rgba, aspect });
+                    let (round, job) = work.next(|w| {
+                        let edit = w.edits.pop().map(Small::Edit);
+                        edit.or_else(|| w.thumbnails.pop().map(Small::Thumbnail))
+                    });
+                    match job {
+                        Small::Edit((index, path)) => done(
+                            round,
+                            match read_edit(&edits, &path) {
+                                Ok(saved) => Loaded::Edit { index, saved: Box::new(saved) },
+                                Err(e) => Loaded::EditProblem { index, reason: format!("{e:#}") },
+                            },
+                        ),
+                        Small::Thumbnail((index, path)) => {
+                            if let Ok((rgba, aspect)) = thumbnail(&path) {
+                                done(round, Loaded::Thumbnail { index, rgba, aspect });
+                            }
+                        }
                     }
                     let resting = work.work().thumbnails.is_empty();
                     if resting {
@@ -188,6 +210,12 @@ impl Loader {
         self.shared.changed.notify_all();
     }
 
+    /// Reads the edits of photos that are about to be changed.
+    pub fn edits(&self, jobs: Vec<Job>) {
+        self.shared.work().edits.extend(jobs);
+        self.shared.changed.notify_all();
+    }
+
     /// Replaces the thumbnail queue: only what is on screen now matters.
     pub fn thumbnails(&self, mut wanted: Vec<Job>) {
         wanted.reverse();
@@ -212,12 +240,27 @@ fn find_edits(
             return;
         }
         let Some(id) = PhotoId::of(path).ok().filter(|id| known.contains(id)) else { continue };
+        let info = || RawFile::open(path).and_then(|f| f.info()).unwrap_or_default();
         match store.load(&id) {
-            Ok(Some(settings)) => report(Loaded::Edit { index, id, settings }),
+            Ok(Some(edit)) => {
+                let saved = Box::new(with_history(store, id, Some(edit), &info()));
+                report(Loaded::Edit { index, saved });
+            }
             Ok(None) => {}
             Err(e) => report(Loaded::EditProblem { index, reason: format!("{e:#}") }),
         }
     }
+}
+
+fn read_edit(store: &EditStore, path: &Path) -> Result<SavedEdit> {
+    let id = PhotoId::of(path)?;
+    let edit = store.load(&id)?;
+    Ok(with_history(store, id, edit, &RawFile::open(path)?.info()?))
+}
+
+fn with_history(store: &EditStore, id: PhotoId, edit: Option<Edit>, info: &PhotoInfo) -> SavedEdit {
+    let history = edit.as_ref().and_then(|e| store.load_history(&id, &e.settings));
+    SavedEdit { id, edit, history, shot: Shot { camera: info.camera.clone(), iso: info.iso } }
 }
 
 fn load(
@@ -242,11 +285,12 @@ fn load(
         // a newer version fails again, and the photo stays locked.
         store.load(&id)
     });
-    if let Ok(settings) = saved {
-        report(Loaded::Edit { index, id, settings: settings.unwrap_or_default() });
-    }
     let file = RawFile::open(path)?;
     let info = Box::new(file.info().unwrap_or_default());
+    if let Ok(edit) = saved {
+        let saved = Box::new(with_history(store, id, edit, &info));
+        report(Loaded::Edit { index, saved });
+    }
     trace("opened");
     if let Ok(Some(preview)) = file.preview() {
         let preview = develop.load_preview(&preview, file.quarter_turns());
@@ -344,7 +388,8 @@ mod tests {
         for (i, photo) in photos.iter().enumerate() {
             std::fs::write(photo, [i as u8; 50]).unwrap();
         }
-        let edit = Settings { contrast: 20.0, ..Default::default() };
+        let settings = pm_edit::Settings { contrast: 20.0, ..Default::default() };
+        let edit = Edit { settings, snapshots: Vec::new() };
         store.save(&PhotoId::of(&photos[2]).unwrap(), &photos[2], &edit).unwrap();
         let good = std::fs::read_dir(root.join("edits")).unwrap().next().unwrap().unwrap().path();
         store.save(&PhotoId::of(&photos[1]).unwrap(), &photos[1], &edit).unwrap();
@@ -360,7 +405,7 @@ mod tests {
             || true,
             |loaded| {
                 found.borrow_mut().push(match loaded {
-                    Loaded::Edit { index, settings, .. } => (index, settings == edit),
+                    Loaded::Edit { index, saved } => (index, saved.edit.as_ref() == Some(&edit)),
                     Loaded::EditProblem { index, .. } => (index, false),
                     _ => panic!("unexpected result"),
                 });

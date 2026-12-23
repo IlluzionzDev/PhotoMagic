@@ -5,10 +5,14 @@
 //! other than the usual place. Set `PM_TRACE=1` to see timings.
 
 mod app;
+mod colours;
+mod commands;
 mod folders;
 mod loader;
 mod menu;
 mod model;
+mod panels;
+mod pictures;
 mod selftest;
 mod session;
 mod window;
@@ -24,11 +28,16 @@ use winit::window::WindowId;
 
 use app::App;
 
+/// The interface, made from `ui/app.slint`.
+mod ui {
+    slint::include_modules!();
+}
+
 /// Things that wake the event loop from outside.
 pub enum Wake {
     /// Background results are waiting in the app's queue.
     Results,
-    Menu(menu::Shortcut),
+    Command(commands::Command),
     Quit,
 }
 
@@ -81,7 +90,7 @@ impl ApplicationHandler<Wake> for Shell {
             Wake::Quit if app.may_quit() => event_loop.exit(),
             // Waking is enough: `idle` runs next and empties the queue.
             Wake::Quit | Wake::Results => {}
-            Wake::Menu(shortcut) => app.menu(shortcut),
+            Wake::Command(command) => app.command(command),
         }
     }
 

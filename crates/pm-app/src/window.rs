@@ -16,6 +16,7 @@ use slint::platform::{
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window};
 
 /// One window's worth of interface.
@@ -28,6 +29,8 @@ pub struct UiWindow {
     pointer: Cell<LogicalPosition>,
     /// Modifier keys that are physically held down.
     held: Cell<ModifiersState>,
+    /// What the last key typed, and what it would type without modifiers.
+    last_key: RefCell<(SharedString, SharedString)>,
 }
 
 impl UiWindow {
@@ -42,6 +45,7 @@ impl UiWindow {
             needs_redraw: Cell::new(true),
             pointer: Cell::default(),
             held: Cell::default(),
+            last_key: RefCell::default(),
             window,
         });
         ui.slint.dispatch_event(UiEvent::ScaleFactorChanged {
@@ -84,14 +88,21 @@ impl UiWindow {
         self.slint.dispatch_event(event);
     }
 
-    /// Types a menu shortcut into the interface, so that a text field gets the
+    /// What a key types without any modifiers. With Option held, a Mac turns 1
+    /// into ¡, which is no use for finding a shortcut.
+    pub fn base_key(&self, typed: &str) -> SharedString {
+        let (text, base) = &*self.last_key.borrow();
+        if text == typed { base.clone() } else { typed.into() }
+    }
+
+    /// Types a shortcut into the interface, so that a text field gets the
     /// first chance at things like undo.
-    pub fn send_shortcut(&self, key: &str, shift: bool, alt: bool) {
+    pub fn send_shortcut(&self, key: &str, command: bool, alt: bool, shift: bool) {
         let held = self.held.get();
         let wanted = [
             (
                 Key::Control,
-                true,
+                command,
                 if cfg!(target_os = "macos") { held.super_key() } else { held.control_key() },
             ),
             (Key::Shift, shift, held.shift_key()),
@@ -153,6 +164,8 @@ impl UiWindow {
             }
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
                 let Some(text) = key_text(&event.logical_key) else { return };
+                let base = key_text(&event.key_without_modifiers()).unwrap_or(text.clone());
+                self.last_key.replace((text.clone(), base));
                 self.send(match (event.state, event.repeat) {
                     (ElementState::Pressed, false) => UiEvent::KeyPressed { text },
                     (ElementState::Pressed, true) => UiEvent::KeyPressRepeated { text },

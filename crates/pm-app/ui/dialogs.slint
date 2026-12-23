@@ -1,0 +1,436 @@
+import { ListView, Slider } from "std-widgets.slint";
+import { Keys, Theme } from "theme.slint";
+import { Choice, Field, TextButton, Tick } from "controls.slint";
+
+export struct ItemRow { label: string, hint: string }
+export struct ShortcutRow {
+    id: string,
+    label: string,
+    // Not empty on the first command of a menu.
+    menu: string,
+    keys: string,
+    waiting: bool,
+    usual: bool,
+}
+export struct GroupRow { label: string, on: bool }
+
+// What is open on top of everything else.
+export enum Dialog { none, palette, shortcuts, groups, rename, report, export }
+
+export global Dialogs {
+    in property <Dialog> current;
+    callback close;
+
+    in property <[ItemRow]> items;
+    in property <int> item;
+    callback search-items(string);
+    callback choose-item(int);
+
+    in property <[ShortcutRow]> shortcuts;
+    in property <string> shortcut-message;
+    callback search-shortcuts(string);
+    callback change-shortcut(string);
+    callback clear-shortcut(string);
+    callback restore-shortcut(string);
+
+    in property <string> groups-title;
+    in property <string> groups-button;
+    in property <[GroupRow]> groups;
+    in property <bool> names-preset;
+    // How many selected photos have a different ISO.
+    in property <int> iso-steps;
+    in property <bool> adapt-to-iso;
+    in property <[string]> folders;
+    callback toggle-group(int);
+    callback tick-all(bool);
+    callback toggle-iso;
+    callback confirm-groups(string, string);
+
+    in property <string> preset-name;
+    in property <string> preset-group;
+    callback rename-preset(string, string);
+
+    in property <string> report-title;
+    in property <[string]> report;
+
+    in property <string> export-folder;
+    in property <int> edited-count;
+    in property <int> selected-count;
+    in-out property <float> export-quality;
+    in-out property <int> export-size;
+    in-out property <int> export-space;
+    in-out property <bool> export-metadata;
+    in property <[string]> export-sizes;
+    callback choose-export-folder;
+    // This photo, the selected ones, or every edited one.
+    callback export(int);
+}
+
+component Card inherits Rectangle {
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+    @children
+}
+
+component Title inherits Text {
+    color: Theme.bright;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+component Palette inherits Card {
+    width: 460px;
+    height: 380px;
+    private property <int> at: Dialogs.item;
+    changed at => {
+        // Keep the chosen line in view.
+        if (self.at * 28px < -list.content-y) {
+            list.content-y = self.at * -28px;
+        } else if ((self.at + 1) * 28px > list.visible-height - list.content-y) {
+            list.content-y = list.visible-height - (self.at + 1) * 28px;
+        }
+    }
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Field {
+            placeholder: "Search";
+            focus-at-start: true;
+            edited(text) => { Dialogs.search-items(text); }
+            accepted => { Dialogs.choose-item(Dialogs.item); }
+        }
+        list := ListView {
+            vertical-stretch: 1;
+            for item[index] in Dialogs.items: Rectangle {
+                height: 28px;
+                border-radius: 4px;
+                background: index == Dialogs.item ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: item.label;
+                Text {
+                    x: 10px;
+                    width: parent.width - hint.width - 32px;
+                    text: item.label;
+                    overflow: elide;
+                    color: index == Dialogs.item ? Theme.bright : Theme.text;
+                }
+                hint := Text {
+                    x: parent.width - self.width - 12px;
+                    width: min(self.preferred-width, 200px);
+                    text: item.hint;
+                    overflow: elide;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                }
+                touch := TouchArea { clicked => { Dialogs.choose-item(index); } }
+            }
+        }
+        if Dialogs.items.length == 0: Text { text: "Nothing matches that."; color: Theme.quiet; }
+    }
+}
+
+component Shortcuts inherits Card {
+    width: 560px;
+    height: 520px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: "Keyboard shortcuts"; }
+        Field {
+            placeholder: "Search by name or key";
+            focus-at-start: true;
+            edited(text) => { Dialogs.search-shortcuts(text); }
+        }
+        ListView {
+            vertical-stretch: 1;
+            for row in Dialogs.shortcuts: entry := Rectangle {
+                height: row.menu != "" ? 54px : 28px;
+                private property <bool> hovered: touch.has-hover || clear.hovered || usual.hovered;
+                if row.menu != "": Text {
+                    x: 8px;
+                    y: 8px;
+                    text: row.menu;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                    font-weight: 600;
+                }
+                Rectangle {
+                    y: parent.height - 28px;
+                    height: 28px;
+                    border-radius: 4px;
+                    background: row.waiting ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
+                    touch := TouchArea { clicked => { Dialogs.change-shortcut(row.id); Keys.release(); } }
+                    Text {
+                        x: 8px;
+                        width: 270px;
+                        text: row.label;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                    Text {
+                        x: 286px;
+                        text: row.waiting ? "Press keys…" : row.keys;
+                        color: row.waiting ? Theme.bright : Theme.quiet;
+                    }
+                    HorizontalLayout {
+                        x: parent.width - self.width - 6px;
+                        width: self.preferred-width;
+                        y: 3px;
+                        height: 22px;
+                        visible: entry.hovered;
+                        usual := TextButton {
+                            text: "Usual";
+                            compact: true;
+                            enabled: !row.usual;
+                            clicked => { Dialogs.restore-shortcut(row.id); }
+                        }
+                        clear := TextButton {
+                            text: "None";
+                            compact: true;
+                            enabled: row.keys != "";
+                            clicked => { Dialogs.clear-shortcut(row.id); }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: Dialogs.shortcut-message != "" ? Dialogs.shortcut-message : "Click a command to change its shortcut.";
+                color: Theme.quiet;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
+            }
+        }
+    }
+}
+
+component Groups inherits Card {
+    private property <string> name;
+    private property <string> group: "My presets";
+    width: 400px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: Dialogs.groups-title; }
+        if Dialogs.names-preset: VerticalLayout {
+            spacing: 6px;
+            Field {
+                placeholder: "Name";
+                focus-at-start: true;
+                edited(text) => { root.name = text; }
+                accepted => { Dialogs.confirm-groups(root.name, root.group); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Field {
+                    horizontal-stretch: 1;
+                    text: root.group;
+                    placeholder: "Group";
+                    edited(text) => { root.group = text; }
+                }
+                Choice {
+                    width: 150px;
+                    model: Dialogs.folders;
+                    current: -1;
+                    otherwise: "Existing groups";
+                    chosen(index) => { root.group = Dialogs.folders[index]; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            // Two columns, filled from the top.
+            for column in 2: VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: start;
+                for group[index] in Dialogs.groups: VerticalLayout {
+                    if (index < Dialogs.groups.length / 2) == (column == 0): Tick {
+                        text: group.label;
+                        on: group.on;
+                        toggled => { Dialogs.toggle-group(index); }
+                    }
+                }
+            }
+        }
+        if Dialogs.names-preset && Dialogs.iso-steps > 1: Tick {
+            text: "Adapt to ISO, using the " + Dialogs.iso-steps + " selected photos";
+            on: Dialogs.adapt-to-iso;
+            toggled => { Dialogs.toggle-iso(); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            TextButton { text: "All"; clicked => { Dialogs.tick-all(true); } }
+            TextButton { text: "None"; clicked => { Dialogs.tick-all(false); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton {
+                text: Dialogs.groups-button;
+                primary: true;
+                clicked => { Dialogs.confirm-groups(root.name, root.group); }
+            }
+        }
+    }
+}
+
+component Rename inherits Card {
+    width: 340px;
+    height: content.preferred-height;
+    private property <string> name: Dialogs.preset-name;
+    private property <string> group: Dialogs.preset-group;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: "Rename or move preset"; }
+        Field {
+            text: Dialogs.preset-name;
+            placeholder: "Name";
+            focus-at-start: true;
+            edited(text) => { root.name = text; }
+            accepted => { Dialogs.rename-preset(root.name, root.group); }
+        }
+        Field {
+            text: Dialogs.preset-group;
+            placeholder: "Group";
+            edited(text) => { root.group = text; }
+            accepted => { Dialogs.rename-preset(root.name, root.group); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton {
+                text: "Rename";
+                primary: true;
+                clicked => { Dialogs.rename-preset(root.name, root.group); }
+            }
+        }
+    }
+}
+
+component Report inherits Card {
+    width: 480px;
+    height: 380px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: Dialogs.report-title; }
+        ListView {
+            vertical-stretch: 1;
+            for line in Dialogs.report: HorizontalLayout {
+                padding-top: 2px;
+                padding-bottom: 2px;
+                padding-right: 12px;
+                Text { text: line; color: Theme.text; wrap: word-wrap; }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
+        }
+    }
+}
+
+component Name inherits Text {
+    width: 60px;
+    vertical-alignment: center;
+    color: Theme.quiet;
+}
+
+component Export inherits Card {
+    width: 430px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Title { text: "Export JPEG"; }
+        HorizontalLayout {
+            spacing: 8px;
+            Name { text: "To"; }
+            Text {
+                text: Dialogs.export-folder;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.text;
+            }
+            TextButton { text: "Choose…"; active: true; clicked => { Dialogs.choose-export-folder(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Name { text: "Size"; }
+            Choice {
+                horizontal-stretch: 1;
+                model: Dialogs.export-sizes;
+                current: Dialogs.export-size;
+                chosen(index) => { Dialogs.export-size = index; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Name { text: "Quality"; }
+            Slider { horizontal-stretch: 1; minimum: 40; maximum: 100; value <=> Dialogs.export-quality; }
+            Text { text: round(Dialogs.export-quality); width: 26px; vertical-alignment: center; color: Theme.text; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Name { text: "Colour"; }
+            Choice {
+                horizontal-stretch: 1;
+                model: ["sRGB (looks right everywhere)", "Display P3 (more vivid)"];
+                current: Dialogs.export-space;
+                chosen(index) => { Dialogs.export-space = index; }
+            }
+        }
+        Tick {
+            text: "Include camera and exposure details";
+            on: Dialogs.export-metadata;
+            toggled => { Dialogs.export-metadata = !Dialogs.export-metadata; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton {
+                text: Dialogs.edited-count + " edited";
+                active: true;
+                enabled: Dialogs.edited-count > 0;
+                clicked => { Dialogs.export(2); }
+            }
+            if Dialogs.selected-count > 1: TextButton {
+                text: Dialogs.selected-count + " selected";
+                active: true;
+                clicked => { Dialogs.export(1); }
+            }
+            TextButton { text: "This photo"; primary: true; clicked => { Dialogs.export(0); } }
+        }
+    }
+}
+
+export component DialogLayer inherits Rectangle {
+    background: #00000050;
+    // Clicking beside a dialog closes it.
+    TouchArea {
+        clicked => { Dialogs.close(); }
+        scroll-event(event) => { accept }
+    }
+    if Dialogs.current == Dialog.palette: Palette { y: min(90px, (root.height - self.height) / 2); }
+    if Dialogs.current == Dialog.shortcuts: Shortcuts { }
+    if Dialogs.current == Dialog.groups: Groups { }
+    if Dialogs.current == Dialog.rename: Rename { }
+    if Dialogs.current == Dialog.report: Report { }
+    if Dialogs.current == Dialog.export: Export { }
+}

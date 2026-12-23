@@ -1,12 +1,45 @@
 // Neutral greys only: tinted surroundings change how a photo's colours look.
 export global Theme {
-    out property <color> panel: #262626;
-    out property <color> raised: #303030;
-    out property <color> line: #1a1a1a;
-    out property <color> track: #474747;
-    out property <color> text: #d8d8d8;
-    out property <color> quiet: #9a9a9a;
-    out property <color> bright: #f2f2f2;
+    in-out property <bool> light;
+    out property <color> panel: light ? #d2d2d2 : #262626;
+    out property <color> raised: light ? #e4e4e4 : #303030;
+    // Behind lists and curves.
+    out property <color> sunken: light ? #c0c0c0 : #1e1e1e;
+    out property <color> edge: light ? #a4a4a4 : #4a4a4a;
+    out property <color> track: light ? #a8a8a8 : #474747;
+    out property <color> knob: light ? #4a4a4a : #c4c4c4;
+    out property <color> text: light ? #2a2a2a : #d8d8d8;
+    out property <color> quiet: light ? #5c5c5c : #9a9a9a;
+    out property <color> faint: light ? #8e8e8e : #5c5c5c;
+    out property <color> bright: light ? #000000 : #f2f2f2;
+    out property <color> hover: light ? #c4c4c4 : #333333;
+    out property <color> chosen: light ? #b4b4b4 : #444444;
+    out property <color> strong: light ? #989898 : #5a5a5a;
+    out property <color> problem: light ? #a02810 : #ff9a80;
     out property <length> small: 11px;
     out property <length> body: 12px;
+}
+
+// One small hint at a time, shown after resting on a button.
+export global Tip {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+// The keyboard.
+export global Keys {
+    // Text, command, shift, alt, and whether the key is being held down.
+    callback pressed(string, bool, bool, bool, bool) -> bool;
+    // Gives the keyboard back to the photo, after typing somewhere.
+    callback release;
+}
+
+// Everything that also has a shortcut, by name.
+export global Commands {
+    callback run(string);
+    // What a command does and its shortcut. The number changes with the
+    // shortcuts, which keeps hints up to date.
+    pure callback tip(string, int) -> string;
+    in property <int> version;
 }

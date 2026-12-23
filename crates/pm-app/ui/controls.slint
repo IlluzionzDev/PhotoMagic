@@ -1,134 +1,4 @@
-import { Theme } from "theme.slint";
-
-export struct SliderRow {
-    // A heading to show above this row, if any.
-    title: string,
-    label: string,
-    text: string,
-    position: float,
-    origin: float,
-    changed: bool,
-    selected: bool,
-}
-
-// Drag anywhere on the row, double-click to reset, or click the number to type
-// one. Scrolling is left to the panel, so it can never change a value.
-export component AdjustmentSlider inherits Rectangle {
-    in property <SliderRow> data;
-    callback grab;
-    callback slide(float);
-    callback let-go;
-    callback reset;
-    callback typed(string);
-    callback finished-typing;
-
-    private property <length> inset: 14px;
-    private property <length> span: self.width - 2 * inset;
-    private property <length> handle: inset + span * data.position;
-    private property <length> zero: inset + span * data.origin;
-    private property <bool> typing;
-
-    height: 36px;
-    background: data.selected ? #2c2c2c : transparent;
-
-    Text {
-        x: root.inset;
-        y: 5px;
-        text: data.label;
-        color: touch.has-hover || touch.pressed || data.selected ? Theme.bright : Theme.text;
-        font-size: Theme.body;
-    }
-    Rectangle {
-        x: root.inset;
-        y: 26px;
-        width: root.span;
-        height: 2px;
-        background: Theme.track;
-    }
-    if data.changed: Rectangle {
-        x: min(root.zero, root.handle);
-        y: 26px;
-        width: abs(root.handle - root.zero);
-        height: 2px;
-        background: Theme.bright;
-    }
-    Rectangle {
-        x: root.handle - 5px;
-        y: 22px;
-        width: 10px;
-        height: 10px;
-        border-radius: 5px;
-        background: touch.pressed ? Theme.bright : #c4c4c4;
-    }
-    touch := TouchArea {
-        mouse-cursor: ew-resize;
-        pointer-event(event) => {
-            if (event.button == PointerEventButton.left) {
-                if (event.kind == PointerEventKind.down) {
-                    root.grab();
-                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                    root.let-go();
-                }
-            }
-        }
-        // Relative dragging: grabbing the row never makes the value jump.
-        moved => { root.slide((self.mouse-x - self.pressed-x) / root.span); }
-        double-clicked => { root.reset(); }
-    }
-    if !root.typing: Text {
-        x: root.width - self.width - root.inset;
-        y: 5px;
-        text: data.text;
-        color: data.changed ? Theme.bright : Theme.quiet;
-        font-size: Theme.body;
-        TouchArea {
-            x: -10px;
-            width: parent.width + 20px;
-            mouse-cursor: text;
-            clicked => { root.typing = true; }
-        }
-    }
-    if root.typing: Rectangle {
-        x: root.width - self.width - 8px;
-        y: 2px;
-        width: 64px;
-        height: 20px;
-        background: Theme.line;
-        border-radius: 3px;
-        input := TextInput {
-            x: 6px;
-            width: parent.width - 12px;
-            height: 100%;
-            text: data.text;
-            color: Theme.bright;
-            font-size: Theme.body;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            single-line: true;
-            init => { self.focus(); self.select-all(); }
-            key-pressed(event) => {
-                if (event.text == Key.Escape) {
-                    root.typing = false;
-                    root.finished-typing();
-                    return accept;
-                }
-                reject
-            }
-            accepted => {
-                self.keep();
-                root.finished-typing();
-            }
-            // Clicking elsewhere keeps what was typed. Escape does not.
-            changed has-focus => { if (!self.has-focus) { self.keep(); } }
-            function keep() {
-                if (root.typing) {
-                    root.typing = false;
-                    if (self.text != data.text) { root.typed(self.text); }
-                }
-            }
-        }
-    }
-}
+import { Commands, Keys, Theme, Tip } from "theme.slint";
 
 export component PanelTitle inherits Rectangle {
     in property <string> text;
@@ -144,28 +14,86 @@ export component PanelTitle inherits Rectangle {
 
 export component TextButton inherits Rectangle {
     in property <string> text;
+    // What it does and its shortcut, shown after resting on it.
+    in property <string> tip;
     in property <bool> active;
     in property <bool> enabled: true;
     // Stands out from the ones around it.
     in property <bool> primary;
+    in property <bool> compact;
     callback clicked;
-    width: label.preferred-width + 24px;
-    height: 26px;
+    out property <bool> hovered: touch.has-hover;
+    width: label.preferred-width + (compact ? 14px : 22px);
+    height: compact ? 22px : 26px;
     border-radius: 4px;
     background: !enabled ? transparent
-        : primary ? (touch.has-hover ? #6a6a6a : #585858)
-        : active ? #4a4a4a
-        : touch.has-hover ? #3a3a3a
+        : primary ? (touch.has-hover ? Theme.strong.brighter(15%) : Theme.strong)
+        : active ? Theme.chosen
+        : touch.has-hover ? Theme.hover
         : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
     label := Text {
         text: root.text;
-        color: !root.enabled ? #5c5c5c : root.active || root.primary ? Theme.bright : Theme.text;
+        color: !root.enabled ? Theme.faint : root.active || root.primary ? Theme.bright : Theme.text;
         font-size: Theme.body;
     }
     touch := TouchArea {
         enabled: root.enabled;
-        clicked => { root.clicked(); }
+        clicked => { Tip.text = ""; root.clicked(); }
+        changed has-hover => { if (!self.has-hover && root.tip != "" && Tip.text == root.tip) { Tip.text = ""; } }
     }
+    Timer {
+        interval: 600ms;
+        running: touch.has-hover && root.tip != "" && Tip.text != root.tip;
+        triggered => {
+            Tip.x = root.absolute-position.x + root.width / 2;
+            Tip.y = root.absolute-position.y + root.height + 6px;
+            Tip.text = root.tip;
+        }
+    }
+}
+
+// A box to tick, with its text beside it.
+export component Tick inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled;
+    height: 24px;
+    min-width: label.preferred-width + 24px;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { root.toggled(); }
+    Rectangle {
+        x: 0px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.enabled ? Theme.quiet : Theme.faint;
+        background: touch.has-hover ? Theme.hover : transparent;
+        if root.on: Path {
+            width: 8px;
+            height: 7px;
+            viewbox-width: 8;
+            viewbox-height: 7;
+            stroke: Theme.bright;
+            stroke-width: 2px;
+            commands: "M 0.5 3.5 L 3 6 L 7.5 0.5";
+        }
+    }
+    label := Text {
+        x: 22px;
+        width: parent.width - 22px;
+        text: root.text;
+        color: root.enabled ? Theme.text : Theme.faint;
+        overflow: elide;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.toggled(); } }
 }
 
 // A round arrow, for turning the photo. Drawn, because many fonts lack one.
@@ -175,7 +103,9 @@ export component TurnButton inherits Rectangle {
     width: 30px;
     height: 26px;
     border-radius: 4px;
-    background: touch.has-hover ? #3a3a3a : transparent;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.clockwise ? "Rotate right" : "Rotate left";
     Path {
         width: 16px;
         height: 16px;
@@ -190,22 +120,280 @@ export component TurnButton inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+// A button for something that also has a shortcut.
+export component CommandButton inherits TextButton {
+    // As in the list of commands, such as "Crop".
+    in property <string> command;
+    tip: Commands.tip(self.command, Commands.version);
+    clicked => { Commands.run(self.command); }
+}
+
+export component Star inherits Rectangle {
+    in property <bool> on;
+    in property <bool> visible-off;
+    callback clicked;
+    width: 18px;
+    height: 18px;
+    if root.on || root.visible-off: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 20;
+        viewbox-height: 19;
+        stroke: root.on ? Theme.bright : Theme.quiet;
+        stroke-width: 1px;
+        fill: root.on ? Theme.bright : transparent;
+        commands: "M 10 1 L 12.6 7 L 19 7.6 L 14.2 11.9 L 15.6 18.2 L 10 14.9 L 4.4 18.2 L 5.8 11.9 L 1 7.6 L 7.4 7 Z";
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// A line of text to type in.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> focus-at-start;
+    callback edited(string);
+    callback accepted(string);
+    // The keyboard went elsewhere.
+    callback left;
+    public function take-focus() { input.focus(); input.select-all(); }
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.quiet : Theme.edge;
+    background: Theme.sunken;
+    clip: true;
+    if input.text == "": Text {
+        x: 8px;
+        text: root.placeholder;
+        color: Theme.faint;
+    }
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 100%;
+        vertical-alignment: center;
+        color: Theme.bright;
+        font-size: Theme.body;
+        accessible-label: root.placeholder;
+        init => { if (root.focus-at-start) { self.focus(); self.select-all(); } }
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.left(); } }
+        key-pressed(event) => {
+            if (event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                return Keys.pressed(event.text, false, false, false, event.repeat) ? accept : reject;
+            }
+            reject
+        }
+    }
+}
+
+export struct SliderRow {
+    id: int,
+    label: string,
+    text: string,
+    position: float,
+    origin: float,
+    changed: bool,
+    selected: bool,
+    // Colours the track with what the slider does, if it is about colour.
+    tinted: bool,
+    track: brush,
+}
+
+export global Rows {
+    callback grab(int);
+    callback slide(float);
+    callback let-go;
+    callback reset(int);
+    callback typed(int, string);
+    // A row was selected with the keyboard: its top and height on screen.
+    callback reveal(length, length);
+}
+
+// Drag anywhere on the row, double-click to reset, or click the number to type
+// one. Scrolling is left to the panel, so it can never change a value.
+export component AdjustmentSlider inherits Rectangle {
+    in property <SliderRow> data;
+
+    private property <length> inset: 14px;
+    private property <length> span: self.width - 2 * inset;
+    private property <length> handle: inset + span * data.position;
+    private property <length> zero: inset + span * data.origin;
+    private property <bool> typing;
+    private property <bool> revealed;
+
+    height: 34px;
+    background: data.selected ? Theme.hover : transparent;
+    accessible-role: slider;
+    accessible-label: data.label;
+    accessible-value: data.text;
+
+    // Waits a moment, because a section that has just opened has no place yet.
+    Timer {
+        interval: 10ms;
+        running: root.revealed != data.selected;
+        triggered => {
+            root.revealed = data.selected;
+            if (data.selected && !touch.pressed) {
+                Rows.reveal(root.absolute-position.y, root.height);
+            }
+        }
+    }
+
+    Text {
+        x: root.inset;
+        y: 4px;
+        text: data.label;
+        color: touch.has-hover || touch.pressed || data.selected ? Theme.bright : Theme.text;
+        font-size: Theme.body;
+    }
+    Rectangle {
+        x: root.inset;
+        y: data.tinted ? 23px : 24px;
+        width: root.span;
+        height: data.tinted ? 4px : 2px;
+        border-radius: data.tinted ? 2px : 0px;
+        background: data.tinted ? data.track : Theme.track;
+    }
+    if data.changed && !data.tinted: Rectangle {
+        x: min(root.zero, root.handle);
+        y: 24px;
+        width: abs(root.handle - root.zero);
+        height: 2px;
+        background: Theme.bright;
+    }
+    Rectangle {
+        x: root.handle - 5px;
+        y: 20px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        border-width: data.tinted ? 1px : 0px;
+        border-color: #00000080;
+        background: touch.pressed ? Theme.bright : Theme.knob;
+    }
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    Rows.grab(data.id);
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    Rows.let-go();
+                }
+            }
+        }
+        // Relative dragging: grabbing the row never makes the value jump.
+        moved => { Rows.slide((self.mouse-x - self.pressed-x) / root.span); }
+        double-clicked => { Rows.reset(data.id); }
+    }
+    if !root.typing: Text {
+        x: root.width - self.width - root.inset;
+        y: 4px;
+        text: data.text;
+        color: data.changed ? Theme.bright : Theme.quiet;
+        font-size: Theme.body;
+        TouchArea {
+            x: -10px;
+            width: parent.width + 20px;
+            mouse-cursor: text;
+            clicked => { root.typing = true; }
+        }
+    }
+    if root.typing: Rectangle {
+        x: root.width - self.width - 8px;
+        y: 1px;
+        width: 64px;
+        height: 20px;
+        background: Theme.sunken;
+        border-radius: 3px;
+        input := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: 100%;
+            text: data.text;
+            color: Theme.bright;
+            font-size: Theme.body;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            init => { self.focus(); self.select-all(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.typing = false;
+                    Keys.release();
+                    return accept;
+                }
+                reject
+            }
+            accepted => {
+                self.keep();
+                Keys.release();
+            }
+            // Clicking elsewhere keeps what was typed. Escape does not.
+            changed has-focus => {
+                if (!self.has-focus) { self.keep(); }
+            }
+            function keep() {
+                if (root.typing) {
+                    root.typing = false;
+                    if (self.text != data.text) { Rows.typed(data.id, self.text); }
+                }
+            }
+        }
+    }
+}
+
+// The lines inside a menu.
+export component MenuList inherits Rectangle {
+    in property <[string]> items;
+    in property <int> current: -1;
+    callback chosen(int);
+    private property <length> line: 26px;
+    background: Theme.raised;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    for name[index] in root.items: Rectangle {
+        x: 4px;
+        y: 4px + index * root.line;
+        width: parent.width - 8px;
+        height: root.line;
+        border-radius: 3px;
+        background: item.has-hover ? Theme.chosen : transparent;
+        Text {
+            x: 8px;
+            width: parent.width - 16px;
+            text: name;
+            overflow: elide;
+            color: index == root.current ? Theme.bright : Theme.text;
+            font-weight: index == root.current ? 700 : 400;
+        }
+        item := TouchArea { clicked => { root.chosen(index); } }
+    }
+}
+
 // A button that opens a short list. It never takes the keyboard, so shortcuts
 // keep working after choosing something.
 export component Choice inherits Rectangle {
     in property <[string]> model;
     in property <int> current;
+    // Shown when nothing in the list applies.
+    in property <string> otherwise;
     callback chosen(int);
 
     private property <length> line: 26px;
     min-width: 90px;
     height: 26px;
     border-radius: 4px;
-    background: touch.has-hover ? #505050 : #444444;
+    background: touch.has-hover ? Theme.strong : Theme.chosen;
+    accessible-role: combobox;
+    accessible-value: current < 0 ? otherwise : model[current];
     Text {
         x: 10px;
         width: parent.width - 30px;
-        text: root.model[root.current];
+        text: root.current < 0 ? root.otherwise : root.model[root.current];
         color: Theme.bright;
         overflow: elide;
     }
@@ -224,28 +412,39 @@ export component Choice inherits Rectangle {
         y: root.height + 2px;
         width: root.width;
         height: root.line * root.model.length + 8px;
-        Rectangle {
-            background: #3a3a3a;
-            border-radius: 6px;
-            border-width: 1px;
-            border-color: #5a5a5a;
-            for name[index] in root.model: Rectangle {
-                x: 4px;
-                y: 4px + index * root.line;
-                width: parent.width - 8px;
-                height: root.line;
-                border-radius: 3px;
-                background: item.has-hover ? #5a5a5a : transparent;
-                Text {
-                    x: 8px;
-                    width: parent.width - 16px;
-                    text: name;
-                    overflow: elide;
-                    color: index == root.current ? Theme.bright : Theme.text;
-                    font-weight: index == root.current ? 700 : 400;
-                }
-                item := TouchArea { clicked => { root.chosen(index); } }
+        MenuList {
+            items: root.model;
+            current: root.current;
+            chosen(index) => { root.chosen(index); }
+        }
+    }
+}
+
+// A row of small tabs.
+export component Tabs inherits Rectangle {
+    in property <[string]> names;
+    in property <int> current;
+    in property <length> inset: 10px;
+    callback chosen(int);
+    height: 28px;
+    HorizontalLayout {
+        padding-left: root.inset;
+        padding-right: root.inset;
+        padding-top: 2px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        for name[index] in root.names: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 4px;
+            background: index == root.current ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+            accessible-role: tab;
+            accessible-label: name;
+            Text {
+                text: name;
+                font-size: Theme.small;
+                color: index == root.current ? Theme.bright : Theme.quiet;
             }
+            touch := TouchArea { clicked => { root.chosen(index); } }
         }
     }
 }
@@ -256,32 +455,30 @@ export struct Handle { x: float, y: float }
 export component CurveEditor inherits Rectangle {
     in property <string> path;
     in property <[Handle]> handles;
+    in property <color> stroke;
     callback press(float, float);
     callback drag(float, float);
-    callback let-go;
     callback remove(float, float);
 
-    background: #1e1e1e;
+    background: Theme.sunken;
     border-radius: 3px;
     clip: true;
 
     for i in 3: Rectangle {
         x: root.width * (i + 1) / 4;
         width: 1px;
-        background: #2f2f2f;
+        background: Theme.hover;
     }
     for i in 3: Rectangle {
         y: root.height * (i + 1) / 4;
         height: 1px;
-        background: #2f2f2f;
+        background: Theme.hover;
     }
     Path {
         viewbox-width: 1;
         viewbox-height: 1;
-        width: 100%;
-        height: 100%;
         commands: root.path;
-        stroke: Theme.bright;
+        stroke: root.stroke;
         stroke-width: 1.5px;
     }
     for handle in root.handles: Rectangle {
@@ -290,7 +487,7 @@ export component CurveEditor inherits Rectangle {
         width: 8px;
         height: 8px;
         border-radius: 4px;
-        background: Theme.bright;
+        background: root.stroke;
     }
     touch := TouchArea {
         mouse-cursor: crosshair;
@@ -299,7 +496,7 @@ export component CurveEditor inherits Rectangle {
                 if (event.kind == PointerEventKind.down) {
                     root.press(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                    root.let-go();
+                    Rows.let-go();
                 }
             }
         }
@@ -307,6 +504,47 @@ export component CurveEditor inherits Rectangle {
         double-clicked => {
             root.remove(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
         }
+    }
+}
+
+// Hue around the edge and strength from the middle. Drag to choose, double-click
+// to clear.
+export component ColourWheel inherits Rectangle {
+    in property <image> wheel;
+    in property <Handle> handle;
+    callback press(float, float);
+    callback drag(float, float);
+    callback reset;
+    private property <length> radius: self.width / 2;
+    height: self.width;
+    // An image is otherwise as large as its file.
+    Image { width: 100%; height: 100%; source: root.wheel; }
+    Rectangle {
+        x: root.radius * (1 + handle.x) - 6px;
+        y: root.radius * (1 + handle.y) - 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: white;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: black;
+    }
+    TouchArea {
+        mouse-cursor: crosshair;
+        function at-x() -> float { return self.mouse-x / root.radius - 1; }
+        function at-y() -> float { return self.mouse-y / root.radius - 1; }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.press(self.at-x(), self.at-y());
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    Rows.let-go();
+                }
+            }
+        }
+        moved => { root.drag(self.at-x(), self.at-y()); }
+        double-clicked => { root.reset(); }
     }
 }
 

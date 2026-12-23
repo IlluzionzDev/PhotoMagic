@@ -305,7 +305,7 @@ fn fine_grey_detail_stays_grey_and_sharp() {
 fn busy(x: u32, y: u32) -> [f32; 3] {
     let hue = x as f32 / SIZE.0 as f32 * std::f32::consts::TAU;
     let level = 0.01 + 0.5 * (y as f32 / SIZE.1 as f32).powi(2);
-    let edge = if (x / 40 + y / 40) % 2 == 0 { 1.0 } else { 0.7 };
+    let edge = if (x / 40 + y / 40).is_multiple_of(2) { 1.0 } else { 0.7 };
     let speck = 1.0 + 0.05 * (((x * 7919 + y * 104_729) % 97) as f32 / 97.0 - 0.5);
     [0.0, 2.1, 4.2].map(|shift| level * edge * speck * (1.0 + 0.7 * (hue + shift).cos()))
 }
@@ -515,7 +515,7 @@ fn dehaze_clears_haze_and_can_add_it() {
     let Some(studio) = studio() else { return };
     // Stripes that fade into a bright haze towards the top.
     let hazy = |x: u32, y: u32| {
-        let clear = if x / 30 % 2 == 0 { 0.02 } else { 0.25 };
+        let clear = if (x / 30).is_multiple_of(2) { 0.02 } else { 0.25 };
         let through = 0.25 + 0.75 * y as f32 / SIZE.1 as f32;
         [0.55f32, 0.57, 0.6].map(|haze| clear * through + haze * (1.0 - through))
     };
@@ -533,7 +533,8 @@ fn dehaze_clears_haze_and_can_add_it() {
 fn a_leaning_photo_is_straightened_when_exported() {
     let Some(studio) = studio() else { return };
     // Windows drawn on a wall, photographed level.
-    let wall = |x: u32, y: u32| if (x / 50 + y / 50) % 2 == 0 { [0.05; 3] } else { [0.3; 3] };
+    let wall =
+        |x: u32, y: u32| if (x / 50 + y / 50).is_multiple_of(2) { [0.05; 3] } else { [0.3; 3] };
     let photo = studio.load(&photo_of(wall, 0));
     let upright = Upright { mode: UprightMode::Full, ..Default::default() };
     let mut settings = Settings { upright, ..Settings::untouched() };

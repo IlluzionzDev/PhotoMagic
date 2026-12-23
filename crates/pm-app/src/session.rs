@@ -1,10 +1,13 @@
 //! What to come back to the next time the app starts.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
+
+use crate::model::{LeftTab, Section};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -12,6 +15,17 @@ pub struct Session {
     pub folder: Option<PathBuf>,
     pub photo: Option<PathBuf>,
     pub export: ExportOptions,
+    /// How the panels are arranged. `None` uses whatever is usual.
+    pub panels: Option<Panels>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panels {
+    pub left: LeftTab,
+    pub open: BTreeSet<Section>,
+    pub tabs: BTreeMap<Section, usize>,
+    pub closed_groups: BTreeSet<String>,
+    pub light_theme: bool,
 }
 
 impl Session {
@@ -43,6 +57,13 @@ mod tests {
             folder: Some("/photos".into()),
             photo: Some("/photos/a.cr3".into()),
             export: ExportOptions { quality: 80, long_edge: Some(2048), ..Default::default() },
+            panels: Some(Panels {
+                left: LeftTab::Presets,
+                open: Section::usual(),
+                tabs: [(Section::Detail, 1)].into(),
+                closed_groups: ["Film".to_owned()].into(),
+                light_theme: true,
+            }),
         };
         session.save(&data).unwrap();
         assert_eq!(Session::load(&data), session);

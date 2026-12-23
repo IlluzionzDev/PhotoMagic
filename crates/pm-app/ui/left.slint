@@ -1,0 +1,349 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Commands, Theme } from "theme.slint";
+import {
+    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, SliderRow, Star, Tabs, TextButton,
+} from "controls.slint";
+
+export struct FolderRow { name: string, depth: int, current: bool, photos: int }
+
+export struct PresetRow {
+    id: string,
+    name: string,
+    is-group: bool,
+    open: bool,
+    favourite: bool,
+    // Made or imported by the user, so it can be changed.
+    own: bool,
+    current: bool,
+    // The shortcut of a favourite.
+    keys: string,
+}
+
+export struct StepRow {
+    label: string,
+    detail: string,
+    // The step the photo is at, and those that have been undone.
+    current: bool,
+    undone: bool,
+}
+
+// The panel on the left.
+export global Browse {
+    in property <int> tab;
+    callback choose-tab(int);
+
+    in property <[FolderRow]> folders;
+    callback open;
+    callback open-folder(int);
+    in property <string> photo-details;
+
+    in property <[PresetRow]> presets;
+    in property <string> camera;
+    in property <SliderRow> amount;
+    in property <bool> has-amount;
+    // Kept here so that it survives a visit to another tab.
+    in-out property <string> search-text;
+    callback search(string);
+    callback hover(string);
+    callback leave(string);
+    callback apply(string);
+    callback toggle-group(string);
+    callback star(string);
+    // Update, rename, delete, or use as the default, by its place in the menu.
+    callback preset-menu(string, bool, int);
+    callback clear-default;
+    in property <string> default-preset;
+
+    in property <[StepRow]> steps;
+    in property <[string]> snapshots;
+    callback go-to(int);
+    callback use-snapshot(int);
+    callback rename-snapshot(int, string);
+    callback remove-snapshot(int);
+}
+
+component Folders inherits VerticalLayout {
+    out property <length> list-y: list.absolute-position.y;
+    HorizontalLayout {
+        padding-right: 8px;
+        PanelTitle { text: "Folders"; }
+        VerticalLayout {
+            alignment: center;
+            CommandButton { text: "Open…"; compact: true; command: "OpenFolder"; }
+        }
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        list := VerticalLayout {
+            alignment: start;
+            for folder[index] in Browse.folders: Rectangle {
+                height: 24px;
+                background: folder.current ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: folder.name;
+                Text {
+                    x: 14px + folder.depth * 12px;
+                    width: parent.width - self.x - 44px;
+                    text: folder.name;
+                    overflow: elide;
+                    color: folder.current ? Theme.bright : Theme.text;
+                }
+                if folder.photos > 0: Text {
+                    x: parent.width - self.width - 14px;
+                    text: folder.photos;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                }
+                touch := TouchArea { clicked => { Browse.open-folder(index); } }
+            }
+        }
+    }
+    PanelTitle { text: "Photo"; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-bottom: 14px;
+        Text { text: Browse.photo-details; color: Theme.text; wrap: word-wrap; }
+    }
+}
+
+component Presets inherits Rectangle {
+    out property <length> list-y: list.absolute-position.y;
+    private property <string> chosen;
+    private property <bool> chosen-is-own;
+    private property <length> menu-x;
+    private property <length> menu-y;
+
+    function open-menu(id: string, own: bool, x: length, y: length) {
+        root.chosen = id;
+        root.chosen-is-own = own;
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 8px;
+            padding-bottom: 6px;
+            Field {
+                placeholder: "Search presets";
+                text <=> Browse.search-text;
+                edited(text) => { Browse.search(text); }
+            }
+        }
+        list := ListView {
+            vertical-stretch: 1;
+            for row in Browse.presets: Rectangle {
+                height: 24px;
+                background: row.current ? Theme.chosen
+                    : touch.has-hover || more.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: row.name;
+                touch := TouchArea {
+                    clicked => {
+                        if (row.is-group) { Browse.toggle-group(row.id); } else { Browse.apply(row.id); }
+                    }
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down
+                            && !row.is-group) {
+                            root.open-menu(
+                                row.id, row.own,
+                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                        }
+                    }
+                    // Resting on a preset shows it on the photo.
+                    changed has-hover => {
+                        if (!row.is-group) {
+                            if (self.has-hover) { Browse.hover(row.id); } else { Browse.leave(row.id); }
+                        }
+                    }
+                }
+                if row.is-group: Path {
+                    x: 14px;
+                    width: row.open ? 7px : 4px;
+                    height: row.open ? 4px : 7px;
+                    viewbox-width: row.open ? 8 : 5;
+                    viewbox-height: row.open ? 5 : 8;
+                    stroke: Theme.quiet;
+                    stroke-width: 1.5px;
+                    commands: row.open ? "M 0.5 0.5 L 4 4.5 L 7.5 0.5" : "M 0.5 0.5 L 4.5 4 L 0.5 7.5";
+                }
+                Text {
+                    x: row.is-group ? 28px : 34px;
+                    width: parent.width - self.x - (row.is-group ? 8px : 50px);
+                    text: row.name;
+                    overflow: elide;
+                    color: row.is-group ? Theme.quiet : row.current ? Theme.bright : Theme.text;
+                    font-weight: row.is-group ? 600 : 400;
+                    font-size: row.is-group ? Theme.small : Theme.body;
+                }
+                if !row.is-group: Star {
+                    x: 12px;
+                    on: row.favourite;
+                    visible-off: touch.has-hover;
+                    clicked => { Browse.star(row.id); }
+                }
+                if row.keys != "" && !touch.has-hover && !more.has-hover: Text {
+                    x: parent.width - self.width - 14px;
+                    text: row.keys;
+                    color: Theme.faint;
+                    font-size: Theme.small;
+                }
+                more := TouchArea {
+                    x: parent.width - 36px;
+                    width: 26px;
+                    height: 100%;
+                    enabled: !row.is-group;
+                    clicked => {
+                        root.open-menu(
+                            row.id, row.own, 40px,
+                            self.absolute-position.y + self.height - root.absolute-position.y);
+                    }
+                    if !row.is-group && (touch.has-hover || more.has-hover): Text {
+                        text: "•••";
+                        color: more.has-hover ? Theme.bright : Theme.quiet;
+                        font-size: 9px;
+                    }
+                }
+            }
+        }
+        if Browse.has-amount: AdjustmentSlider { data: Browse.amount; }
+        if Browse.default-preset != "": HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            padding-top: 4px;
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: "New photos start with “" + Browse.default-preset + "”";
+                color: Theme.quiet;
+                font-size: Theme.small;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                TextButton { text: "Stop"; compact: true; clicked => { Browse.clear-default(); } }
+            }
+        }
+        HorizontalLayout {
+            padding: 6px;
+            alignment: space-between;
+            CommandButton { text: "New…"; compact: true; command: "NewPreset"; }
+            CommandButton { text: "Browse"; compact: true; command: "BrowsePresets"; }
+            CommandButton { text: "Import…"; compact: true; command: "ImportPresets"; }
+        }
+    }
+    menu := PopupWindow {
+        x: min(root.menu-x, root.width - self.width - 4px);
+        y: min(root.menu-y, root.height - self.height - 4px);
+        width: 216px;
+        height: (root.chosen-is-own ? 4 : 1) * 26px + 8px;
+        MenuList {
+            items: root.chosen-is-own
+                ? ["Use for new photos", "Update to match this photo", "Rename or move…", "Delete"]
+                : ["Use for new photos"];
+            chosen(index) => { Browse.preset-menu(root.chosen, root.chosen-is-own, index); }
+        }
+    }
+}
+
+component History inherits VerticalLayout {
+    private property <int> renaming: -1;
+    HorizontalLayout {
+        padding-right: 8px;
+        PanelTitle { text: "Snapshots"; }
+        VerticalLayout {
+            alignment: center;
+            CommandButton { text: "New"; compact: true; command: "NewSnapshot"; }
+        }
+    }
+    if Browse.snapshots.length == 0: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-bottom: 6px;
+        Text {
+            text: "A snapshot keeps a version of this photo to come back to.";
+            color: Theme.quiet;
+            wrap: word-wrap;
+        }
+    }
+    for name[index] in Browse.snapshots: Rectangle {
+        height: 26px;
+        private property <bool> hovered: touch.has-hover || tools.hovered;
+        background: hovered ? Theme.hover : transparent;
+        touch := TouchArea { clicked => { Browse.use-snapshot(index); } }
+        if root.renaming != index: Text {
+            x: 14px;
+            width: parent.width - 28px - (parent.hovered ? 110px : 0px);
+            text: name;
+            overflow: elide;
+            color: Theme.text;
+        }
+        tools := HorizontalLayout {
+            out property <bool> hovered: rename.hovered || remove.hovered;
+            x: parent.width - self.width - 6px;
+            width: self.preferred-width;
+            visible: parent.hovered && root.renaming != index;
+            rename := TextButton { text: "Rename"; compact: true; clicked => { root.renaming = index; } }
+            remove := TextButton { text: "Delete"; compact: true; clicked => { Browse.remove-snapshot(index); } }
+        }
+        if root.renaming == index: Field {
+            x: 8px;
+            width: parent.width - 16px;
+            height: 24px;
+            text: name;
+            focus-at-start: true;
+            accepted(text) => {
+                root.renaming = -1;
+                Browse.rename-snapshot(index, text);
+            }
+            left => { root.renaming = -1; }
+        }
+    }
+    PanelTitle { text: "History"; }
+    ListView {
+        vertical-stretch: 1;
+        for step[index] in Browse.steps: Rectangle {
+            height: 24px;
+            background: step.current ? Theme.chosen : step-touch.has-hover ? Theme.hover : transparent;
+            accessible-role: list-item;
+            accessible-label: step.label;
+            Text {
+                x: 14px;
+                width: parent.width - 28px - detail.width - 6px;
+                text: step.label;
+                overflow: elide;
+                color: step.undone ? Theme.faint : step.current ? Theme.bright : Theme.text;
+            }
+            detail := Text {
+                x: parent.width - self.width - 14px;
+                width: min(self.preferred-width, 90px);
+                text: step.detail;
+                overflow: elide;
+                color: step.undone ? Theme.faint : Theme.quiet;
+            }
+            step-touch := TouchArea { clicked => { Browse.go-to(index); } }
+        }
+    }
+}
+
+export component LeftPanel inherits Rectangle {
+    out property <length> list-y: self.absolute-position.y + 34px + (Browse.tab == 0 ? 30px : 40px);
+    background: Theme.panel;
+    clip: true;
+    VerticalLayout {
+        padding-top: 4px;
+        Tabs {
+            names: ["Folders", "Presets", "History"];
+            current: Browse.tab;
+            chosen(index) => { Browse.choose-tab(index); }
+        }
+        if Browse.tab == 0: Folders { vertical-stretch: 1; }
+        if Browse.tab == 1: Presets { vertical-stretch: 1; }
+        if Browse.tab == 2: History { vertical-stretch: 1; }
+    }
+}

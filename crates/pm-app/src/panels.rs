@@ -1,0 +1,660 @@
+//! Shows the model in the interface, and passes what the user does back to it.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+use pm_edit::{Group, Slider, UprightMode};
+use pm_export::ColourSpace;
+use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
+
+use crate::commands::{Command, Shortcut};
+use crate::model::{
+    Action, Compare, Dialog, ExportScope, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS,
+    Row, RowState, Section, Tool,
+};
+use crate::pictures::Label;
+use crate::{colours, folders, ui};
+
+/// Longest sides offered for export.
+const EXPORT_SIZES: [(&str, Option<u32>); 5] = [
+    ("Full size", None),
+    ("4096 pixels", Some(4096)),
+    ("3000 pixels", Some(3000)),
+    ("2048 pixels", Some(2048)),
+    ("1080 pixels", Some(1080)),
+];
+
+const UPRIGHT: [UprightMode; 6] = [
+    UprightMode::Off,
+    UprightMode::Auto,
+    UprightMode::Level,
+    UprightMode::Vertical,
+    UprightMode::Full,
+    UprightMode::Guided,
+];
+
+const TABS: [LeftTab; 3] = [LeftTab::Folders, LeftTab::Presets, LeftTab::History];
+
+/// What the list of presets was last made from.
+type PresetsFrom = (String, Vec<String>, Option<String>, usize);
+
+/// What is currently shown, to change only what is different.
+pub struct Panels {
+    sections: Rc<VecModel<ui::SectionRow>>,
+    rows: Vec<Rc<VecModel<ui::SliderRow>>>,
+    tracks: Vec<Option<Brush>>,
+    presets: Rc<VecModel<ui::PresetRow>>,
+    presets_from: Option<PresetsFrom>,
+    /// Goes up whenever the library of presets has changed.
+    pub library: usize,
+    steps: Option<(usize, usize, usize, String)>,
+    items: Vec<Item>,
+    dialog: Option<Dialog>,
+}
+
+fn model_of<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
+    ModelRc::new(items.into_iter().collect::<VecModel<T>>())
+}
+
+fn names<'a>(names: impl IntoIterator<Item = &'a str>) -> ModelRc<SharedString> {
+    model_of(names.into_iter().map(SharedString::from))
+}
+
+/// Changes a list line by line, so that lines that stay the same keep whatever
+/// the user is doing with them.
+fn update<T: Clone + PartialEq + 'static>(list: &VecModel<T>, new: Vec<T>) {
+    let count = new.len();
+    for (i, item) in new.into_iter().enumerate() {
+        match list.row_data(i) {
+            Some(old) if old == item => {}
+            Some(_) => list.set_row_data(i, item),
+            None => list.push(item),
+        }
+    }
+    while list.row_count() > count {
+        list.remove(list.row_count() - 1);
+    }
+}
+
+impl Panels {
+    pub fn new(ui: &ui::App) -> Self {
+        let rows: Vec<Rc<VecModel<ui::SliderRow>>> =
+            Section::ALL.iter().map(|_| Rc::default()).collect();
+        let panels = Self {
+            sections: Rc::default(),
+            rows,
+            tracks: Slider::ALL.iter().map(|s| colours::track(*s)).collect(),
+            presets: Rc::default(),
+            presets_from: None,
+            library: 0,
+            steps: None,
+            items: Vec::new(),
+            dialog: None,
+        };
+        let adjust = ui.global::<ui::Adjust>();
+        adjust.set_sections(panels.sections.clone().into());
+        adjust.set_ratios(names(RATIOS.map(|(name, _)| name)));
+        adjust.set_lights(names(LIGHTS.map(|(name, _)| name)));
+        adjust.set_wheel(colours::wheel());
+        ui.global::<ui::Browse>().set_presets(panels.presets.clone().into());
+        ui.global::<ui::Dialogs>().set_export_sizes(names(EXPORT_SIZES.map(|(name, _)| name)));
+        panels
+    }
+
+    fn slider(&self, row: Row, state: RowState) -> ui::SliderRow {
+        let track = match row {
+            Row::Slider(slider) => self.tracks[slider.index()].clone(),
+            _ => None,
+        };
+        ui::SliderRow {
+            id: state.id as i32,
+            label: state.label.into(),
+            text: state.text.into(),
+            position: state.position,
+            origin: state.origin,
+            changed: state.changed,
+            selected: state.selected,
+            tinted: track.is_some(),
+            track: track.unwrap_or_default(),
+        }
+    }
+
+    /// Setting something to the value it already has costs nothing and redraws
+    /// nothing.
+    pub fn show(&mut self, ui: &ui::App, model: &Model) {
+        ui.set_can_edit(model.can_edit());
+        ui.set_grid_view(model.grid_view);
+        ui.set_zoom_label(model.zoom_label().into());
+        ui.set_side_panels(model.side_panels);
+        ui.set_bars(model.bars);
+        ui.global::<ui::Theme>().set_light(model.light_theme);
+        self.show_stage(ui, model);
+        if model.side_panels {
+            self.show_sections(ui, model);
+            self.show_adjust(ui, model);
+            self.show_browse(ui, model);
+        }
+        self.show_dialog(ui, model);
+    }
+
+    fn show_stage(&self, ui: &ui::App, model: &Model) {
+        let stage = ui.global::<ui::Stage>();
+        stage.set_pointer(model.pointer_shape() as i32);
+        let frame = model.crop_frame();
+        stage.set_cropping(frame.is_some());
+        if let Some([x, y, width, height]) = frame.map(|f| f.map(|v| v / model.scale)) {
+            stage.set_crop_frame(ui::Frame { x, y, width, height });
+        }
+        let mut lines = String::new();
+        for [ax, ay, bx, by] in model.guide_lines() {
+            lines += &format!("M {ax:.1} {ay:.1} L {bx:.1} {by:.1} ");
+        }
+        stage.set_guide_path(lines.into());
+        let name = |index: usize| model.files.get(index).map(|p| folders::name(p));
+        let (left, right) = match model.compare {
+            _ if model.grid_view || !model.can_edit() => ("".into(), ""),
+            Compare::Nothing => ("".into(), ""),
+            Compare::Before => ("Before".into(), ""),
+            Compare::SideBySide => ("Before".into(), "After"),
+            Compare::Reference(index) => {
+                (format!("Reference: {}", name(index).unwrap_or_default()), "This photo")
+            }
+        };
+        stage.set_left_name(left.into());
+        stage.set_right_name(right.into());
+        stage.set_right_from(model.pane_left() / model.scale);
+    }
+
+    /// The names under the pictures to choose from.
+    pub fn show_tiles(ui: &ui::App, model: &Model, labels: Vec<Label>) {
+        let tiles = labels.into_iter().map(|l| ui::TileLabel {
+            name: l.name.into(),
+            x: l.x / model.scale,
+            y: l.y / model.scale,
+            width: l.width / model.scale,
+        });
+        ui.global::<ui::Stage>().set_tiles(model_of(tiles));
+    }
+
+    fn show_sections(&self, ui: &ui::App, model: &Model) {
+        let changed = model.changed_settings(&model.settings());
+        let mut sections = Vec::with_capacity(Section::ALL.len());
+        for (i, section) in Section::ALL.into_iter().enumerate() {
+            let contents = model.contents(section);
+            let open = model.open_sections.contains(&section);
+            if open {
+                let rows = contents.rows.iter().map(|r| self.slider(*r, model.row_state(*r)));
+                update(&self.rows[i], rows.collect());
+            }
+            let old = self.sections.row_data(i);
+            // Making new tabs every time would look like a change.
+            let tabs = match old.filter(|old| old.tabs.row_count() == contents.tabs.len()) {
+                Some(old) => old.tabs,
+                None => names(contents.tabs.iter().copied()),
+            };
+            sections.push(ui::SectionRow {
+                title: contents.title.into(),
+                open,
+                changed: section.touches(&changed),
+                tabs,
+                tab: contents.tab as i32,
+                rows: self.rows[i].clone().into(),
+            });
+        }
+        update(&self.sections, sections);
+        ui.global::<ui::Adjust>().set_angle(self.slider(Row::Angle, model.row_state(Row::Angle)));
+    }
+
+    fn show_adjust(&self, ui: &ui::App, model: &Model) {
+        let adjust = ui.global::<ui::Adjust>();
+        let settings = model.settings();
+        adjust.set_can_edit(model.can_edit());
+        adjust.set_warn_highlights(model.warnings.highlights);
+        adjust.set_warn_shadows(model.warnings.shadows);
+        adjust.set_profile(settings.profile.map_or("Standard".into(), |p| p.name).into());
+        adjust.set_monochrome(model.is_grey);
+        adjust.set_light(model.light().map_or(-1, |i| i as i32));
+        adjust.set_picking_white(model.tool == Tool::PickNeutral);
+        adjust.set_picking_colour(model.tool == Tool::PickColour);
+
+        let path = model.curve_path();
+        if adjust.get_curve_path() != path.as_str() {
+            adjust.set_curve_path(path.into());
+            let points = model.curve_points();
+            adjust
+                .set_curve_handles(model_of(points.iter().map(|p| ui::Handle { x: p.x, y: p.y })));
+        }
+        adjust.set_curve_colour(match model.contents(Section::Curve).tab {
+            1 => slint::Color::from_rgb_u8(230, 90, 80),
+            2 => slint::Color::from_rgb_u8(90, 190, 90),
+            3 => slint::Color::from_rgb_u8(90, 140, 240),
+            _ if model.light_theme => slint::Color::from_rgb_u8(40, 40, 40),
+            _ => slint::Color::from_rgb_u8(216, 216, 216),
+        });
+        let [x, y] = model.wheel_handle();
+        adjust.set_wheel_handle(ui::Handle { x, y });
+
+        let swatches: Vec<_> = settings.point_colours.iter().map(colours::swatch).collect();
+        let swatches = swatches.into_iter().map(|[before, after]| ui::Swatch { before, after });
+        let swatches: Vec<_> = swatches.collect();
+        if !adjust.get_swatches().iter().eq(swatches.iter().cloned()) {
+            adjust.set_swatches(model_of(swatches));
+        }
+        adjust.set_swatch(model.point as i32);
+
+        adjust.set_lens_on(settings.lens_corrections);
+        adjust.set_fringes_on(settings.remove_fringes);
+        adjust.set_lens(model.lens_name().into());
+        let mode = UPRIGHT.iter().position(|m| *m == settings.upright.mode);
+        adjust.set_upright(mode.unwrap_or_default() as i32);
+        adjust.set_guiding(matches!(model.tool, Tool::Guide(_)));
+        adjust.set_guides(settings.upright.guides.len() as i32);
+        adjust.set_cropping(matches!(model.tool, Tool::Crop(_)));
+        if let Tool::Crop(tool) = &model.tool {
+            adjust.set_ratio(tool.ratio as i32);
+        }
+        adjust.set_selected_count(model.selection.len() as i32);
+        adjust.set_auto_sync(model.auto_sync);
+    }
+
+    fn show_browse(&mut self, ui: &ui::App, model: &Model) {
+        let browse = ui.global::<ui::Browse>();
+        let tab = TABS.iter().position(|t| *t == model.left_tab);
+        browse.set_tab(tab.unwrap_or_default() as i32);
+        match model.left_tab {
+            LeftTab::Folders => {}
+            LeftTab::Presets => {
+                if browse.get_search_text() != model.preset_search.as_str() {
+                    browse.set_search_text(model.preset_search.as_str().into());
+                }
+                let applied = model.applied();
+                let from = Some((
+                    model.preset_search.clone(),
+                    model.closed_groups.iter().cloned().collect(),
+                    applied.map(|a| a.id()),
+                    self.library,
+                ));
+                if self.presets_from != from {
+                    self.presets_from = from;
+                    let keys = |row: &PresetRow| {
+                        let command = row.number.checked_sub(1).map(Command::for_favourite);
+                        command.map(|c| model.keymap.text(c)).unwrap_or_default()
+                    };
+                    let rows = model.preset_rows().into_iter().map(|row| ui::PresetRow {
+                        keys: keys(&row).into(),
+                        id: row.id.into(),
+                        name: row.name.into(),
+                        is_group: row.is_group,
+                        open: row.open,
+                        favourite: row.favourite,
+                        own: row.own,
+                        current: row.current,
+                    });
+                    self.presets.set_vec(rows.collect::<Vec<_>>());
+                }
+                let usual = model.presets.default_for(&model.camera());
+                browse.set_default_preset(usual.map_or("", |e| &e.preset.name).into());
+                browse.set_has_amount(applied.is_some());
+                if applied.is_some() {
+                    let state = model.row_state(Row::PresetAmount);
+                    browse.set_amount(self.slider(Row::PresetAmount, state));
+                }
+            }
+            LeftTab::History => {
+                let wanted: Vec<SharedString> =
+                    model.snapshots().iter().map(|s| s.name.as_str().into()).collect();
+                if !browse.get_snapshots().iter().eq(wanted.iter().cloned()) {
+                    browse.set_snapshots(model_of(wanted));
+                }
+                let Some(document) = model.documents.get(&model.index) else {
+                    self.steps = None;
+                    return browse.set_steps(ModelRc::default());
+                };
+                let (steps, at) = (document.history.steps(), document.history.position());
+                let last = &steps[steps.len() - 1];
+                let from = (model.index, steps.len(), at, format!("{}{}", last.label, last.detail));
+                if self.steps.as_ref() != Some(&from) {
+                    self.steps = Some(from);
+                    // The newest first.
+                    let rows = steps.iter().enumerate().rev().map(|(i, step)| ui::StepRow {
+                        label: step.label.as_str().into(),
+                        detail: step.detail.as_str().into(),
+                        current: i == at,
+                        undone: i > at,
+                    });
+                    browse.set_steps(model_of(rows.collect::<Vec<_>>()));
+                }
+            }
+        }
+    }
+
+    fn show_dialog(&mut self, ui: &ui::App, model: &Model) {
+        let dialogs = ui.global::<ui::Dialogs>();
+        let opened = self.dialog != model.dialog;
+        self.dialog.clone_from(&model.dialog);
+        match &model.dialog {
+            None => {
+                dialogs.set_current(ui::Dialog::None);
+                if opened {
+                    // Whatever had the keyboard in the dialog is gone now.
+                    ui.invoke_focus_photo();
+                }
+            }
+            Some(Dialog::Palette) => {
+                if opened || self.items != model.palette.found {
+                    self.items.clone_from(&model.palette.found);
+                    let items = self.items.iter().map(|i| ui::ItemRow {
+                        label: i.label.as_str().into(),
+                        hint: i.hint.as_str().into(),
+                    });
+                    dialogs.set_items(model_of(items.collect::<Vec<_>>()));
+                }
+                dialogs.set_item(model.palette.at as i32);
+                dialogs.set_current(ui::Dialog::Palette);
+            }
+            Some(Dialog::Shortcuts) => {
+                let row = |(command, heading): (Command, bool)| ui::ShortcutRow {
+                    id: command.id().into(),
+                    label: command.label().into(),
+                    menu: if heading { command.menu().into() } else { "".into() },
+                    keys: model.keymap.text(command).into(),
+                    waiting: model.shortcuts.waiting == Some(command),
+                    usual: model.keymap.is_usual(command),
+                };
+                let rows: Vec<_> = model.shortcut_list().into_iter().map(row).collect();
+                if !dialogs.get_shortcuts().iter().eq(rows.iter().cloned()) {
+                    dialogs.set_shortcuts(model_of(rows));
+                }
+                dialogs.set_shortcut_message(model.shortcuts.message.as_str().into());
+                dialogs.set_current(ui::Dialog::Shortcuts);
+            }
+            Some(Dialog::Groups(purpose)) => {
+                let (title, button) = match purpose {
+                    Purpose::Copy => ("Copy settings".into(), "Copy"),
+                    Purpose::Sync => {
+                        let others = model.selection.len().saturating_sub(1);
+                        (format!("Sync settings to {others} other photos"), "Sync")
+                    }
+                    Purpose::NewPreset => ("New preset".into(), "Save"),
+                };
+                dialogs.set_groups_title(title.into());
+                dialogs.set_groups_button(button.into());
+                dialogs.set_names_preset(*purpose == Purpose::NewPreset);
+                dialogs.set_iso_steps(model.iso_steps().len() as i32);
+                dialogs.set_adapt_to_iso(model.adapt_to_iso);
+                let rows = Group::ALL.map(|g| ui::GroupRow {
+                    label: g.label().into(),
+                    on: model.chosen_groups.contains(&g),
+                });
+                if !dialogs.get_groups().iter().eq(rows.iter().cloned()) {
+                    dialogs.set_groups(model_of(rows));
+                }
+                if opened {
+                    let own = model.presets.entries().iter().filter(|e| !e.is_builtin());
+                    let mut groups: Vec<&str> = own.map(|e| e.group.as_str()).collect();
+                    groups.dedup();
+                    dialogs.set_folders(names(groups));
+                }
+                dialogs.set_current(ui::Dialog::Groups);
+            }
+            Some(Dialog::RenamePreset(id)) => {
+                if let Some(entry) = model.presets.find(id).filter(|_| opened) {
+                    dialogs.set_preset_name(entry.preset.name.as_str().into());
+                    dialogs.set_preset_group(entry.group.as_str().into());
+                }
+                dialogs.set_current(ui::Dialog::Rename);
+            }
+            Some(Dialog::ImportReport(report)) => {
+                if opened {
+                    let (title, lines) = report_text(report);
+                    dialogs.set_report_title(title.into());
+                    dialogs.set_report(model_of(lines.into_iter().map(SharedString::from)));
+                }
+                dialogs.set_current(ui::Dialog::Report);
+            }
+            Some(Dialog::Export) => {
+                dialogs.set_edited_count(model.edited().len() as i32);
+                dialogs.set_selected_count(model.selection.len() as i32);
+                let folder = model.export.folder.as_deref().map(folders::name);
+                dialogs.set_export_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
+                dialogs.set_current(ui::Dialog::Export);
+            }
+        }
+    }
+}
+
+/// What an import did, in words.
+fn report_text(report: &pm_preset::ImportReport) -> (String, Vec<String>) {
+    let count = |n: usize, one: &str, many: &str| {
+        if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+    };
+    let title = format!("{} imported", count(report.added.len(), "preset", "presets"));
+    let mut lines = Vec::new();
+    if !report.missing.is_empty() {
+        lines.push("These settings have no counterpart here and were left out:".into());
+        lines.extend(report.missing.iter().map(|(name, presets)| {
+            format!("  •  {name} ({})", count(*presets, "preset", "presets"))
+        }));
+    }
+    if !report.problems.is_empty() {
+        lines.push("These files could not be used:".into());
+        lines.extend(
+            report
+                .problems
+                .iter()
+                .map(|p| format!("  •  {}: {}", folders::name(&p.file), p.reason)),
+        );
+    }
+    if lines.is_empty() {
+        lines.push("Everything in them could be used.".into());
+    }
+    (title, lines)
+}
+
+/// The rows of the folder panel: the parent, the folder itself and what is
+/// inside. Returns where each leads.
+pub fn list_folders(
+    ui: &ui::App,
+    folder: &Path,
+    photos: usize,
+    inside: Vec<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    let row = |path: &Path, depth| ui::FolderRow {
+        name: folders::name(path).into(),
+        depth,
+        current: false,
+        photos: 0,
+    };
+    let mut rows = Vec::new();
+    let mut paths = Vec::new();
+    if let Some(parent) = folder.parent() {
+        let name = format!("↑ {}", folders::name(parent)).into();
+        rows.push(ui::FolderRow { name, ..row(parent, 0) });
+        paths.push(parent.to_owned());
+    }
+    rows.push(ui::FolderRow { current: true, photos: photos as i32, ..row(folder, 0) });
+    paths.push(folder.to_owned());
+    rows.extend(inside.iter().map(|path| row(path, 1)));
+    paths.extend(inside);
+    ui.global::<ui::Browse>().set_folders(model_of(rows));
+    paths
+}
+
+pub fn show_export_options(ui: &ui::App, options: &pm_export::ExportOptions) {
+    let dialogs = ui.global::<ui::Dialogs>();
+    let size = EXPORT_SIZES.iter().position(|(_, edge)| *edge == options.long_edge);
+    dialogs.set_export_size(size.unwrap_or(0) as i32);
+    dialogs.set_export_quality(f32::from(options.quality));
+    dialogs.set_export_space(i32::from(options.space == ColourSpace::DisplayP3));
+    dialogs.set_export_metadata(options.metadata);
+}
+
+/// Copies the export dialog's choices into the model.
+pub fn read_export_options(ui: &ui::App, options: &mut pm_export::ExportOptions) {
+    let dialogs = ui.global::<ui::Dialogs>();
+    options.quality = dialogs.get_export_quality().round().clamp(1.0, 100.0) as u8;
+    options.long_edge =
+        EXPORT_SIZES.get(dialogs.get_export_size() as usize).and_then(|(_, edge)| *edge);
+    options.space =
+        if dialogs.get_export_space() == 1 { ColourSpace::DisplayP3 } else { ColourSpace::Srgb };
+    options.metadata = dialogs.get_export_metadata();
+}
+
+/// What the user does only changes the model. Drawing follows from that.
+/// `base_key` finds what a key would type without any modifiers.
+pub fn connect(
+    ui: &ui::App,
+    model: &Rc<RefCell<Model>>,
+    base_key: impl Fn(&str) -> SharedString + 'static,
+) {
+    // `release` gives the keyboard back to the photo afterwards, in case it was
+    // still in a text field.
+    macro_rules! on {
+        ($global:ident . $name:ident $release:ident, |$m:ident $(, $arg:ident)*| $body:expr) => {{
+            let (model, weak) = (model.clone(), ui.as_weak());
+            ui.global::<ui::$global>().$name(move |$($arg),*| {
+                {
+                    #[allow(unused_mut)]
+                    let mut $m = model.borrow_mut();
+                    $body;
+                }
+                if let (true, Some(ui)) = (on!(@ $release), weak.upgrade()) {
+                    ui.invoke_focus_photo();
+                }
+            });
+        }};
+        (@ release) => { true };
+        (@ keep) => { false };
+    }
+
+    on!(Rows.on_grab release, |m, id| m.row_grab(id as usize));
+    on!(Rows.on_slide keep, |m, by| m.row_drag(by));
+    on!(Rows.on_let_go keep, |m| m.let_go());
+    on!(Rows.on_reset release, |m, id| m.row_reset(id as usize));
+    on!(Rows.on_typed keep, |m, id, text| m.row_type(id as usize, &text));
+    let weak = ui.as_weak();
+    ui.global::<ui::Rows>().on_reveal(move |top, height| {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_reveal(top, height);
+        }
+    });
+
+    on!(Adjust.on_toggle release, |m, i| m.toggle_section(i as usize));
+    on!(Adjust.on_reset release, |m, i| m.reset_section(i as usize));
+    on!(Adjust.on_tab release, |m, i, tab| m.set_tab(i as usize, tab as usize));
+    on!(Adjust.on_toggle_warning release, |m, highlights| m.toggle_warning(highlights));
+    on!(Adjust.on_use_light release, |m, i| m.use_light(i as usize));
+    on!(Adjust.on_curve_press release, |m, x, y| m.curve_press(x, y));
+    on!(Adjust.on_curve_drag keep, |m, x, y| m.curve_drag(x, y));
+    on!(Adjust.on_curve_remove keep, |m, x, y| m.curve_remove(x, y));
+    on!(Adjust.on_choose_swatch release, |m, i| m.point = i as usize);
+    on!(Adjust.on_remove_swatch release, |m| m.remove_point());
+    on!(Adjust.on_wheel_press release, |m, x, y| m.wheel_press(x, y));
+    on!(Adjust.on_wheel_drag keep, |m, x, y| m.wheel_drag(x, y));
+    on!(Adjust.on_wheel_reset keep, |m| m.wheel_reset());
+    on!(Adjust.on_toggle_lens release, |m| m.edit("Lens correction", "", |s| {
+        s.lens_corrections = !s.lens_corrections;
+    }));
+    on!(Adjust.on_toggle_fringes release, |m| m.edit("Coloured edges", "", |s| {
+        s.remove_fringes = !s.remove_fringes;
+    }));
+    on!(Adjust.on_choose_lens release, |m| m.actions.push(Action::ListLenses));
+    on!(Adjust.on_set_upright release, |m, i| m.set_upright(UPRIGHT[(i as usize).min(5)]));
+    on!(Adjust.on_clear_guides release, |m| m.clear_guides());
+    on!(Adjust.on_set_ratio release, |m, i| m.set_ratio(i as usize));
+    on!(Adjust.on_reset_crop release, |m| m.reset_crop());
+
+    on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(2)]);
+    on!(Browse.on_open_folder release, |m, i| m.actions.push(Action::OpenRow(i as usize)));
+    on!(Browse.on_search keep, |m, text| {
+        m.preset_search = text.into();
+        m.dirty |= m.browse.is_some();
+    });
+    on!(Browse.on_hover keep, |m, id| m.hover_preset(&id));
+    on!(Browse.on_leave keep, |m, id| {
+        if m.preview.as_ref().is_some_and(|p| p.id == id.as_str()) {
+            m.end_preview();
+        }
+    });
+    on!(Browse.on_apply release, |m, id| m.apply_preset(&id));
+    on!(Browse.on_toggle_group release, |m, name| m.toggle_group(&name));
+    on!(Browse.on_star release, |m, id| m.actions.push(Action::ToggleFavourite(id.into())));
+    on!(Browse.on_preset_menu release, |m, id, _own, i| match i {
+        0 => m.actions.push(Action::SetDefault(Some(id.into()))),
+        1 => m.update_preset(&id),
+        2 => m.dialog = Some(Dialog::RenamePreset(id.into())),
+        _ => m.actions.push(Action::RemovePreset(id.into())),
+    });
+    on!(Browse.on_clear_default release, |m| m.actions.push(Action::SetDefault(None)));
+    on!(Browse.on_go_to release, |m, row| m.go_to_row_of_history(row as usize));
+    on!(Browse.on_use_snapshot release, |m, i| m.use_snapshot(i as usize));
+    on!(Browse.on_rename_snapshot release, |m, i, name| m.rename_snapshot(i as usize, &name));
+    on!(Browse.on_remove_snapshot release, |m, i| m.remove_snapshot(i as usize));
+
+    on!(Dialogs.on_close keep, |m| m.close_dialog());
+    on!(Dialogs.on_search_items keep, |m, text| m.palette_search(&text));
+    on!(Dialogs.on_choose_item keep, |m, i| m.palette_choose(i as usize));
+    on!(Dialogs.on_search_shortcuts keep, |m, text| m.shortcuts.search = text.into());
+    on!(Dialogs.on_change_shortcut release, |m, id| {
+        Command::named(&id).map(|c| m.shortcut_wait(c))
+    });
+    on!(Dialogs.on_clear_shortcut keep, |m, id| Command::named(&id).map(|c| m.shortcut_clear(c)));
+    on!(Dialogs.on_restore_shortcut keep, |m, id| {
+        Command::named(&id).map(|c| m.shortcut_restore(c))
+    });
+    on!(Dialogs.on_toggle_group keep, |m, i| m.toggle_chosen(i as usize));
+    on!(Dialogs.on_tick_all keep, |m, on| {
+        m.chosen_groups = if on { Group::ALL.into() } else { Vec::new() };
+    });
+    on!(Dialogs.on_toggle_iso keep, |m| m.adapt_to_iso = !m.adapt_to_iso);
+    on!(Dialogs.on_confirm_groups keep, |m, name, group| m.confirm_groups(&name, &group));
+    on!(Dialogs.on_rename_preset keep, |m, name, group| m.confirm_rename(&name, &group));
+    on!(Dialogs.on_choose_export_folder keep, |m| m.actions.push(Action::ChooseExportFolder));
+    on!(Dialogs.on_export keep, |m, scope| m.actions.push(Action::Export(match scope {
+        0 => ExportScope::ThisPhoto,
+        1 => ExportScope::SelectedPhotos,
+        _ => ExportScope::EditedPhotos,
+    })));
+
+    on!(Stage.on_pressed release, |m, x, y| m.pressed(x, y));
+    on!(Stage.on_dragged keep, |m, x, y| m.dragged(x, y));
+    on!(Stage.on_hovered keep, |m, x, y| m.hovered(x, y));
+    on!(Stage.on_released keep, |m| m.let_go());
+    on!(Stage.on_clicked keep, |m, x, y| m.clicked(x, y));
+    on!(Stage.on_double_clicked keep, |m, x, y| m.double_clicked(x, y));
+    on!(Stage.on_scrolled keep, |m, dx, dy, command| m.scrolled(dx, dy, command));
+
+    let state = model.clone();
+    ui.on_status_clicked(move || state.borrow_mut().actions.push(Action::TakeOffer));
+    let state = model.clone();
+    ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));
+
+    on!(Commands.on_run release, |m, id| Command::named(&id).map(|c| m.choose_command(c)));
+    let state = model.clone();
+    ui.global::<ui::Commands>().on_tip(move |id, _| {
+        let hint = |c| state.borrow().keymap.hint(c);
+        Command::named(&id).map(hint).unwrap_or_default().into()
+    });
+    let weak = ui.as_weak();
+    ui.global::<ui::Keys>().on_release(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_focus_photo();
+        }
+    });
+    let state = model.clone();
+    ui.global::<ui::Keys>().on_pressed(move |text, command, shift, alt, repeat| {
+        let mut model = state.borrow_mut();
+        let base = base_key(&text);
+        // On some keyboards signs such as [ need Alt or Shift. If the plain key
+        // means nothing with those held, look for the sign itself.
+        let same = base == text.to_lowercase().as_str();
+        let plain = Shortcut::pressed(&base, command, shift, alt);
+        let sign = Shortcut::pressed(&text, command, false, false).filter(|_| !same);
+        [plain, sign].into_iter().flatten().any(|key| {
+            let held = |c: Command| repeat && !c.repeats();
+            // Holding a key down should not switch something on and off.
+            model.keymap.find(&key).is_some_and(held) || model.key(&key)
+        })
+    });
+}
