@@ -1,6 +1,6 @@
 # PhotoMagic: implementation plan
 
-Written 23 December 2026. Status: Phase 0 in progress. Results are in [PHASE0.md](PHASE0.md).
+Written 23 December 2026. Status: Phase 0 is done. Results are in [PHASE0.md](PHASE0.md).
 
 PhotoMagic is a fast, cross-platform RAW editor and photo library in the style of Lightroom Classic. Rust does the work, the GPU renders the photo, and edits never touch the original file.
 

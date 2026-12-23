@@ -2,7 +2,7 @@
 
 Measured 23 December 2026 on a MacBook with an M1 and 16 GB, using Canon EOS M50 Mark II CR3 files (24 MP). Other programs were keeping the machine busy, so treat these as cautious numbers.
 
-**Decision: keep Slint.** The engine owns the window and draws Slint's interface over the photo. Slider speed, popups and typing all passed. One check still needs a person: whether the wide-gamut chart looks right on the real screen.
+**Decision: keep Slint.** The engine owns the window and draws Slint's interface over the photo. Slider speed, popups, typing and wide-gamut colour all passed.
 
 ## Against the targets
 
@@ -33,7 +33,7 @@ The 45 MP photo is a 24 MP one repeated to fill a larger frame, because no real 
 | Own CR3 decode, GPU demosaic, own window | Works. Colour is close to the camera's JPEG. Ours is slightly darker, and lens vignetting is not corrected yet |
 | Slint over the photo, with sliders, curve and histogram | Works |
 | Popups and text input | Work, including accented letters. Typing does not trigger shortcuts |
-| Wide gamut | The window surface is 10-bit Display P3. **Not yet confirmed by eye** |
+| Wide gamut | Works. The window surface is 10-bit Display P3, and the chart looked right by eye on the built-in display |
 | Windows | Type-checks from this Mac. Never built fully or run |
 | Linux | Type-checks from this Mac, with a stand-in for the system font library. Never built fully or run |
 | CI | Written, but it has never run because nothing has been pushed |
