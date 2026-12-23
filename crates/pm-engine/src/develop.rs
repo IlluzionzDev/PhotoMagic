@@ -10,6 +10,7 @@ use wgpu::TextureUsages as Use;
 
 use crate::color::{self, to_gpu, vec4};
 use crate::look::LookCache;
+use crate::masks;
 use crate::measure::measure;
 use crate::photo::{Frame, Parts, scaled, unturned};
 use crate::spill::Spill;
@@ -398,6 +399,40 @@ impl Develop {
         settings: &Settings,
         at: [f32; 2],
     ) -> anyhow::Result<Option<WhiteBalance>> {
+        // A blown-out spot has no colour left to measure.
+        let (colour, clipped) = self.camera_colour(photo, settings, at)?;
+        Ok(if clipped { None } else { photo.neutral_light(colour) })
+    }
+
+    /// The colour at one spot, as colour ranges store it. For clicks only.
+    pub fn pick_sample(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        at: [f32; 2],
+    ) -> anyhow::Result<[f32; 3]> {
+        Ok(masks::sample(photo, self.camera_colour(photo, settings, at)?.0))
+    }
+
+    /// The brightness at one spot from 0 to 100, as luminance ranges count it.
+    /// For clicks only.
+    pub fn pick_lightness(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        at: [f32; 2],
+    ) -> anyhow::Result<f32> {
+        Ok(masks::lightness(photo, self.camera_colour(photo, settings, at)?.0))
+    }
+
+    /// What the camera saw at one spot, before any adjustment, and whether the
+    /// sensor was full there. `at` is in pixels of the corrected, upright photo.
+    fn camera_colour(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        at: [f32; 2],
+    ) -> anyhow::Result<([f32; 3], bool)> {
         const SPOT: u32 = 6;
         let (w, h) = photo.size(settings.turns);
         let fraction = [
@@ -438,13 +473,9 @@ impl Develop {
             .iter()
             .map(|p| [0, 2, 4, 6].map(|i| f16::from_le_bytes([p[i], p[i + 1]]).to_f32()))
             .collect();
-        // A blown-out spot has no colour left to measure.
-        if texels.iter().any(|t| t[3] > 0.01) {
-            return Ok(None);
-        }
         let mean =
             std::array::from_fn(|c| texels.iter().map(|t| t[c]).sum::<f32>() / texels.len() as f32);
-        Ok(photo.neutral_light(mean))
+        Ok((mean, texels.iter().any(|t| t[3] > 0.01)))
     }
 
     /// The colour at one spot of the photo, as the colour mixer sees it. `at` is

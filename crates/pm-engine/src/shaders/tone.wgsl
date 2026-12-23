@@ -70,12 +70,12 @@ fn neutralise(rgb: vec3f, clipped: f32) -> vec3f {
 }
 
 // Haze adds its own light and hides some of the scene's (Koschmieder's law).
-fn dehaze(camera: vec3f, amount: f32) -> vec3f {
-    if p.haze.w >= 0.0 {
-        let through = max(1.0 - 0.95 * p.haze.w * amount, 0.12);
+fn dehaze(camera: vec3f, amount: f32, remove: f32) -> vec3f {
+    if remove >= 0.0 {
+        let through = max(1.0 - 0.95 * remove * amount, 0.12);
         return max((camera - p.haze.rgb) / through + p.haze.rgb, camera * 0.02);
     }
-    let through = 1.0 + 0.6 * p.haze.w;
+    let through = 1.0 + 0.6 * remove;
     return mix(p.haze.rgb, camera, through);
 }
 
@@ -160,7 +160,8 @@ fn angle_between(a: f32, b: f32) -> f32 {
     return d - 2.0 * PI * floor(d / (2.0 * PI)) - PI;
 }
 
-fn mix_colours(rgb: vec3f) -> vec3f {
+// `turned` is a change of hue that a mask asks for.
+fn mix_colours(rgb: vec3f, turned: f32) -> vec3f {
     var lab = to_lab(rgb);
     var chroma = length(lab.yz);
     var hue = atan2(lab.z, lab.y);
@@ -170,7 +171,7 @@ fn mix_colours(rgb: vec3f) -> vec3f {
     let certain = smoothstep(0.01, 0.10, vivid);
 
     let change = mixer_at(hue);
-    var turn = change.x;
+    var turn = change.x + turned;
     var scale = 1.0 + change.y;
     var stops = change.z * certain;
     for (var i = 0; i < i32(p.colour.w); i++) {
@@ -271,11 +272,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Outside the photo its edge is repeated, for sharpening to work with.
     let inside = select(1.0, 0.0, texel.a < 0.0);
     let near = textureLoad(local, id.xy, 0);
+    let mask = local_at(id.xy);
+    let light = p.light + mask.light;
+    let ends = p.ends + mask.ends;
+    let haze = clamp(p.haze.w + mask.ends.w, -1.0, 1.0);
     var camera = texel.rgb;
     let first = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
     var brightness = first;
-    if p.haze.w != 0.0 {
-        camera = dehaze(camera, near.z);
+    if haze != 0.0 {
+        camera = dehaze(camera, near.z, haze);
         brightness = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
     }
     // Losing haze changes the surroundings by as much as the pixel itself.
@@ -285,17 +290,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Tonal regions follow the smooth base, so local contrast survives.
     var base = BASE_EXPOSURE;
     if p.profile.w == 1.0 { base = 0.0; }
-    let exposure = p.light.x + base;
-    let stops = wide + p.light.x + BASE_EXPOSURE - log2(MIDDLE_GREY);
+    let exposure = light.x + base;
+    let stops = wide + light.x + BASE_EXPOSURE - log2(MIDDLE_GREY);
     var gain = exposure;
-    gain += p.light.z * 1.6 * smoothstep(-0.5, 3.0, stops);
-    gain += p.light.w * 2.0 * (1.0 - smoothstep(-5.0, 0.0, stops)) * smoothstep(-11.0, -6.0, stops);
+    // Any further, and the brightest parts would turn darker than the rest.
+    gain += clamp(light.z, -1.3, 1.3) * 1.6 * smoothstep(-0.5, 3.0, stops);
+    gain += clamp(light.w, -1.6, 1.6) * 2.0 * (1.0 - smoothstep(-5.0, 0.0, stops)) * smoothstep(-11.0, -6.0, stops);
     let midtones = exp2(-0.08 * stops * stops);
-    gain += p.ends.z * 0.8 * (brightness - narrow) * midtones;
+    gain += ends.z * 0.8 * (brightness - narrow) * midtones;
 
-    var rgb = p.camera_to_work * neutralise(camera * p.balance.rgb, texel.a);
+    var rgb = p.camera_to_work * neutralise(camera * p.balance.rgb * exp2(mask.balance.rgb), texel.a);
     if p.profile.x == 2.0 { rgb = apply_table(rgb, hue_map, p.hue_table); }
-    rgb *= exp2(gain);
+    rgb *= exp2(gain + mask.tint.rgb);
     if p.profile.x == 2.0 { rgb = apply_table(rgb, look_map, p.look_table); }
 
     // Saturation, with vibrance favouring muted colours.
@@ -303,7 +309,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let top = max(rgb.x, max(rgb.y, rgb.z));
     let bottom = min(rgb.x, min(rgb.y, rgb.z));
     let vividness = clamp((top - bottom) / max(top, 1e-4), 0.0, 1.0);
-    let amount = 1.0 + p.colour.y + p.colour.x * (1.0 - vividness);
+    let amount = 1.0 + p.colour.y + mask.colour.x + p.colour.x * (1.0 - vividness);
     rgb = mix(vec3f(y), rgb, max(amount, 0.0));
 
     if p.probe == 1u {
@@ -312,19 +318,21 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(output, id.xy, vec4f(hue, length(lab.yz) / max(lab.x, 1e-3), lab.x, inside));
         return;
     }
-    if p.colour.z != 0.0 || p.colour.w != 0.0 { rgb = mix_colours(rgb); }
+    if p.colour.z != 0.0 || p.colour.w != 0.0 || mask.colour.y != 0.0 {
+        rgb = mix_colours(rgb, mask.colour.y);
+    }
 
-    let contrast = exp2(p.light.y * 0.6);
+    let contrast = exp2(light.y * 0.6);
     if p.profile.w == 1.0 {
-        rgb = p.work_to_look * camera_tone(rgb * exp2(p.ends.x), contrast);
+        rgb = p.work_to_look * camera_tone(rgb * exp2(ends.x), contrast);
     } else {
         // A film-like shoulder.
         let power = BASE_CONTRAST * contrast;
-        let white = shoulder(vec3f(exp2(BASE_EXPOSURE + HEADROOM - p.ends.x)), power).x;
+        let white = shoulder(vec3f(exp2(BASE_EXPOSURE + HEADROOM - ends.x)), power).x;
         rgb = shoulder(p.work_to_look * rgb, power) / white;
     }
     rgb = encode(clamp(rgb, vec3f(0.0), vec3f(1.0)));
-    rgb += p.ends.y * 0.12 * (1.0 - rgb) * (1.0 - rgb) * (1.0 - rgb);
+    rgb += ends.y * 0.12 * (1.0 - rgb) * (1.0 - rgb) * (1.0 - rgb);
     if p.profile.x == 1.0 || p.profile.x == 3.0 { rgb = apply_lut(rgb); }
 
     rgb = vec3f(curve_at(rgb.x, 0u), curve_at(rgb.y, 1u), curve_at(rgb.z, 2u));

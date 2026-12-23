@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{Crop, CurvePoint, STRAIGHT};
+use crate::{Crop, CurvePoint, MOST_MASKS, MOST_SPOTS, Mask, STRAIGHT, Spot};
 
 /// Which version of the image maths an edit was made with. Raise it whenever
 /// the same settings would produce a different picture.
@@ -199,6 +199,11 @@ pub struct Settings {
     pub calibrate_green: [f32; 2],
     pub calibrate_blue: [f32; 2],
 
+    /// Later ones go on top of earlier ones.
+    pub masks: Vec<Mask>,
+    /// Each may copy from what those before it have repaired.
+    pub spots: Vec<Spot>,
+
     /// Clockwise quarter turns on top of the camera's own orientation.
     pub turns: u32,
     pub crop: Option<Crop>,
@@ -296,6 +301,8 @@ impl Settings {
             calibrate_red: [0.0; 2],
             calibrate_green: [0.0; 2],
             calibrate_blue: [0.0; 2],
+            masks: Vec::new(),
+            spots: Vec::new(),
             turns: 0,
             crop: None,
         }
@@ -406,6 +413,10 @@ impl Settings {
         self.upright.guides.truncate(4);
         self.upright.guides.retain(|g| g.iter().all(|v| v.is_finite()));
         self.crop = self.crop.and_then(Crop::sanitised);
+        self.masks.truncate(MOST_MASKS);
+        self.masks = self.masks.into_iter().map(Mask::sanitised).collect();
+        self.spots.truncate(MOST_SPOTS);
+        self.spots = self.spots.into_iter().filter_map(Spot::sanitised).collect();
         self
     }
 
@@ -821,6 +832,39 @@ mod tests {
         let mut s = Settings::default();
         Slider::Contrast.set(&mut s, -0.2, None);
         assert_eq!(Slider::Contrast.text(s.contrast), "0");
+    }
+
+    #[test]
+    fn masks_and_spots_survive_a_file_and_lose_nonsense() {
+        use crate::{Combine, Local, Part, Path, Shape};
+        let mut s = Settings::default();
+        let colour = Shape::Colour { samples: vec![[0.5, 0.1, -0.2]], range: 40.0 };
+        s.masks.push(Mask {
+            name: "Sky".into(),
+            parts: vec![
+                Shape::Linear { from: [0.5, 0.1], to: [0.5, 0.45] }.into(),
+                Part { how: Combine::Intersect, inverted: true, shape: colour },
+            ],
+            adjust: Local { exposure: -0.75, ..Local::default() },
+            ..Mask::default()
+        });
+        s.spots.push(Spot { path: Path::point([0.3, 0.4]), ..Spot::default() });
+        let map = s.changes_from(&Settings::default());
+        assert_eq!(Settings::default().with(&map), s);
+        assert_eq!(map["masks"][0]["adjust"].to_string(), r#"{"exposure":-0.75}"#);
+
+        let text = r#"{"exposure": 1, "masks": [
+            {"amount": 900, "adjust": {"exposure": 40, "sparkle": 3}, "parts": [
+                {"shape": {"kind": "luminance", "range": [80, 20], "falloff": [-5, 500]}},
+                {"shape": {"kind": "linear", "from": [0, 0], "to": [1e30, 0.5]}}]}],
+            "spots": [{"size": 7}, {"path": "gggg"}]}"#;
+        let s = Settings::default().with(&serde_json::from_str(text).unwrap());
+        let mask = &s.masks[0];
+        assert_eq!((s.exposure, mask.amount, mask.adjust.exposure), (1.0, 200.0, 4.0));
+        let range = Shape::Luminance { range: [80.0, 80.0], falloff: [0.0, 100.0] };
+        assert_eq!(mask.parts[0].shape, range);
+        assert_eq!(mask.parts[1].shape, Shape::Linear { from: [0.0, 0.0], to: [5.0, 0.5] });
+        assert!(s.spots.is_empty(), "one has no place and the other makes no sense");
     }
 
     #[test]

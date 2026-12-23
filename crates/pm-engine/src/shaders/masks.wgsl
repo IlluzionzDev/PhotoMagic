@@ -1,0 +1,162 @@
+// How much each mask covers each pixel: four masks to a layer, one byte each.
+// Shapes are fixed to the photo as it was taken, so every pixel first finds out
+// which part of the photo it shows.
+
+struct Geometry {
+    matrix: mat3x3f,
+    to_uv_x: vec4f,
+    to_uv_y: vec4f,
+    luma: vec4f,
+    level: f32,
+    sharp: u32,
+    lens: u32,
+    reach: f32,
+}
+
+struct Params {
+    camera_to_lms: mat3x3f,
+    half: vec2f,        // half the photo's size, in half diagonals
+    map: vec2f,         // the size of a brush map
+    map_words: u32,
+    masks: u32,
+}
+
+struct Mask { first: u32, count: u32, inverted: u32, pad: u32 }
+
+struct Part {
+    kind: u32,          // brush, linear, radial, luminance, colour
+    how: u32,           // add, subtract, intersect
+    inverted: u32,
+    extra: u32,         // which brush map, or how many colours
+    a: vec4f,
+    b: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> g: Geometry;
+@group(0) @binding(1) var<storage, read> lens: array<vec4f, 256>;
+@group(0) @binding(2) var photo: texture_2d<f32>;
+@group(0) @binding(3) var local: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> p: Params;
+@group(0) @binding(5) var<storage, read> masks: array<Mask>;
+@group(0) @binding(6) var<storage, read> parts: array<Part>;
+@group(0) @binding(7) var<storage, read> samples: array<vec4f>;
+@group(0) @binding(8) var<storage, read> maps: array<u32>;
+@group(0) @binding(9) var covers: texture_storage_2d_array<rgba8unorm, write>;
+
+fn map_texel(start: u32, at: vec2f) -> f32 {
+    let c = vec2u(clamp(at, vec2f(0.0), p.map - 1.0));
+    let pair = unpack2x16unorm(maps[start + (c.y * u32(p.map.x) + c.x) / 2u]);
+    return pair[c.x & 1u];
+}
+
+fn brush(which: u32, place: vec2f) -> f32 {
+    let at = (place / p.half * 0.5 + 0.5) * p.map - 0.5;
+    if any(at < vec2f(-1.0)) || any(at > p.map) { return 0.0; }
+    let start = which * p.map_words;
+    let c = floor(at);
+    let f = at - c;
+    return mix(
+        mix(map_texel(start, c), map_texel(start, c + vec2f(1.0, 0.0)), f.x),
+        mix(map_texel(start, c + vec2f(0.0, 1.0)), map_texel(start, c + 1.0), f.x), f.y);
+}
+
+// Oklab lightness, and both colour axes relative to it, which exposure does not
+// change.
+fn colour_at(id: vec2i) -> vec3f {
+    let last = vec2i(textureDimensions(photo)) - 1;
+    var sum = vec3f(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let near = clamp(id + vec2i(x, y) * 2, vec2i(0), last);
+            sum += textureLoad(photo, near, 0).rgb * f32((2 - abs(x)) * (2 - abs(y)));
+        }
+    }
+    let lms = p.camera_to_lms * (sum / 16.0);
+    let c = sign(lms) * pow(abs(lms), vec3f(1.0 / 3.0));
+    let lab = vec3f(
+        dot(c, vec3f(0.2104542553, 0.7936177850, -0.0040720468)),
+        dot(c, vec3f(1.9779984951, -2.4285922050, 0.4505937099)),
+        dot(c, vec3f(0.0259040371, 0.7827717662, -0.8086757660)));
+    return vec3f(lab.x, lab.yz / max(lab.x, 0.02));
+}
+
+fn covered(part: Part, id: vec2i, place: vec2f) -> f32 {
+    switch part.kind {
+        case 0u: { return brush(part.extra, place); }
+        case 1u: {
+            let along = part.a.zw - part.a.xy;
+            let t = dot(place - part.a.xy, along) / max(dot(along, along), 1e-9);
+            return 1.0 - smoothstep(0.0, 1.0, t);
+        }
+        case 2u: {
+            let away = place - part.a.xy;
+            let turned = vec2f(dot(away, part.b.xy), dot(away, vec2f(-part.b.y, part.b.x)));
+            return 1.0 - smoothstep(part.b.z, 1.0, length(turned / part.a.zw));
+        }
+        case 3u: {
+            // The smooth base ignores noise and still follows edges.
+            let light = exp2(textureLoad(local, id, 0).y);
+            let l = pow(clamp(light, 0.0, 1.0), 1.0 / 3.0);
+            var v = 1.0;
+            if part.a.x > 0.0 { v = smoothstep(part.a.x - part.b.x, part.a.x, l); }
+            if part.a.y < 1.0 { v *= 1.0 - smoothstep(part.a.y, part.a.y + part.b.y, l); }
+            return v;
+        }
+        default: {
+            let c = colour_at(id);
+            var v = 0.0;
+            for (var i = 0u; i < part.extra; i++) {
+                let off = (c - samples[u32(part.a.y) + i].xyz) * vec3f(0.35, 1.0, 1.0);
+                v = max(v, 1.0 - smoothstep(0.45, 1.0, length(off) / part.a.x));
+            }
+            return v;
+        }
+    }
+}
+
+fn cover(mask: Mask, id: vec2i, place: vec2f) -> f32 {
+    var total = 0.0;
+    for (var i = mask.first; i < mask.first + mask.count; i++) {
+        let part = parts[i];
+        var v = covered(part, id, place);
+        if part.inverted == 1u { v = 1.0 - v; }
+        switch part.how {
+            case 0u: { total += v - total * v; }
+            case 1u: { total *= 1.0 - v; }
+            default: { total *= v; }
+        }
+    }
+    if mask.inverted == 1u { return 1.0 - total; }
+    return total;
+}
+
+// PCG hash (Jarzynski and Olano, 2020).
+fn random(cell: vec2u, layer: u32) -> vec4f {
+    var x = vec4u(cell, layer, 7u) * 1664525u + 1013904223u;
+    x.x += x.y * x.w; x.y += x.z * x.x; x.z += x.x * x.y; x.w += x.y * x.z;
+    x ^= x >> vec4u(16u);
+    x.x += x.y * x.w; x.y += x.z * x.x; x.z += x.x * x.y; x.w += x.y * x.z;
+    return vec4f(x) / 4294967296.0;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(covers)) { return; }
+    let h = g.matrix * vec3f(vec2f(id.xy) + 0.5, 1.0);
+    var place = h.xy / max(h.z, 1e-3);
+    if g.lens == 1u {
+        let at = min(length(place) / g.reach, 1.0) * 255.0;
+        let i = min(u32(at), 254u);
+        place *= mix(lens[i], lens[i + 1u], at - f32(i)).y;
+    }
+    for (var layer = 0u; layer * 4u < p.masks; layer++) {
+        var v = vec4f(0.0);
+        for (var i = 0u; i < 4u && layer * 4u + i < p.masks; i++) {
+            v[i] = cover(masks[layer * 4u + i], vec2i(id.xy), place);
+        }
+        // A little noise hides the steps between bytes in wide gradients.
+        // Nothing and everything stay exactly that.
+        v += (random(id.xy, layer) - 0.5) * 0.99 / 255.0;
+        textureStore(covers, id.xy, layer, clamp(v, vec4f(0.0), vec4f(1.0)));
+    }
+}

@@ -11,10 +11,15 @@ struct Params {
     green: vec4f,
     vignette: vec4f,        // amount, midpoint, roundness, feather
     grain: vec4f,           // amount, size in output pixels, roughness, zoom
+    overlay: vec4f,         // the colour and strength of a mask; 0 = white on black
     vignette_highlights: f32,
-    show_mask: u32,         // 1 = show where sharpening applies
+    show: u32,              // 1 = where sharpening applies, 2 = a mask on top
     width: u32,
-    flags: u32,             // 1 = sharpen, 2 = defringe, 4 = convert colours
+    flags: u32,             // 1 = sharpen, 2 = defringe, 4 = convert colours, 8 = dust
+    sharper: f32,           // how much masks can sharpen
+    limit: f32,             // how much dust has to stand out
+    mask: u32,              // which one to show
+    pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -65,7 +70,8 @@ fn blurred_at(x: i32, y: i32, last: vec2i) -> f32 {
     return bitcast<f32>(blurred[u32(clamp(y, 0, last.y)) * p.width + u32(x)].x);
 }
 
-fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
+// How much brighter than its surroundings a pixel is.
+fn stands_out(rgb: vec3f, id: vec2i, last: vec2i) -> f32 {
     var sum = 0.0;
     var weight = 0.0;
     let far = reach();
@@ -74,8 +80,15 @@ fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
         sum += blurred_at(id.x, id.y + i, last) * w;
         weight += w;
     }
-    let here = dot(rgb, p.luma.xyz);
-    var detail = here - sum / weight;
+    return dot(rgb, p.luma.xyz) - sum / weight;
+}
+
+fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
+    var detail = stands_out(rgb, id, last);
+    var amount = p.sharpen.x;
+    if locals.count.x > 0u { amount += local_at(vec2u(id)).balance.w * p.sharper; }
+    // Less than no sharpening softens.
+    if amount < 0.0 { return rgb + detail * max(amount, -1.0); }
     // Low "detail" holds back strong edges, which prevents halos.
     detail /= 1.0 + abs(detail) * mix(28.0, 3.0, p.sharpen.z);
 
@@ -90,8 +103,8 @@ fn sharpened(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
         let limit = p.sharpen.w * p.sharpen.w * 0.30;
         mask = smoothstep(limit * 0.4, limit, length(gradient) / 4.0);
     }
-    if p.show_mask == 1u { return vec3f(mask); }
-    return rgb + detail * p.sharpen.x * mask;
+    if p.show == 1u { return vec3f(mask); }
+    return rgb + detail * amount * mask;
 }
 
 // Coloured edges around bright things: less colour where the hue matches and
@@ -183,9 +196,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     let last = vec2i(textureDimensions(photo)) - 1;
     var rgb = texel.rgb;
+    if (p.flags & 8u) != 0u {
+        let far = abs(stands_out(rgb, vec2i(id.xy), last));
+        textureStore(output, id.xy, vec4f(vec3f(smoothstep(p.limit, p.limit * 2.0, far)), 1.0));
+        return;
+    }
     if (p.flags & 2u) != 0u { rgb = defringed(rgb, vec2i(id.xy), last); }
     if (p.flags & 1u) != 0u { rgb = sharpened(rgb, vec2i(id.xy), last); }
-    if p.show_mask == 1u {
+    if p.show == 1u {
         let shown = select(vec3f(1.0), rgb, (p.flags & 1u) != 0u);
         textureStore(output, id.xy, vec4f(shown, 1.0));
         return;
@@ -197,6 +215,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     rgb = clamp(rgb, vec3f(0.0), vec3f(1.0));
     if (p.flags & 4u) != 0u {
         rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(1.0));
+    }
+    if p.show == 2u {
+        let cover = cover_of(p.mask, id.xy);
+        rgb = select(mix(rgb, p.overlay.rgb, p.overlay.w * cover), vec3f(cover), p.overlay.w == 0.0);
     }
     textureStore(output, id.xy, vec4f(rgb, 1.0));
 }

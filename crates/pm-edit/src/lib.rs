@@ -4,16 +4,25 @@
 mod curve;
 mod geometry;
 mod history;
+mod mask;
 mod patch;
+mod path;
 mod settings;
+mod spot;
 mod warp;
 
 pub use curve::{CurvePoint, STRAIGHT, curve_table, curve_tables, look_up, region_points};
 pub use geometry::{Canvas, Crop, Placement};
 pub use history::{History, HistoryRecord, Snapshot, Step, StepRecord};
+pub use mask::{
+    Combine, Local, LocalSlider, MOST_MASKS, MOST_PARTS, MOST_SAMPLES, MOST_STROKE, Mask, Part,
+    Shape, Stroke,
+};
 pub use patch::{Group, Patch};
+pub use path::{Dab, Path};
 pub use settings::{
     COLOURS, MOST_POINTS, PROCESS_VERSION, PointColour, Profile, Settings, Slider, Upright,
     UprightMode, WhiteBalance,
 };
+pub use spot::{MOST_SPOTS, SPOT_SIZES, Spot, SpotKind};
 pub use warp::{LENS_REACH, LENS_STEPS, LensCurve, Warp, camera_turn};

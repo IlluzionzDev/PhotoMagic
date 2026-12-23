@@ -12,9 +12,11 @@
 
 struct Params {
     offset: vec4f,      // per channel, added before the square root
-    noise: vec4f,       // deviation of brightness, red-green and blue-green here
+    noise: vec4f,       // deviation of brightness, red-green and blue-green here;
+                        // w = how much of this layer is texture
     shrink: vec4f,      // how many deviations to remove from each; w = edge width
-    gain: vec4f,        // x: how much to strengthen this layer of brightness
+    gain: vec4f,        // how much to strengthen this layer of brightness, how much
+                        // of its noise to remove, then both sliders, for masks
     spacing: i32,       // pixels between samples
     first: u32,         // 1 = nothing has been added up yet
     raw: u32,           // 1 = the source still has to be encoded
@@ -69,13 +71,22 @@ fn layer(@builtin(global_invocation_id) id: vec3u) {
     let smoothed = sum / weight;
     let detail = here - smoothed;
     // Removes what is below the limit and hardly touches what is well above.
-    let limit = p.noise.xyz * p.shrink.xyz;
+    var shrink = p.shrink.xyz;
+    var gain = p.gain.x;
+    if locals.count.x > 0u {
+        let at = min(id.xy * select(1u, 2u, p.start > 0u), textureDimensions(covers) - 1u);
+        let more = local_at(at).colour;
+        let texture = clamp(p.gain.z + more.z, -1.0, 1.5);
+        gain = texture * p.noise.w * select(0.9, 1.3, texture > 0.0);
+        shrink.x = 5.0 * pow(clamp(p.gain.w + more.w, 0.0, 1.0), 0.8) * p.gain.y;
+    }
+    let limit = p.noise.xyz * shrink;
     let size = max(abs(detail), vec3f(1e-6));
     var kept = detail * max(vec3f(1.0) - (limit * limit) / (size * size), vec3f(0.0));
     // Strengthening noise would defeat the purpose, so weak detail gets less.
     let strong = kept.x * kept.x;
     let noisy = p.noise.x * p.noise.x * 6.0;
-    kept.x *= 1.0 + p.gain.x * select(strong / (strong + noisy + 1e-9), 1.0, p.gain.x < 0.0);
+    kept.x *= 1.0 + gain * select(strong / (strong + noisy + 1e-9), 1.0, gain < 0.0);
 
     let i = p.start + id.y * p.width + id.x;
     var total = kept - detail;

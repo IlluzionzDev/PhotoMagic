@@ -25,11 +25,13 @@ pub enum Group {
     Vignette,
     Grain,
     Calibration,
+    Masks,
+    Spots,
     Crop,
 }
 
 impl Group {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Profile,
         Self::WhiteBalance,
         Self::Light,
@@ -45,6 +47,8 @@ impl Group {
         Self::Vignette,
         Self::Grain,
         Self::Calibration,
+        Self::Masks,
+        Self::Spots,
         Self::Crop,
     ];
 
@@ -65,6 +69,8 @@ impl Group {
             Self::Vignette => "Vignette",
             Self::Grain => "Grain",
             Self::Calibration => "Calibration",
+            Self::Masks => "Masks",
+            Self::Spots => "Healing and red-eye",
             Self::Crop => "Crop and rotation",
         }
     }
@@ -143,13 +149,15 @@ impl Group {
             Self::Calibration => {
                 &["calibrate_shadows", "calibrate_red", "calibrate_green", "calibrate_blue"]
             }
+            Self::Masks => &["masks"],
+            Self::Spots => &["spots"],
             Self::Crop => &["turns", "crop"],
         }
     }
 
     /// Whether it usually makes sense to carry this over to another photo.
     pub fn suits_other_photos(self) -> bool {
-        !matches!(self, Self::Crop | Self::Transform)
+        !matches!(self, Self::Crop | Self::Transform | Self::Masks | Self::Spots)
     }
 
     fn of(key: &str) -> Option<Self> {
@@ -183,7 +191,7 @@ impl Patch {
         map.retain(|key, _| Group::of(key) != Some(Group::Crop));
         for (key, value) in &mut map {
             let is_curve = key.starts_with("curve") && key != "curve_splits";
-            if is_curve || key == "point_colours" {
+            if is_curve || matches!(key.as_str(), "point_colours" | "masks" | "spots") {
                 continue;
             }
             if let (Value::Array(new), Some(Value::Array(old))) = (&mut *value, old.get(key)) {
@@ -251,8 +259,16 @@ impl Patch {
                         *v = Value::from(v.as_f64().unwrap_or(100.0) * f64::from(amount));
                     }
                 }
+                // The adjustments stay as they are. Each mask has an amount.
+                "masks" => {
+                    for mask in value.as_array_mut().into_iter().flatten() {
+                        if let Some(v) = mask.get_mut("amount") {
+                            *v = Value::from(v.as_f64().unwrap_or(100.0) * f64::from(amount));
+                        }
+                    }
+                }
                 "white_balance" if from.is_null() => {}
-                "upright" | "crop" | "turns" => {}
+                "upright" | "crop" | "turns" | "spots" => {}
                 _ => scale(from, value, amount),
             }
         }
@@ -307,7 +323,7 @@ fn scale_curve(from: &Value, to: &mut Value, amount: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Crop, WhiteBalance};
+    use crate::{Crop, Local, Mask, Shape, WhiteBalance};
 
     #[test]
     fn every_setting_is_in_exactly_one_group() {
@@ -378,6 +394,24 @@ mod tests {
         let full = patch.apply(&base, 1.0);
         assert_eq!((full.mixer_hue[0], full.mixer_hue[3]), (30.0, 50.0));
         assert_eq!(patch.apply(&base, 0.5).mixer_hue[3], 30.0);
+    }
+
+    #[test]
+    fn masks_are_copied_whole_and_scale_by_their_amount() {
+        let gradient = Shape::Linear { from: [0.5, 0.0], to: [0.5, 0.5] };
+        let mask = Mask {
+            parts: vec![gradient.into()],
+            adjust: Local { exposure: -1.0, ..Local::default() },
+            ..Mask::default()
+        };
+        let mut before = Settings { masks: vec![mask.clone(), mask], ..Default::default() };
+        before.masks[1].name = "Second".into();
+        let mut after = before.clone();
+        after.masks[1].adjust.contrast = 20.0;
+        let patch = Patch::difference(&before, &after);
+        assert_eq!(patch.apply(&Settings::default(), 1.0).masks, after.masks);
+        let half = patch.apply(&Settings::default(), 0.5);
+        assert_eq!((half.masks[0].amount, half.masks[0].adjust.exposure), (50.0, -1.0));
     }
 
     #[test]

@@ -1,20 +1,25 @@
-//! Draws a photo in four stages, each of which is only done again when
+//! Draws a photo in five stages, each of which is only done again when
 //! something it depends on has changed. Moving a slider usually repeats just
 //! the last two.
 //!
 //! 1. Geometry: lens, perspective, crop and zoom, in one resampling step.
-//! 2. Noise: noise reduction and texture.
-//! 3. Tone: everything that looks at one pixel at a time.
-//! 4. Effects: sharpening, defringing, vignette, grain and the final colours.
+//! 2. Covers: how much each mask covers each pixel.
+//! 3. Noise: noise reduction and texture.
+//! 4. Tone: everything that looks at one pixel at a time.
+//! 5. Effects: sharpening, defringing, vignette, grain and the final colours.
+//!
+//! The last three add up the adjustments of all masks at each pixel as they go.
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use pm_edit::{LENS_REACH, LENS_STEPS, MOST_POINTS, Placement, Settings, curve_tables};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
+use crate::brush::BrushMaps;
 use crate::color::{self, to_gpu, vec4};
 use crate::develop::view;
 use crate::look::GpuLook;
+use crate::masks::{Locals, Plan};
 use crate::photo::{scaled, unturned};
 use crate::{Develop, DisplaySpace, Gpu, Photo};
 
@@ -27,8 +32,25 @@ pub enum Show {
     WholePhoto,
     /// White where sharpening applies, black where it is held back.
     SharpeningMask,
+    /// The picture, with one of its masks laid over it.
+    Mask(usize, Overlay),
+    /// Small spots stand out in white on black. From 0 to 100, how faint they
+    /// may be.
+    Dust(u8),
     /// Hue, vividness and lightness as numbers.
     Probe,
+}
+
+/// How to show what a mask covers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overlay {
+    #[default]
+    Red,
+    Green,
+    Blue,
+    White,
+    /// Only the mask, without the photo.
+    WhiteOnBlack,
 }
 
 /// Everything that decides what a picture looks like.
@@ -47,14 +69,17 @@ pub struct Scene<'a> {
 pub struct View {
     size: (u32, u32),
     layers: Option<Layers>,
-    /// What the first three stages were last made from.
-    made_from: [Vec<u8>; 3],
+    /// What the first four stages were last made from.
+    made_from: [Vec<u8>; 4],
+    maps: BrushMaps,
 }
 
 struct Layers {
     base: wgpu::TextureView,
     local: wgpu::TextureView,
     toned: wgpu::TextureView,
+    /// Four masks to a layer, if there are any.
+    covers: Option<wgpu::TextureView>,
     /// Only needed for noise reduction and texture.
     smooth: Option<Smooth>,
     /// Sums of layers while reducing noise, then the blur for sharpening.
@@ -75,14 +100,16 @@ impl View {
         // In quarters of a full-size layer.
         let smooth = if layers.smooth.is_some() { 10 } else { 0 };
         let sums = if layers.sums.is_some() { 5 } else { 0 };
-        (12 + smooth + sums) * 2 * u64::from(self.size.0) * u64::from(self.size.1)
+        let covers = layers.covers.as_ref().map_or(0, |c| c.texture().depth_or_array_layers());
+        let area = u64::from(self.size.0) * u64::from(self.size.1);
+        ((12 + smooth + sums) * 2 + u64::from(covers) * 4) * area + self.maps.bytes()
     }
 }
 
 impl Layers {
     fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
         let make = || layer(gpu, size);
-        Self { base: make(), local: make(), toned: make(), smooth: None, sums: None }
+        Self { base: make(), local: make(), toned: make(), covers: None, smooth: None, sums: None }
     }
 
     fn sums(&mut self, gpu: &Gpu, size: (u32, u32)) -> wgpu::Buffer {
@@ -108,8 +135,28 @@ fn layer(gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
     view(&gpu.texture("layer", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
 }
 
+/// Room for how much a number of masks cover, four to a layer.
+fn covers(gpu: &Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("covers"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: Use::TEXTURE_BINDING | Use::STORAGE_BINDING,
+        view_formats: &[],
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
 pub(crate) struct Stages {
     geometry: wgpu::ComputePipeline,
+    pub paint: wgpu::ComputePipeline,
+    masks: wgpu::ComputePipeline,
     layer: wgpu::ComputePipeline,
     halve: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
@@ -118,14 +165,30 @@ pub(crate) struct Stages {
     effects: wgpu::ComputePipeline,
     clamped: wgpu::Sampler,
     around: wgpu::Sampler,
+    /// Stand in when there are no masks.
+    no_covers: wgpu::TextureView,
+    no_maps: wgpu::Buffer,
 }
 
 impl Stages {
     pub fn new(gpu: &Gpu) -> Self {
         let geometry = gpu.shader("geometry", include_str!("shaders/geometry.wgsl"));
-        let noise = gpu.shader("noise", include_str!("shaders/noise.wgsl"));
-        let tone = gpu.shader("tone", include_str!("shaders/tone.wgsl"));
-        let effects = gpu.shader("effects", include_str!("shaders/effects.wgsl"));
+        let brush = gpu.shader("brush", include_str!("shaders/brush.wgsl"));
+        let masks = gpu.shader("masks", include_str!("shaders/masks.wgsl"));
+        macro_rules! with_masks {
+            ($name:literal) => {
+                gpu.shader(
+                    $name,
+                    concat!(
+                        include_str!("shaders/local.wgsl"),
+                        include_str!(concat!("shaders/", $name, ".wgsl"))
+                    ),
+                )
+            };
+        }
+        let noise = with_masks!("noise");
+        let tone = with_masks!("tone");
+        let effects = with_masks!("effects");
         let sampler = |address_mode_u| {
             gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u,
@@ -136,6 +199,8 @@ impl Stages {
         };
         Self {
             geometry: gpu.compute(&geometry, "main"),
+            paint: gpu.compute(&brush, "main"),
+            masks: gpu.compute(&masks, "main"),
             layer: gpu.compute(&noise, "layer"),
             halve: gpu.compute(&noise, "halve"),
             finish: gpu.compute(&noise, "finish"),
@@ -144,6 +209,8 @@ impl Stages {
             effects: gpu.compute(&effects, "main"),
             clamped: sampler(wgpu::AddressMode::ClampToEdge),
             around: sampler(wgpu::AddressMode::Repeat),
+            no_covers: covers(gpu, (1, 1), 1),
+            no_maps: gpu.storage(&[0u32; 4]),
         }
     }
 }
@@ -219,10 +286,15 @@ struct EffectsParams {
     green: [f32; 4],
     vignette: [f32; 4],
     grain: [f32; 4],
+    overlay: [f32; 4],
     vignette_highlights: f32,
-    show_mask: u32,
+    show: u32,
     width: u32,
     flags: u32,
+    sharper: f32,
+    limit: f32,
+    mask: u32,
+    pad: u32,
 }
 
 /// Sliders run from -100 to 100; the shaders work from -1 to 1.
@@ -250,10 +322,10 @@ impl Develop {
         let size = (target.width(), target.height());
         if drawing.size != size || drawing.layers.is_none() {
             // Freed first, so the old and new do not need room at once.
-            *drawing = View { size, ..View::default() };
+            *drawing = View { size, maps: std::mem::take(&mut drawing.maps), ..View::default() };
             drawing.layers = Some(Layers::new(&self.gpu, size));
         }
-        let View { layers: Some(layers), made_from, .. } = drawing else { return };
+        let View { layers: Some(layers), made_from, maps, .. } = drawing else { return };
         let (gpu, stages) = (&self.gpu, &self.stages);
         let Scene { photo, settings, .. } = *scene;
 
@@ -263,9 +335,9 @@ impl Develop {
         let id = photo.id.to_le_bytes();
         let mut again =
             changed(&mut made_from[0], &[&id, bytes_of(&shape.params), cast_slice(&lens)]);
+        let params = gpu.uniform(&shape.params);
+        let lens = gpu.storage(&lens);
         if again {
-            let params = gpu.uniform(&shape.params);
-            let lens = gpu.storage(&lens);
             self.pass(
                 encoder,
                 &stages.geometry,
@@ -284,10 +356,38 @@ impl Develop {
             );
         }
 
-        let noise = noise_layers(photo, settings, shape.scale, size);
-        again |= changed(&mut made_from[1], &[cast_slice(&noise)]);
+        let mut plan = Plan::new(photo, settings, shape.half, scene.show);
+        let strokes: Vec<_> = plan.brushes.iter().map(|b| b.1).collect();
+        let places = maps.update(self, encoder, &strokes, shape.half);
+        for ((part, _), place) in plan.brushes.iter().zip(places) {
+            plan.parts[*part].extra = place;
+        }
+        plan.params.map = [maps.size.0.max(2) as f32, maps.size.1.max(2) as f32];
+        plan.params.map_words = maps.words();
+        let parts = [
+            bytes_of(&plan.params),
+            cast_slice(&plan.masks),
+            cast_slice(&plan.parts),
+            cast_slice(&plan.samples),
+            &maps.version.to_le_bytes(),
+        ];
+        let new_covers = changed(&mut made_from[1], &parts) || again;
+        if plan.is_empty() {
+            layers.covers = None;
+        } else if new_covers {
+            self.cover(encoder, layers, maps, &plan, [&params, &lens], size);
+        }
+        let locals = gpu.uniform(&plan.locals);
+
+        let noise = noise_layers(photo, settings, &plan.locals, shape.scale, size);
+        // Most masks do nothing here, and then moving one is no reason to start
+        // from here again.
+        let masked = plan.locals.texture_and_noise() != [0.0; 2];
+        let masks = if masked { bytes_of(&plan.locals) } else { &[] };
+        again |= changed(&mut made_from[2], &[cast_slice(&noise), masks]);
+        again |= masked && new_covers;
         if again && !noise.is_empty() {
-            self.reduce_noise(encoder, layers, &noise, size);
+            self.reduce_noise(encoder, layers, &noise, &locals, size);
         }
         let clean = match &layers.smooth {
             Some(smooth) if !noise.is_empty() => &smooth.result,
@@ -299,8 +399,9 @@ impl Develop {
         let tone = tone_params(photo, settings, &look, scene.show == Show::Probe);
         let curves = curves(settings, &look);
         let name = settings.profile.as_ref().map_or("", |p| p.name.as_str());
-        let parts = [bytes_of(&tone), cast_slice(&curves), name.as_bytes()];
-        if changed(&mut made_from[2], &parts) || again {
+        let parts = [bytes_of(&tone), cast_slice(&curves), bytes_of(&plan.locals), name.as_bytes()];
+        let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
+        if changed(&mut made_from[3], &parts) || again || new_covers {
             let (params, curves) = (gpu.uniform(&tone), gpu.storage(&curves));
             self.pass(
                 encoder,
@@ -316,6 +417,8 @@ impl Develop {
                     (7, Res::TextureView(&look.hue)),
                     (8, Res::TextureView(&look.look)),
                     (9, Res::TextureView(&layers.toned)),
+                    (20, locals.as_entire_binding()),
+                    (21, Res::TextureView(covers)),
                 ],
                 size,
             );
@@ -329,10 +432,11 @@ impl Develop {
             return;
         }
 
-        let effects = effects_params(photo, scene, shape.scale, size.0);
+        let effects = effects_params(photo, scene, &plan, shape.scale, size.0);
         let params = gpu.uniform(&effects);
+        let covers = covers.clone();
         let sums = layers.sums(gpu, size);
-        if effects.flags & SHARPEN != 0 {
+        if effects.flags & (SHARPEN | DUST) != 0 {
             self.pass(
                 encoder,
                 &stages.blur,
@@ -352,6 +456,52 @@ impl Develop {
                 (1, Res::TextureView(&layers.toned)),
                 (2, sums.as_entire_binding()),
                 (3, Res::TextureView(&view(target))),
+                (20, locals.as_entire_binding()),
+                (21, Res::TextureView(&covers)),
+            ],
+            size,
+        );
+    }
+
+    /// Works out how much each mask covers each pixel.
+    fn cover(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        layers: &mut Layers,
+        maps: &BrushMaps,
+        plan: &Plan<'_>,
+        [geometry, lens]: [&wgpu::Buffer; 2],
+        size: (u32, u32),
+    ) {
+        let (gpu, stages) = (&self.gpu, &self.stages);
+        let count = plan.layers();
+        let fits = |c: &wgpu::TextureView| c.texture().depth_or_array_layers() == count;
+        if !layers.covers.as_ref().is_some_and(fits) {
+            layers.covers = None;
+        }
+        let output = layers.covers.get_or_insert_with(|| covers(gpu, size, count));
+        let params = gpu.uniform(&plan.params);
+        let masks = gpu.storage(&plan.masks);
+        // A buffer cannot be empty.
+        let some = |empty: bool| if empty { &[0u32; 12][..] } else { &[] };
+        let parts = gpu.storage(&[cast_slice(&plan.parts), some(plan.parts.is_empty())].concat());
+        let samples =
+            gpu.storage(&[cast_slice(&plan.samples), some(plan.samples.is_empty())].concat());
+        let maps = maps.buffer.as_ref().unwrap_or(&stages.no_maps);
+        self.pass(
+            encoder,
+            &stages.masks,
+            &[
+                (0, geometry.as_entire_binding()),
+                (1, lens.as_entire_binding()),
+                (2, Res::TextureView(&layers.base)),
+                (3, Res::TextureView(&layers.local)),
+                (4, params.as_entire_binding()),
+                (5, masks.as_entire_binding()),
+                (6, parts.as_entire_binding()),
+                (7, samples.as_entire_binding()),
+                (8, maps.as_entire_binding()),
+                (9, Res::TextureView(output)),
             ],
             size,
         );
@@ -362,6 +512,7 @@ impl Develop {
         encoder: &mut wgpu::CommandEncoder,
         layers: &mut Layers,
         noise: &[NoiseParams],
+        locals: &wgpu::Buffer,
         size: (u32, u32),
     ) {
         let (gpu, stages) = (&self.gpu, &self.stages);
@@ -378,6 +529,9 @@ impl Develop {
         let source = |t| (1, Res::TextureView(t));
         let output = |t| (2, Res::TextureView(t));
         let sums = (3, sums.as_entire_binding());
+        let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
+        let locals = (20, locals.as_entire_binding());
+        let covers = (21, Res::TextureView(covers));
         let mut last = &layers.base;
         let mut at_half = false;
         for step in noise {
@@ -391,7 +545,8 @@ impl Develop {
             let params = (0, params.as_entire_binding());
             let pair = if is_half { small } else { full };
             let next = if std::ptr::eq(last, pair[0]) { pair[1] } else { pair[0] };
-            let entries = [params, source(last), output(next), sums.clone()];
+            let entries =
+                [params, source(last), output(next), sums.clone(), locals.clone(), covers.clone()];
             self.pass(encoder, &stages.layer, &entries, if is_half { half } else { size });
             last = next;
         }
@@ -410,6 +565,8 @@ struct Shape {
     scale: f32,
     /// Read the full-resolution image.
     detail: bool,
+    /// Half the photo's size, in half diagonals.
+    half: [f64; 2],
 }
 
 impl Shape {
@@ -451,7 +608,7 @@ impl Shape {
             lens: u32::from(warp.lens.is_some()),
             reach: LENS_REACH,
         };
-        Self { params, curve: warp.lens, scale, detail }
+        Self { params, scale, detail, half: warp.half(), curve: warp.lens }
     }
 
     fn lens(&self) -> Vec<[f32; 4]> {
@@ -469,6 +626,7 @@ const IN_LAYER_SMALL: [f32; 7] = [0.80, 0.273, 0.12, 0.058, 0.029, 0.0145, 0.007
 fn noise_layers(
     photo: &Photo,
     settings: &Settings,
+    locals: &Locals,
     scale: f32,
     size: (u32, u32),
 ) -> Vec<NoiseParams> {
@@ -496,7 +654,10 @@ fn noise_layers(
         colour = 0.0;
     }
     let texture = unit(settings.texture);
-    if light == 0.0 && colour == 0.0 && texture == 0.0 {
+    // The most that masks may add, anywhere.
+    let [more_texture, more_noise] = locals.texture_and_noise();
+    let any = light != 0.0 || colour != 0.0 || texture != 0.0;
+    if !any && more_texture == 0.0 && more_noise == 0.0 {
         return Vec::new();
     }
 
@@ -515,18 +676,23 @@ fn noise_layers(
         let noise = whole.map(|v| v * share);
 
         let off = ((holds * relative).log2() - 1.6) / 1.1;
-        let strengthen = texture * (-off * off).exp() * if texture > 0.0 { 1.3 } else { 0.9 };
+        let bell = (-off * off).exp();
+        let strengthen = texture * bell * if texture > 0.0 { 1.3 } else { 0.9 };
         let mut limits = [0.0f32; 3];
+        let mut removes = 0.0;
         if holds <= 16.0 {
             let fine = 1.3 - 0.6 * unit(settings.noise_detail);
             let coarse = if holds >= 4.0 { 0.7 * unit(settings.noise_contrast) } else { 0.0 };
-            limits[0] = light * fine * (1.0 - coarse);
+            removes = fine * (1.0 - coarse);
+            limits[0] = light * removes;
         }
         if holds <= colour_reach {
             limits[1] = colour * (1.3 - 0.6 * unit(settings.noise_colour_detail));
             limits[2] = limits[1];
         }
-        if i > 0 && limits == [0.0; 3] && strengthen.abs() < 0.02 {
+        let strongest = strengthen.abs().max((texture.abs() + more_texture) * bell);
+        let idle = limits == [0.0; 3] && more_noise * removes == 0.0;
+        if i > 0 && idle && strongest < 0.02 {
             // Coarser layers have nothing to do either, but finer ones may.
             if holds * relative > 4.0 {
                 break;
@@ -538,9 +704,9 @@ fn noise_layers(
         let first = layers.last().is_none_or(|l| (l.start > 0) != is_half);
         layers.push(NoiseParams {
             offset,
-            noise: [noise[0], noise[1], noise[2], 0.0],
+            noise: [noise[0], noise[1], noise[2], bell],
             shrink: [limits[0], limits[1], limits[2], 1.0 / (edge * edge)],
-            gain: [strengthen, 0.0, 0.0, 0.0],
+            gain: [strengthen, removes, texture, unit(settings.noise_luminance)],
             spacing: if is_half { (spacing / 2.0).round() } else { spacing } as i32,
             first: u32::from(first),
             raw: u32::from(i == 0),
@@ -657,8 +823,15 @@ fn curves(settings: &Settings, look: &GpuLook) -> Vec<[f32; 4]> {
 const SHARPEN: u32 = 1;
 const DEFRINGE: u32 = 2;
 const CONVERT: u32 = 4;
+const DUST: u32 = 8;
 
-fn effects_params(photo: &Photo, scene: &Scene<'_>, scale: f32, width: u32) -> EffectsParams {
+fn effects_params(
+    photo: &Photo,
+    scene: &Scene<'_>,
+    plan: &Plan<'_>,
+    scale: f32,
+    width: u32,
+) -> EffectsParams {
     let Scene { settings, placement, space, show, .. } = scene;
     let zoom = 1.0 / scale;
     let (w, h) = photo.size(0);
@@ -669,16 +842,25 @@ fn effects_params(photo: &Photo, scene: &Scene<'_>, scale: f32, width: u32) -> E
     // rather than appearing at one particular zoom.
     let visible = ((zoom - 0.4) / 0.6).clamp(0.0, 1.0);
     let amount = unit(settings.sharpen_amount) * 1.7 * visible;
-    let spread = (settings.sharpen_radius * 0.8 * zoom.max(0.5)).clamp(0.35, 9.0);
+    let mut spread = (settings.sharpen_radius * 0.8 * zoom.max(0.5)).clamp(0.35, 9.0);
     let fringe = |amount: f32, hues: [f32; 2], start: f32| {
         let [low, high] = hues.map(|h| (start + h * 1.2).to_radians());
         [amount / 20.0, low, high, 0.0]
     };
     let mut flags = 0;
-    if mask || amount > 0.0 {
+    if mask || amount > 0.0 || (plan.locals.sharpens() && visible > 0.0) {
         flags |= SHARPEN;
     }
-    if !mask && (settings.defringe_purple > 0.0 || settings.defringe_green > 0.0) {
+    let mut limit = 0.0;
+    if let Show::Dust(faint) = *show {
+        flags = DUST;
+        spread = 3.0;
+        limit = 0.05 * (-3.2 * f32::from(faint.min(100)) / 100.0).exp();
+    }
+    if flags & DUST == 0
+        && !mask
+        && (settings.defringe_purple > 0.0 || settings.defringe_green > 0.0)
+    {
         flags |= DEFRINGE;
     }
     if *space != DisplaySpace::DisplayP3 {
@@ -708,9 +890,21 @@ fn effects_params(photo: &Photo, scene: &Scene<'_>, scale: f32, width: u32) -> E
             unit(settings.grain_roughness),
             zoom,
         ],
+        overlay: match *show {
+            Show::Mask(_, overlay) => overlay.colour(),
+            _ => [0.0; 4],
+        },
         vignette_highlights: unit(settings.vignette_highlights),
-        show_mask: u32::from(mask),
+        show: match (mask, plan.shown) {
+            (true, _) => 1,
+            (_, Some(_)) => 2,
+            _ => 0,
+        },
         width,
         flags,
+        sharper: 1.2 * visible,
+        limit,
+        mask: plan.shown.unwrap_or_default(),
+        pad: 0,
     }
 }

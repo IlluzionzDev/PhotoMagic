@@ -1,11 +1,13 @@
 //! The GPU image engine. It knows nothing about the interface.
 
+mod brush;
 pub mod color;
 mod develop;
 mod gpu;
 mod grid;
 mod histogram;
 mod look;
+mod masks;
 mod measure;
 mod memory;
 mod photo;
@@ -23,7 +25,7 @@ pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use photo::{Photo, PreviewImage};
 pub use present::{Clipping, DisplaySpace, Presenter, Strip, Warnings, choose_surface};
 pub use still::{Still, StillRenderer};
-pub use view::{Scene, Show, View};
+pub use view::{Overlay, Scene, Show, View};
 
 /// Every view renders into this format before the final display pass.
 pub const PHOTO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;

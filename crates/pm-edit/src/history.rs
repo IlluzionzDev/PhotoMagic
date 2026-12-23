@@ -10,6 +10,16 @@ pub struct Step {
     /// The new value, where there is one to show.
     pub detail: String,
     pub settings: Settings,
+    /// What is different from the step before, ready to be saved. Working this
+    /// out for hundreds of steps would take too long each time.
+    changes: Map<String, Value>,
+}
+
+impl Step {
+    fn new(label: &str, detail: &str, settings: Settings, before: &Settings) -> Self {
+        let changes = changes(before, &settings);
+        Self { label: label.into(), detail: detail.into(), settings, changes }
+    }
 }
 
 /// One photo's settings and every step that led to them. A drag changes `now`
@@ -34,7 +44,7 @@ impl Default for History {
 
 impl History {
     pub fn new(label: &str, settings: Settings) -> Self {
-        let first = Step { label: label.into(), detail: String::new(), settings: settings.clone() };
+        let first = Step::new(label, "", settings.clone(), &Settings::default());
         Self { now: settings, steps: vec![first], at: 0 }
     }
 
@@ -63,18 +73,28 @@ impl History {
         }
         let is_last = self.at + 1 == self.steps.len();
         self.steps.truncate(self.at + 1);
-        let step = Step { label: label.into(), detail: detail.into(), settings: self.now.clone() };
         if merge && is_last && self.at > 0 && self.steps[self.at].label == label {
-            self.steps[self.at] = step;
-        } else {
-            self.steps.push(step);
+            self.steps.pop();
         }
+        let step =
+            Step::new(label, detail, self.now.clone(), &self.steps[self.steps.len() - 1].settings);
+        self.steps.push(step);
         if self.steps.len() > LIMIT {
             // The start stays, so it is always possible to go right back.
             self.steps.remove(1);
+            self.compare(1);
         }
         self.at = self.steps.len() - 1;
         true
+    }
+
+    /// Works out again what a step changed, after the one before it did.
+    fn compare(&mut self, at: usize) {
+        if at < self.steps.len() {
+            let start = Settings::default();
+            let before = at.checked_sub(1).map_or(&start, |i| &self.steps[i].settings);
+            self.steps[at].changes = changes(before, &self.steps[at].settings);
+        }
     }
 
     /// Fills in something about the current step without making a new one, such
@@ -82,6 +102,8 @@ impl History {
     pub fn amend(&mut self, change: impl Fn(&mut Settings)) {
         change(&mut self.now);
         change(&mut self.steps[self.at].settings);
+        self.compare(self.at);
+        self.compare(self.at + 1);
     }
 
     /// Drops changes that were never committed.
@@ -109,11 +131,10 @@ impl History {
 
     /// A compact form for a file: each step holds only what it changed.
     pub fn to_record(&self) -> HistoryRecord {
-        let mut before = Settings::default();
-        let steps = self.steps.iter().map(|step| {
-            let changes = step.settings.changes_from(&before);
-            before = step.settings.clone();
-            StepRecord { label: step.label.clone(), detail: step.detail.clone(), changes }
+        let steps = self.steps.iter().map(|step| StepRecord {
+            label: step.label.clone(),
+            detail: step.detail.clone(),
+            changes: step.changes.clone(),
         });
         HistoryRecord { at: self.at, steps: steps.collect() }
     }
@@ -126,13 +147,93 @@ impl History {
             .steps
             .iter()
             .map(|step| {
-                settings = settings.with(&step.changes);
-                let settings = settings.clone();
-                Step { label: step.label.clone(), detail: step.detail.clone(), settings }
+                let before = settings.to_map();
+                let whole = |(key, value): (&String, &Value)| {
+                    let mut value = value.clone();
+                    if let Some(before) = before.get(key).filter(|_| REPEATS.contains(&&**key)) {
+                        write_out(&mut value, before);
+                    }
+                    (key.clone(), value)
+                };
+                settings = settings.with(&step.changes.iter().map(whole).collect());
+                Step {
+                    label: step.label.clone(),
+                    detail: step.detail.clone(),
+                    settings: settings.clone(),
+                    changes: step.changes.clone(),
+                }
             })
             .collect();
         let shown = steps.get(record.at)?;
         (shown.settings == *now).then(|| Self { now: now.clone(), at: record.at, steps })
+    }
+}
+
+/// Settings that are long lists, of which a step usually changes one item.
+const REPEATS: [&str; 2] = ["masks", "spots"];
+
+fn changes(before: &Settings, after: &Settings) -> Map<String, Value> {
+    let mut changes = after.changes_from(before);
+    if REPEATS.iter().any(|key| changes.contains_key(*key)) {
+        let before = before.to_map();
+        for key in REPEATS {
+            if let (Some(new), Some(old)) = (changes.get_mut(key), before.get(key)) {
+                shorten(new, old);
+            }
+        }
+    }
+    changes
+}
+
+/// Replaces every item of a list that was there before by its place in the old
+/// list. Only lists of objects are treated this way, so a number in one can
+/// mean nothing else.
+fn shorten(new: &mut Value, old: &Value) {
+    match (new, old) {
+        (Value::Array(new), Value::Array(old)) if new.iter().all(Value::is_object) => {
+            for (i, item) in new.iter_mut().enumerate() {
+                let same = Some(i).filter(|i| old.get(*i) == Some(item));
+                match same.or_else(|| old.iter().position(|o| o == item)) {
+                    Some(at) => *item = Value::from(at),
+                    None => {
+                        if let Some(old) = old.get(i) {
+                            shorten(item, old);
+                        }
+                    }
+                }
+            }
+        }
+        (Value::Object(new), Value::Object(old)) => {
+            for (key, value) in new {
+                if let Some(old) = old.get(key) {
+                    shorten(value, old);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The opposite of [`shorten`].
+fn write_out(new: &mut Value, old: &Value) {
+    match (new, old) {
+        (Value::Array(new), Value::Array(old)) if old.iter().all(Value::is_object) => {
+            for (i, item) in new.iter_mut().enumerate() {
+                if let Some(same) = item.as_u64().and_then(|at| old.get(at as usize)) {
+                    *item = same.clone();
+                } else if let Some(old) = old.get(i) {
+                    write_out(item, old);
+                }
+            }
+        }
+        (Value::Object(new), Value::Object(old)) => {
+            for (key, value) in new {
+                if let Some(old) = old.get(key) {
+                    write_out(value, old);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -161,6 +262,7 @@ pub struct Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Dab, Mask, Path, Shape, Spot, Stroke};
 
     fn change(history: &mut History, exposure: f32, label: &str, merge: bool) {
         history.now.exposure = exposure;
@@ -244,5 +346,47 @@ mod tests {
         assert_eq!(History::from_record(&record, &h.now), Some(h.clone()));
         assert_eq!(History::from_record(&record, &Settings::default()), None);
         assert_eq!(History::from_record(&HistoryRecord::default(), &h.now), None);
+    }
+
+    /// Painting is hundreds of steps that each add a little to a long list.
+    #[test]
+    fn a_long_session_of_painting_is_saved_without_repeating_itself() {
+        let mut h = History::default();
+        let stroke = |i: u32| {
+            let dab = |j: u32| Dab::new([j as f32 / 60.0, i as f32 / 200.0], 1.0 - 0.01 * j as f32);
+            Stroke { path: (0..50).map(dab).collect(), ..Stroke::default() }
+        };
+        let brush = Shape::Brush { strokes: Vec::new() };
+        let gradient = Shape::Linear { from: [0.5, 0.2], to: [0.5, 0.6] };
+        h.now.masks = vec![
+            Mask { name: "Sky".into(), parts: vec![gradient.into()], ..Mask::default() },
+            Mask { name: "Face".into(), parts: vec![brush.into()], ..Mask::default() },
+        ];
+        h.commit("Mask", "", false);
+        for i in 0..200 {
+            let Shape::Brush { strokes } = &mut h.now.masks[1].parts[0].shape else { panic!() };
+            strokes.push(stroke(i));
+            assert!(h.commit("Brush", "", false));
+        }
+        h.now.masks[0].adjust.exposure = -1.0;
+        h.commit("Exposure", "-1", false);
+        // Taking one out moves the rest up.
+        h.now.masks.remove(0);
+        h.commit("Delete mask", "", false);
+        h.now.spots = (0..3)
+            .map(|i| Spot { path: Path::point([0.1 * i as f32, 0.5]), ..Spot::default() })
+            .collect();
+        h.commit("Heal", "", false);
+        h.now.spots.remove(1);
+        h.commit("Delete spot", "", false);
+
+        let text = serde_json::to_string(&h.to_record()).unwrap();
+        let strokes = serde_json::to_string(&h.now.masks).unwrap().len();
+        assert!(text.len() < 5 * strokes, "{} for {strokes}", text.len());
+        let record = serde_json::from_str(&text).unwrap();
+        assert_eq!(History::from_record(&record, &h.now), Some(h.clone()));
+        h.undo();
+        h.amend(|s| s.exposure = 1.0);
+        assert_eq!(History::from_record(&h.to_record(), &h.now), Some(h));
     }
 }
