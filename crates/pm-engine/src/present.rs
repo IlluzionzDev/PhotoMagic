@@ -61,10 +61,20 @@ struct Params {
 pub struct Warnings {
     pub highlights: bool,
     pub shadows: bool,
+    /// Shows nothing but one kind of clipping, while adjusting it.
+    pub only: Option<Clipping>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clipping {
+    Highlights,
+    Shadows,
 }
 
 /// Draws the photo and the interface into the window in one pass.
 pub struct Presenter {
+    /// Brightness of the grey around the photo.
+    pub surround: f32,
     gpu: Gpu,
     display: DisplaySpace,
     pipeline: wgpu::RenderPipeline,
@@ -95,7 +105,13 @@ impl Presenter {
             multiview_mask: None,
             cache: None,
         });
-        Self { params: gpu.uniform(&Params::zeroed()), pipeline, display, gpu: gpu.clone() }
+        Self {
+            surround: 0.115,
+            params: gpu.uniform(&Params::zeroed()),
+            pipeline,
+            display,
+            gpu: gpu.clone(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -114,11 +130,15 @@ impl Presenter {
             bytemuck::bytes_of(&Params {
                 ui_to_display: to_gpu(&self.display.srgb_to_display()),
                 photo_rect,
-                surround: [0.115, 0.115, 0.115, 1.0],
+                surround: [self.surround, self.surround, self.surround, 1.0],
                 warnings: [
                     f32::from(u8::from(warnings.highlights)),
                     f32::from(u8::from(warnings.shadows)),
-                    0.0,
+                    match warnings.only {
+                        None => 0.0,
+                        Some(Clipping::Highlights) => 1.0,
+                        Some(Clipping::Shadows) => 2.0,
+                    },
                     0.0,
                 ],
             }),

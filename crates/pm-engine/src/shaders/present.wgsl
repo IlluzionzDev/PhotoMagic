@@ -4,7 +4,7 @@ struct Params {
     ui_to_display: mat3x3f,
     photo_rect: vec4f,       // x, y, width, height in window pixels
     surround: vec4f,
-    warnings: vec4f,         // mark clipped highlights, mark clipped shadows
+    warnings: vec4f,         // mark clipped highlights, mark clipped shadows, only show 1 or 2
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -31,7 +31,11 @@ fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
     if all(local >= vec2f(0.0)) && all(local < p.photo_rect.zw) {
         let c = textureLoad(photo, vec2u(local), 0);
         colour = mix(colour, c.rgb, c.a);
-        if c.a > 0.0 {
+        if c.a > 0.0 && p.warnings.z == 1.0 {
+            colour = select(vec3f(0.0), vec3f(1.0), c.rgb >= vec3f(0.999));
+        } else if c.a > 0.0 && p.warnings.z == 2.0 {
+            colour = select(vec3f(1.0), vec3f(0.0), c.rgb <= vec3f(0.002));
+        } else if c.a > 0.0 {
             if p.warnings.x > 0.0 && any(c.rgb >= vec3f(0.999)) { colour = vec3f(0.95, 0.15, 0.12); }
             if p.warnings.y > 0.0 && all(c.rgb <= vec3f(0.002)) { colour = vec3f(0.15, 0.35, 1.0); }
         }

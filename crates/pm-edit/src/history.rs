@@ -77,6 +77,13 @@ impl History {
         true
     }
 
+    /// Fills in something about the current step without making a new one, such
+    /// as angles measured after a photo has loaded.
+    pub fn amend(&mut self, change: impl Fn(&mut Settings)) {
+        change(&mut self.now);
+        change(&mut self.steps[self.at].settings);
+    }
+
     /// Drops changes that were never committed.
     pub fn cancel(&mut self) {
         self.now = self.committed().clone();

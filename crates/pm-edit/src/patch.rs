@@ -174,6 +174,32 @@ impl Patch {
         Self(map)
     }
 
+    /// What changed between two edits, for repeating it on other photos. Only the
+    /// colours, wheels and so on that moved are included.
+    pub fn difference(before: &Settings, after: &Settings) -> Self {
+        let old = before.to_map();
+        let mut map = after.changes_from(before);
+        // Where a crop belongs differs from photo to photo.
+        map.retain(|key, _| Group::of(key) != Some(Group::Crop));
+        for (key, value) in &mut map {
+            let is_curve = key.starts_with("curve") && key != "curve_splits";
+            if is_curve || key == "point_colours" {
+                continue;
+            }
+            if let (Value::Array(new), Some(Value::Array(old))) = (&mut *value, old.get(key)) {
+                for (new, old) in new.iter_mut().zip(old) {
+                    if new == old {
+                        *new = Value::Null;
+                    }
+                }
+            }
+            if key == "upright" {
+                value["angles"] = Value::Null;
+            }
+        }
+        Self(map)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -352,5 +378,18 @@ mod tests {
         let full = patch.apply(&base, 1.0);
         assert_eq!((full.mixer_hue[0], full.mixer_hue[3]), (30.0, 50.0));
         assert_eq!(patch.apply(&base, 0.5).mixer_hue[3], 30.0);
+    }
+
+    #[test]
+    fn a_difference_repeats_only_what_moved() {
+        let before = Settings { exposure: 1.0, contrast: 5.0, ..Default::default() };
+        let mut after = Settings { exposure: 2.0, turns: 1, ..before.clone() };
+        after.mixer_hue[2] = 30.0;
+        let patch = Patch::difference(&before, &after);
+        let mut other = Settings { contrast: -20.0, ..Default::default() };
+        other.mixer_hue[5] = -7.0;
+        let result = patch.apply(&other, 1.0);
+        assert_eq!((result.exposure, result.contrast, result.turns), (2.0, -20.0, 0));
+        assert_eq!((result.mixer_hue[2], result.mixer_hue[5]), (30.0, -7.0));
     }
 }

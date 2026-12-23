@@ -242,6 +242,28 @@ pub(crate) fn vec4(v: [f64; 3]) -> [f32; 4] {
     [v[0] as f32, v[1] as f32, v[2] as f32, 0.0]
 }
 
+/// An sRGB colour, as shown in the interface, from OkLCh (Björn Ottosson, 2020).
+/// The hue is in degrees.
+pub fn oklch_to_srgb([lightness, chroma, hue]: [f32; 3]) -> [f32; 3] {
+    let (sin, cos) = hue.to_radians().sin_cos();
+    let (a, b) = (chroma * cos, chroma * sin);
+    let lms = [
+        lightness + 0.396_337_78 * a + 0.215_803_76 * b,
+        lightness - 0.105_561_346 * a - 0.063_854_17 * b,
+        lightness - 0.089_484_18 * a - 1.291_485_5 * b,
+    ]
+    .map(|v| v * v * v);
+    [
+        [4.076_741_7, -3.307_711_6, 0.230_969_94],
+        [-1.268_438, 2.609_757_4, -0.341_319_4],
+        [-0.004_196_086_3, -0.703_418_6, 1.707_614_7],
+    ]
+    .map(|row: [f32; 3]| {
+        let v = row.iter().zip(lms).map(|(m, v)| m * v).sum::<f32>().clamp(0.0, 1.0);
+        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +335,17 @@ mod tests {
     fn camera_white_maps_to_working_white() {
         let m = camera_to_work(&CANON);
         close(apply(&m, [1.0; 3]), [1.0; 3], 1e-9);
+    }
+
+    #[test]
+    fn oklch_gives_the_published_colours() {
+        for (lch, rgb) in [
+            ([1.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+            ([0.627_96, 0.257_68, 29.234], [1.0, 0.0, 0.0]),
+            ([0.452_01, 0.313_21, 264.052], [0.0, 0.0, 1.0]),
+        ] {
+            let got = oklch_to_srgb(lch);
+            assert!((0..3).all(|c| (got[c] - rgb[c]).abs() < 0.01), "{lch:?} gave {got:?}");
+        }
     }
 }

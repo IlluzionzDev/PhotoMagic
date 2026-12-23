@@ -16,17 +16,19 @@ pub struct GridLayout {
     pub columns: usize,
     pub cell: (f32, f32),
     pub gap: f32,
+    /// Room for a name under each cell.
+    pub caption: f32,
 }
 
 impl GridLayout {
     pub fn new(view_width: f32, target_cell: f32, gap: f32) -> Self {
         let columns = (((view_width - gap) / (target_cell + gap)) as usize).max(1);
         let width = (view_width - gap * (columns + 1) as f32) / columns as f32;
-        Self { columns, cell: (width, (width * 2.0 / 3.0).round()), gap }
+        Self { columns, cell: (width, (width * 2.0 / 3.0).round()), gap, caption: 0.0 }
     }
 
     fn row_height(&self) -> f32 {
-        self.cell.1 + self.gap
+        self.cell.1 + self.caption + self.gap
     }
 
     pub fn content_height(&self, count: usize) -> f32 {
@@ -59,7 +61,8 @@ impl GridLayout {
         [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height]
     }
 
-    fn rect(&self, index: usize) -> [f32; 4] {
+    /// Left, top, width and height, before scrolling.
+    pub fn rect(&self, index: usize) -> [f32; 4] {
         let (row, column) = (index / self.columns, index % self.columns);
         [
             self.gap + column as f32 * (self.cell.0 + self.gap),
@@ -122,6 +125,15 @@ impl Slots {
         self.last_seen[layer] = self.clock;
         Some(layer as u32)
     }
+}
+
+/// How a cell in the grid stands out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    pub current: bool,
+    /// One of several chosen photos.
+    pub selected: bool,
+    pub edited: bool,
 }
 
 /// Draws any number of thumbnails from a fixed amount of GPU memory. The least
@@ -264,8 +276,7 @@ impl ThumbnailGrid {
         encoder: &mut wgpu::CommandEncoder,
         layout: &GridLayout,
         count: usize,
-        selected: Option<usize>,
-        edited: &dyn Fn(usize) -> bool,
+        mark: &dyn Fn(usize) -> Mark,
         scroll: f32,
         target: &wgpu::TextureView,
         size: (u32, u32),
@@ -284,7 +295,10 @@ impl ThumbnailGrid {
                         None => layout.rect(index),
                     },
                     layer: layer.unwrap_or(NOT_LOADED),
-                    state: u32::from(selected == Some(index)) | u32::from(edited(index)) << 1,
+                    state: {
+                        let Mark { current, selected, edited } = mark(index);
+                        u32::from(current) | u32::from(edited) << 1 | u32::from(selected) << 2
+                    },
                 }
             })
             .collect();

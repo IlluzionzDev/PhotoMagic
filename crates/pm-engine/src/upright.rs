@@ -89,9 +89,9 @@ pub(crate) fn solve(
             .filter(|(line, lean)| line.upright && lean.abs() < 1.5f64.to_radians());
         let uprights: f64 = lines.iter().filter(|l| l.upright).map(|l| l.weight).sum();
         let agree: f64 = agree.map(|(line, _)| line.weight).sum();
-        if agree * total < 0.8 || agree < 0.5 * uprights {
-            angles = fit(&lines, [never, never, hold[2]], focal, false);
-        }
+        let sure = agree * total >= 0.8 && agree >= 0.5 * uprights;
+        let hold = if sure { [0.002, 0.02, 0.002] } else { [never, never, hold[2]] };
+        angles = fit(&lines, hold, focal, false);
     }
     if angles.iter().any(|a| !a.is_finite() || a.abs() > 40.0) {
         return [0.0; 3];

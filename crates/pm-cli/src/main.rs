@@ -9,7 +9,7 @@ use half::f16;
 use pm_catalog::{EditStore, PhotoId, data_folder};
 use pm_edit::{Crop, Placement, Profile, Settings, WhiteBalance};
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Photo, Scene, Show, Still,
+    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
     StillRenderer, THUMB, ThumbnailGrid, View,
 };
 use pm_export::{ColourSpace, ExportOptions, encode, export};
@@ -529,8 +529,7 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::TextureView, size: (u32, u32)) {
             &mut encoder,
             &layout,
             COUNT,
-            Some(3),
-            &|i| i % 7 == 0,
+            &|i| Mark { current: i == 3, selected: false, edited: i % 7 == 0 },
             scroll,
             target,
             size,

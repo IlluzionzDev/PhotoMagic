@@ -211,6 +211,17 @@ impl Warp {
         ]
     }
 
+    /// From pixels of the original photo to pixels of the corrected one, for
+    /// corrections as gentle as a lens needs.
+    pub fn shown_at(&self, source: [f32; 2]) -> [f32; 2] {
+        let mut at = source;
+        for _ in 0..30 {
+            let landed = self.to_source(at);
+            at = [at[0] + source[0] - landed[0], at[1] + source[1] - landed[1]];
+        }
+        at
+    }
+
     /// From pixels of the corrected photo, before the lens, given an affine map
     /// from some output to those pixels.
     pub fn after(&self, output_to_photo: [[f64; 3]; 2]) -> Mat3 {
@@ -317,5 +328,15 @@ mod tests {
         let warp = Warp::new(&settings, SIZE, None, None);
         let width = |y: f32| warp.to_source([5000.0, y])[0] - warp.to_source([1000.0, y])[0];
         assert!(width(100.0) < width(3900.0) * 0.8, "{} {}", width(100.0), width(3900.0));
+    }
+
+    #[test]
+    fn a_lens_correction_can_be_followed_backwards() {
+        let settings = Settings { distortion: 30.0, ..Settings::untouched() };
+        let warp = Warp::new(&settings, (6000, 4000), None, None);
+        for source in [[3000.0, 2000.0], [700.0, 3500.0], [5600.0, 300.0]] {
+            let back = warp.to_source(warp.shown_at(source));
+            assert!((0..2).all(|i| (back[i] - source[i]).abs() < 0.1), "{source:?} {back:?}");
+        }
     }
 }

@@ -4,7 +4,7 @@ struct Params { srgb_to_display: mat3x3f, size: vec2f, scroll: f32, corner: f32 
 struct Cell {
     @location(0) rect: vec4f,    // x, y, width, height in pixels, before scrolling
     @location(1) layer: u32,     // atlas layer, or NONE while loading
-    @location(2) state: u32,     // bit 0: selected, bit 1: edited
+    @location(2) state: u32,     // bit 0: current, bit 1: edited, bit 2: selected
 }
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -56,7 +56,9 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         colour = mix(colour, vec3f(0.08), clamp(9.5 - distance_in, 0.0, 1.0));
         colour = mix(colour, vec3f(0.95), clamp(6.5 - distance_in, 0.0, 1.0));
     }
-    if (in.state & 1u) == 1u && edge > -3.0 { colour = vec3f(0.95); }
+    if (in.state & 5u) != 0u && edge > -3.0 {
+        colour = select(vec3f(0.6), vec3f(0.95), (in.state & 1u) == 1u);
+    }
     let alpha = clamp(0.5 - edge, 0.0, 1.0);
     return vec4f(colour, alpha);
 }

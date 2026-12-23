@@ -224,6 +224,19 @@ impl Photo {
         Warp::new(settings, self.size(0), self.focal(), lens.as_deref())
     }
 
+    /// Lens corrections alone, for drawing lines on the photo. Moving between the
+    /// photo as shown and as stored then does not depend on the lines.
+    pub fn lens_warp(&self, settings: &Settings) -> Warp {
+        let blank = Settings::untouched();
+        self.warp(&Settings {
+            lens_corrections: settings.lens_corrections,
+            lens: settings.lens.clone(),
+            lens_distortion: settings.lens_distortion,
+            distortion: settings.distortion,
+            ..blank
+        })
+    }
+
     /// Exposure and the other light sliders, set from what is in the photo.
     pub fn auto_light(&self, settings: &Settings) -> Settings {
         self.measured.auto_light(settings)
