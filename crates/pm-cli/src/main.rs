@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
-use pm_catalog::{EditReader, data_folder};
+use pm_catalog::{EditReader, data_folder, smart_copy};
 use pm_edit::{Crop, Patch, Placement, Profile, Settings, WhiteBalance};
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
@@ -253,11 +253,40 @@ fn everything(size: (u32, u32)) -> Settings {
     }
 }
 
+/// How a smart preview compares with its original at the same size on screen,
+/// where one of the preview's pixels fills `zoom` of them: the average difference in brightness and
+/// colour, and how much fine detail it shows for each part in the original.
+fn compare_smart(
+    gpu: &Gpu,
+    develop: &Develop,
+    original: &Photo,
+    smart: &Photo,
+    settings: &Settings,
+    zoom: f32,
+) -> Result<(f32, f32)> {
+    let ratio = smart.size(0).0 as f32 / original.size(0).0 as f32;
+    let size = (1600, 1000);
+    let see = |photo: &Photo, zoom: f32| {
+        let place = Placement::zoomed(photo.canvas(settings), area(size), zoom, [0.5, 0.5]);
+        on_screen(gpu, develop, photo, settings, place, size)
+    };
+    let (a, b) = (see(original, ratio * zoom)?, see(smart, zoom)?);
+    let (colour_a, colour_b) = (blocks(&a.rgb, size.0), blocks(&b.rgb, size.0));
+    let off: f32 = colour_a.iter().zip(&colour_b).map(|(a, b)| (a - b).abs()).sum();
+    let detail = |rgb: &[u8]| {
+        let steps = rgb.as_chunks::<3>().0.windows(2).map(|p| u64::from(p[0][1].abs_diff(p[1][1])));
+        steps.sum::<u64>().max(1) as f32
+    };
+    Ok((off / colour_a.len() as f32, detail(&b.rgb) / detail(&a.rgb)))
+}
+
 /// Compares exports with what the window would show, in two ways:
 /// - At 100%, every pixel should be the same.
 /// - Fitted to the window, brightness and colour should be the same. This reads
 ///   back a real JPEG and compares averages of 8x8 blocks, because shrinking a
 ///   photo before or after editing it changes the finest texture.
+///
+/// Also compares the photo with its smart preview.
 fn check(files: &[PathBuf]) -> Result<()> {
     let gpu = Gpu::headless()?;
     let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
@@ -267,7 +296,12 @@ fn check(files: &[PathBuf]) -> Result<()> {
         let raw = RawFile::open(path)?.decode()?;
         let mut photo = renderer.develop.load(&raw);
         renderer.develop.add_detail(&mut photo, None);
+        let mut smart = develop.load(&smart_copy(&raw)?);
+        develop.add_detail(&mut smart, None);
         for settings in [Settings::default(), everything(photo.size(0))] {
+            // Fitted to a window, and at 100%, where a smart preview is softer.
+            let smart_at = |zoom| compare_smart(&gpu, develop, &photo, &smart, &settings, zoom);
+            let ((colour, _), (_, detail)) = (smart_at(0.45)?, smart_at(1.0)?);
             let still = renderer.render(&photo, &settings, DisplaySpace::Srgb)?;
 
             let size = (still.width.min(1600), still.height.min(1000));
@@ -299,14 +333,15 @@ fn check(files: &[PathBuf]) -> Result<()> {
             let (average, p99) =
                 (off.iter().sum::<f32>() / off.len() as f32, off[off.len() * 99 / 100]);
 
-            let ok = exact <= 2 && average < 1.0 && p99 < 8.0;
+            let ok = exact <= 2 && average < 1.0 && p99 < 8.0 && colour < 1.0;
             bad += u32::from(!ok);
             println!(
                 "{} {} {:<8}  100%: within {exact}   fitted: average {average:.2}, 99% within \
-                 {p99:.1}   (of 255)",
+                 {p99:.1}   smart preview: average {colour:.2}, detail {:.0}%   (of 255)",
                 if ok { "ok  " } else { "MISS" },
                 path.file_name().unwrap_or_default().to_string_lossy(),
                 if settings == Settings::default() { "unedited" } else { "edited" },
+                detail * 100.0,
             );
         }
     }

@@ -82,6 +82,11 @@ impl SmartPreviews {
     }
 }
 
+/// What would be loaded from a smart preview of this photo.
+pub fn smart_copy(raw: &RawPhoto) -> Result<RawPhoto> {
+    unpack(&pack(raw)?)
+}
+
 /// Opens a photo, falling back to its smart preview if the file is not there.
 /// Also says whether that was needed.
 pub fn open_either(path: &Path, id: ContentId, smart: &SmartPreviews) -> Result<(RawPhoto, bool)> {

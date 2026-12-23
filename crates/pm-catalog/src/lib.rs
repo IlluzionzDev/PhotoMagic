@@ -41,5 +41,5 @@ pub use query::{
 };
 pub use rules::{Field, Rule, Rules, Test};
 pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_raw, list_folders};
-pub use smart::{SmartPreviews, open_either};
+pub use smart::{SmartPreviews, open_either, smart_copy};
 pub use xmp::Notes;
