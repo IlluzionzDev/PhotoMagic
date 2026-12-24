@@ -8,6 +8,7 @@ mod exports;
 mod import;
 mod input;
 mod library;
+mod lightroom;
 mod marks;
 mod masks;
 mod merges;
@@ -46,6 +47,7 @@ pub use import::{Candidate, ImportFolder, ImportScreen};
 pub use input::{FOOTER, FRAME, Held, STRIP};
 use library::{Done, Log};
 pub use library::{MOST_SURVEYED, Screen, keyword_paths};
+pub use lightroom::TakeOver;
 pub use masks::{Brush, MaskTool, ShapeKind};
 pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
 use presets::{Applied, Preview};
@@ -71,6 +73,9 @@ pub enum Action {
     /// Find the photos in a folder that could be imported.
     LookIn(PathBuf),
     StartImport(Box<ImportPlan>),
+    ChooseLightroom,
+    /// Ask where one of its folders is now.
+    FindRoot(usize),
     /// Write ratings, keywords, edits and so on into sidecars.
     SaveMetadata(Vec<PhotoId>),
     MakeSmartPreviews(Vec<PhotoId>),
@@ -240,6 +245,7 @@ pub enum Dialog {
     Settings,
     /// Several photos to one.
     Merge(Kind),
+    Lightroom,
 }
 
 /// Which list is shown on the left.
@@ -406,6 +412,7 @@ pub struct Model {
     pub editor: Option<PathBuf>,
     pub merge: MergeOptions,
     pub merge_form: MergeForm,
+    pub take_over: TakeOver,
     pub import: ImportScreen,
 
     pub actions: Vec<Action>,
@@ -524,6 +531,7 @@ impl Model {
             editor: None,
             merge: MergeOptions::default(),
             merge_form: MergeForm::default(),
+            take_over: TakeOver::default(),
             import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,

@@ -98,8 +98,40 @@ impl Label {
         }
     }
 
+    /// Understands our names, and those that Adobe's apps come with: other sets
+    /// of words, and the colours in other languages.
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|l| l.name().eq_ignore_ascii_case(name.trim()))
+        const OTHERS: [(Label, &[&str]); 5] = [
+            (
+                Label::Red,
+                &["select", "to delete", "rot", "rouge", "rojo", "rosso", "rood", "vermelho"],
+            ),
+            (
+                Label::Yellow,
+                &[
+                    "second",
+                    "color correction needed",
+                    "gelb",
+                    "jaune",
+                    "amarillo",
+                    "giallo",
+                    "geel",
+                    "amarelo",
+                ],
+            ),
+            (Label::Green, &["approved", "good to use", "grün", "vert", "verde", "groen"]),
+            (Label::Blue, &["review", "retouching needed", "blau", "bleu", "azul", "blu", "blauw"]),
+            (
+                Label::Purple,
+                &[
+                    "to do", "to print", "lila", "violet", "pourpre", "púrpura", "viola", "paars",
+                    "roxo",
+                ],
+            ),
+        ];
+        let name = name.trim().to_lowercase();
+        let ours = Self::ALL.into_iter().find(|l| l.name().to_lowercase() == name);
+        ours.or_else(|| Some(OTHERS.iter().find(|(_, words)| words.contains(&&*name))?.0))
     }
 }
 
@@ -252,6 +284,8 @@ pub struct Library {
     made_from: HashMap<FileId, Vec<PhotoId>>,
     /// Cameras and lenses, each stored once.
     names: HashSet<Arc<str>>,
+    /// Keywords that were looked up by their path before.
+    keyword_at: HashMap<Vec<String>, KeywordId>,
     last_id: i64,
 
     recording: Option<Vec<Row>>,
@@ -617,15 +651,19 @@ impl Library {
         let id = keyword.id;
         self.record(|l| Row::Keyword(id, l.keywords.get(&id).cloned().map(Box::new)));
         self.writes.push(Write::Keyword(id, Some(Box::new(keyword.clone()))));
-        self.keywords.insert(id, keyword);
-        let having: Vec<_> = self.having(id);
-        self.index(having);
+        // No photo has it yet if it is new.
+        if self.keywords.insert(id, keyword).is_some() {
+            self.keyword_at.clear();
+            let having: Vec<_> = self.having(id);
+            self.index(having);
+        }
     }
 
     fn drop_keyword(&mut self, id: KeywordId) {
         self.record(|l| Row::Keyword(id, l.keywords.get(&id).cloned().map(Box::new)));
         self.writes.push(Write::Keyword(id, None));
         self.keywords.remove(&id);
+        self.keyword_at.clear();
     }
 
     /// Spreads a stack out, or gathers it up again.
@@ -847,6 +885,15 @@ impl Library {
     /// The keyword with a path such as `["Places", "Wellington"]`, added if it is
     /// new. A single word finds a keyword anywhere.
     pub fn add_keyword(&mut self, path: &[String]) -> Option<KeywordId> {
+        if let Some(known) = self.keyword_at.get(path) {
+            return Some(*known);
+        }
+        let found = self.find_or_add_keyword(path)?;
+        self.keyword_at.insert(path.to_vec(), found);
+        Some(found)
+    }
+
+    fn find_or_add_keyword(&mut self, path: &[String]) -> Option<KeywordId> {
         let names: Vec<&str> = path.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         if let [name] = names[..]

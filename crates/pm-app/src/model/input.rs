@@ -623,6 +623,7 @@ impl Model {
             Dialog::Export => Command::Export,
             Dialog::Keywords => Command::Keywords,
             Dialog::Settings => Command::Settings,
+            Dialog::Lightroom => Command::ImportLightroom,
             Dialog::Merge(Kind::Hdr) => Command::MergeHdr,
             Dialog::Merge(Kind::Panorama) => Command::MergePanorama,
             _ => return None,
@@ -685,6 +686,7 @@ impl Model {
                 self.dialog = Some(Dialog::Export);
                 self.export_form += 1;
             }
+            C::ImportLightroom => self.actions.push(Action::ChooseLightroom),
             C::MergeHdr => self.open_merge(Kind::Hdr),
             C::MergePanorama => self.open_merge(Kind::Panorama),
             C::EditIn if self.can_edit() => self.actions.push(Action::EditIn),

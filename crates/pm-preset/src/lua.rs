@@ -88,7 +88,22 @@ impl Reader<'_> {
                 b'\\' => {
                     let Some(next) = self.peek() else { bail!("the file is cut short") };
                     self.at += 1;
-                    bytes.push(if next == b'n' { b'\n' } else { next });
+                    match next {
+                        b'n' => bytes.push(b'\n'),
+                        b'r' => bytes.push(b'\r'),
+                        b't' => bytes.push(b'\t'),
+                        // Up to three digits stand for a byte.
+                        b'0'..=b'9' => {
+                            let mut byte = u32::from(next - b'0');
+                            for _ in 0..2 {
+                                let Some(digit @ b'0'..=b'9') = self.peek() else { break };
+                                self.at += 1;
+                                byte = byte * 10 + u32::from(digit - b'0');
+                            }
+                            bytes.push(byte.min(255) as u8);
+                        }
+                        _ => bytes.push(next),
+                    }
                 }
                 _ if c == quote => return Ok(String::from_utf8_lossy(&bytes).into_owned()),
                 _ => bytes.push(c),

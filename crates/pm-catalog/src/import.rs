@@ -2,7 +2,7 @@
 //! place on the way. It all happens in the background, and photos show up while
 //! the rest is still being copied.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,11 +12,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use pm_edit::{HistoryRecord, Settings};
+use pm_preset::{Frame, read_edit};
+use pm_raw::PhotoFile;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CollectionId, ContentId};
 use crate::library::{Arrival, Facts, Library};
+use crate::lightroom::{Arrangement, Found, Lightroom, Losses, RealNames};
 use crate::time::Civil;
 use crate::xmp::{self, Notes};
 use crate::{Edit, OldEdits, scan, start_of, write_whole};
@@ -105,6 +108,16 @@ impl Naming<'_> {
     }
 }
 
+/// A catalog of Lightroom's to take photos over from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FromLightroom {
+    pub catalog: PathBuf,
+    /// Folders that are somewhere else now: where they were, and where they are.
+    pub moved: Vec<(PathBuf, PathBuf)>,
+    pub without_edits: bool,
+}
+
 /// Everything there is to know for doing an import, or for picking it up again
 /// after the app was closed half way.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -126,6 +139,8 @@ pub struct ImportPlan {
     pub skip_known: bool,
     /// Started by the app itself, to keep a folder up to date.
     pub quiet: bool,
+    /// Photos come from here instead, and stay where they are.
+    pub lightroom: Option<FromLightroom>,
 
     // Applied to each photo as it arrives.
     pub preset: Option<String>,
@@ -163,6 +178,9 @@ pub enum ImportEvent {
     /// Add these to the library. If there is someone to tell, do so once they
     /// are safely on disk.
     Arrived(Vec<Arrival>, Option<Sender<()>>),
+    /// All photos of another catalog have arrived. This is how they belong
+    /// together there.
+    Arranged(Box<Arrangement>),
     Progress {
         done: usize,
         total: usize,
@@ -200,8 +218,23 @@ impl Library {
 #[derive(Clone)]
 pub struct Reader {
     pub old: Arc<OldEdits>,
-    /// Understands the edits that Adobe's apps leave in sidecars.
-    pub adobe: fn(&str, Settings) -> Option<Settings>,
+}
+
+/// How a photo lies, for understanding edits made elsewhere.
+pub(crate) fn frame_of(path: &Path, facts: &Facts, orientation: Option<u32>) -> Frame {
+    let camera_turns = PhotoFile::open(path).map_or(0, |file| file.quarter_turns());
+    Frame { size: (facts.width, facts.height), camera_turns, orientation }
+}
+
+/// The edit that one of Adobe's apps left in a sidecar.
+fn adobe(text: &str, path: &Path, facts: &Facts) -> Option<Settings> {
+    // Most sidecars hold no edit, only notes.
+    if !text.contains("camera-raw-settings") {
+        return None;
+    }
+    let start = start_of(scan::is_finished(path));
+    let (settings, _) = read_edit(text, &start, frame_of(path, facts, None)).ok()?;
+    (settings != start).then_some(settings)
 }
 
 impl Reader {
@@ -211,15 +244,31 @@ impl Reader {
         let ours = notes.edit.take();
         let older = || self.old.load(facts.content).ok().flatten();
         let adobe = || {
-            let settings = texts
-                .iter()
-                .rev()
-                .find_map(|t| (self.adobe)(t, start_of(scan::is_finished(path))))?;
+            let settings = texts.iter().rev().find_map(|t| adobe(t, path, &facts))?;
             Some(Edit { settings, snapshots: Vec::new() })
         };
         let beside = || Some((ours.map(|e| *e).or_else(adobe)?, HistoryRecord::default()));
         let edit = older().or_else(beside).map(Box::new);
         Ok(Arrival { path: path.to_owned(), facts, edit, notes })
+    }
+
+    /// The same for a photo from another catalog, which knows best about it.
+    /// Also names what could not be brought along.
+    fn known_photo(&self, found: Found, with_edit: bool) -> Result<(Arrival, Vec<String>)> {
+        let facts = scan::facts_of(&found.path)?;
+        let (mut edit, mut lost) = (self.old.load(facts.content).ok().flatten(), Vec::new());
+        if edit.is_none() && with_edit {
+            let (settings, missing) = found.edit(&facts);
+            (edit, lost) = (settings.map(|e| (e, HistoryRecord::default())), missing);
+        }
+        if let Some(label) = &found.unknown_label {
+            lost.push(format!("the colour label “{label}”"));
+        }
+        if found.taken.zip(facts.taken).is_some_and(|(a, b)| a.abs_diff(b) > 1) {
+            lost.push("corrected capture time".into());
+        }
+        let edit = edit.map(Box::new);
+        Ok((Arrival { path: found.path, facts, edit, notes: found.notes }, lost))
     }
 }
 
@@ -280,7 +329,11 @@ const BATCH: usize = 48;
 
 impl Work {
     fn run(mut self, data: &Path) {
-        if self.plan.handling == Handling::Add {
+        if let Some(from) = self.plan.lightroom.clone() {
+            if let Err(e) = self.take_over(&from) {
+                self.problems.push((from.catalog, format!("{e:#}")));
+            }
+        } else if self.plan.handling == Handling::Add {
             self.add();
         } else {
             self.copy();
@@ -342,6 +395,83 @@ impl Work {
             self.deliver(arrivals, false);
             self.progress((i * BATCH + files.len()).min(plan.files.len()));
         }
+    }
+
+    /// Takes over a catalog of Lightroom's.
+    fn take_over(&mut self, from: &FromLightroom) -> Result<()> {
+        let mut catalog = Lightroom::open(&from.catalog)?;
+        for (was, now) in &from.moved {
+            catalog.move_root(was, now);
+        }
+        for root in catalog.roots.iter().filter(|r| !r.is_there && r.photos > 0) {
+            let left = match root.photos {
+                1 => "its 1 photo was".to_owned(),
+                n => format!("its {n} photos were"),
+            };
+            let why = format!("the folder is not there, so {left} left out");
+            self.problems.push((root.was.clone(), why));
+        }
+        let total = catalog.count();
+        let (mut places, mut losses) = (HashMap::new(), Losses::default());
+        let mut names = RealNames::default();
+        let here: Vec<usize> = (0..total).filter(|at| catalog.is_there(*at)).collect();
+        for (i, batch) in here.chunks(BATCH).enumerate() {
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut photos = Vec::with_capacity(batch.len());
+            for at in batch {
+                let mut found = catalog.photo(*at);
+                let Some(path) = names.find(&found.path) else {
+                    self.problems.push((found.path, "the file is not there".into()));
+                    continue;
+                };
+                places.insert(catalog.id(*at), path.clone());
+                if self.known.paths.contains(&path) {
+                    self.skipped += 1;
+                    continue;
+                }
+                found.path = path;
+                photos.push(found);
+            }
+            let read = |found: Found| {
+                let path = found.path.clone();
+                (path, self.reader.known_photo(found, !from.without_edits))
+            };
+            let read: Vec<_> = photos.into_par_iter().map(read).collect();
+            let mut arrivals = Vec::with_capacity(read.len());
+            for (path, result) in read {
+                match result {
+                    Ok((arrival, lost)) => {
+                        losses.add(lost);
+                        arrivals.push(arrival);
+                    }
+                    Err(e) => self.problems.push((path, format!("{e:#}"))),
+                }
+            }
+            self.deliver(arrivals, false);
+            let done = i * BATCH + batch.len();
+            (self.report)(ImportEvent::Progress { done, total: here.len() });
+        }
+
+        // Even when stopped half way, what is there belongs together.
+        let copies: Vec<_> = catalog.copies(&places);
+        let copies: Vec<_> = copies
+            .into_par_iter()
+            .map(|(id, found)| {
+                let facts = scan::facts_of(&found.path).ok().filter(|_| !from.without_edits);
+                let (edit, lost) = facts.map_or((None, Vec::new()), |f| found.edit(&f));
+                (id, found, edit, lost)
+            })
+            .collect();
+        let mut arrangement = catalog.arrangement(places)?;
+        for (id, found, edit, lost) in copies {
+            losses.add(lost);
+            arrangement.add_copy(id, found, edit);
+        }
+        arrangement.notes.extend(losses.lines());
+        (self.report)(ImportEvent::Arranged(Box::new(arrangement)));
+        Ok(())
     }
 
     fn copy(&mut self) {

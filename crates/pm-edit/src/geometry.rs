@@ -89,6 +89,12 @@ impl Crop {
         self.room(photo) >= 1.0 - SLACK
     }
 
+    /// Made smaller, if it has to be, to have the photo behind all of it.
+    pub fn inside(self, photo: Size) -> Self {
+        let room = self.room(photo);
+        if room < 1.0 { self.scaled(room.max(0.0)) } else { self }
+    }
+
     fn scaled(self, by: f32) -> Self {
         Self { width: self.width * by, height: self.height * by, ..self }
     }

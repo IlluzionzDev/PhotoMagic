@@ -74,6 +74,8 @@ impl App {
             }
             Action::FindFolder(folder) => self.find_folder(&folder),
             Action::EditIn => self.edit_in(),
+            Action::ChooseLightroom => self.choose_lightroom(),
+            Action::FindRoot(at) => self.find_root(at),
             Action::PrepareMerge(kind) => self.prepare_merge(kind),
             Action::ChangeMerge => self.change_merge(),
             Action::Merge => self.merge(),

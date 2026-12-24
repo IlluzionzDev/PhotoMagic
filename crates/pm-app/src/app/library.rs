@@ -25,6 +25,8 @@ pub(super) struct Running {
     done: usize,
     total: usize,
     new: Vec<PhotoId>,
+    /// What did not come along.
+    notes: Vec<String>,
 }
 
 /// What a background thread found in a folder.
@@ -48,18 +50,6 @@ pub(super) struct SearchDone {
 
 fn photos(count: usize) -> String {
     if count == 1 { "1 photo".into() } else { format!("{count} photos") }
-}
-
-/// Settings of Adobe's apps from the text of a sidecar, on top of those that the
-/// photo starts with.
-fn adobe(text: &str, start: pm_edit::Settings) -> Option<pm_edit::Settings> {
-    // Most sidecars hold no edit, only notes.
-    if !text.contains("camera-raw-settings") {
-        return None;
-    }
-    let read = pm_preset::read_xmp(text).ok()?;
-    let settings = read.preset.apply(&start, 1.0, None);
-    (settings != start).then_some(settings)
 }
 
 impl App {
@@ -312,15 +302,23 @@ impl App {
 
     pub(super) fn start_import(&mut self, plan: ImportPlan) {
         let total = plan.files.len();
-        let (id, quiet) = (plan.id, plan.quiet);
+        let (id, quiet, is_other) = (plan.id, plan.quiet, plan.lightroom.is_some());
         let known = self.model.borrow().library.known();
-        let reader = Reader { old: self.old.clone(), adobe };
+        let reader = Reader { old: self.old.clone() };
         let send = self.send.clone();
         let report = move |event| send(Message::Import(id, event));
         match ImportJob::start(plan, &self.data, known, reader, report) {
             Ok(job) => {
-                self.imports.push(Running { job, done: 0, total, new: Vec::new() });
-                if !quiet {
+                self.imports.push(Running {
+                    job,
+                    done: 0,
+                    total,
+                    new: Vec::new(),
+                    notes: Vec::new(),
+                });
+                if is_other {
+                    self.say("Importing from Lightroom…", false);
+                } else if !quiet {
                     self.say(format!("Importing {}…", photos(total)), false);
                 }
             }
@@ -332,7 +330,10 @@ impl App {
     /// Carries on with imports that were cut short last time.
     pub(super) fn resume_imports(&mut self) {
         for plan in pm_catalog::unfinished(&self.data) {
-            let left = photos(plan.files.len());
+            let left = match &plan.lightroom {
+                Some(from) => folders::name(&from.catalog),
+                None => photos(plan.files.len()),
+            };
             self.start_import(plan);
             self.say(format!("Carrying on with an import that was cut short: {left}"), false);
         }
@@ -376,14 +377,28 @@ impl App {
                     }
                 }
             }
-            ImportEvent::Finished { added, known, problems, cancelled } => {
-                let running = self.imports.remove(at);
+            ImportEvent::Arranged(mut all) => {
+                self.imports[at].notes.append(&mut all.notes);
+                {
+                    let mut model = self.model.borrow_mut();
+                    model.library.arrange(&all);
+                    model.relist();
+                    model.shelf += 1;
+                }
+                self.flush(false);
+            }
+            ImportEvent::Finished { added, known, mut problems, cancelled } => {
+                let mut running = self.imports.remove(at);
+                // The same way as what could not be read, but not as failures.
+                let failed = problems.len();
+                let notes = running.notes.drain(..).map(|note| (PathBuf::new(), note));
+                problems.extend(notes);
                 let plan = &running.job.plan;
                 if plan.smart_previews {
                     self.make_smart_previews(&running.new);
                 }
                 self.model.borrow_mut().relist();
-                self.import_finished(plan, added, known, &problems, cancelled);
+                self.import_finished(plan, added, known, &problems, failed, cancelled);
             }
         }
     }
@@ -394,10 +409,14 @@ impl App {
         added: usize,
         known: usize,
         problems: &[(PathBuf, String)],
+        failed: usize,
         cancelled: bool,
     ) {
-        let lines: Vec<String> =
-            problems.iter().map(|(p, why)| format!("{}: {why}", folders::name(p))).collect();
+        let line = |(path, why): &(PathBuf, String)| match path.file_name() {
+            Some(name) => format!("{}: {why}", name.to_string_lossy()),
+            None => why.clone(),
+        };
+        let lines: Vec<String> = problems.iter().map(line).collect();
         if plan.quiet {
             // Nobody asked for this, so only say what could not be read.
             if let Some(first) = lines.first() {
@@ -417,7 +436,11 @@ impl App {
         if lines.is_empty() {
             self.say(text, false);
         } else {
-            text += &format!(", {} failed", lines.len());
+            match failed {
+                0 => text += ", but not everything came along",
+                n => text += &format!(", {n} failed"),
+            }
+            self.status = None;
             self.model.borrow_mut().dialog = Some(Dialog::Report(text, lines));
         }
         self.describe();

@@ -10,6 +10,7 @@ mod colours;
 mod commands;
 mod exporting;
 mod folders;
+mod lightroom;
 mod loader;
 mod menu;
 mod merging;

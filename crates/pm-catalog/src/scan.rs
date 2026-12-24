@@ -50,7 +50,7 @@ pub fn is_photo(path: &Path) -> bool {
 }
 
 /// Leaves out the pictures that a camera saved along with its RAW files.
-fn without_pairs<T>(photos: &mut Vec<T>, path: impl Fn(&T) -> PathBuf) {
+pub(crate) fn without_pairs<T>(photos: &mut Vec<T>, path: impl Fn(&T) -> PathBuf) {
     let stem = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
     let raw: HashSet<String> =
         photos.iter().map(&path).filter(|p| is_raw(p)).map(|p| stem(&p)).collect();

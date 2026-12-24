@@ -66,6 +66,7 @@ commands! {
     NewCollectionSet "File" "New Collection Set…" [];
     ShowInFolder "File" "Show File in Its Folder" ["Cmd+R"];
     SaveMetadata "File" "Save Notes and Edits to XMP Files" ["Cmd+S"];
+    ImportLightroom "File" "Import from Lightroom…" [];
     ImportPresets "File" "Import Presets and Profiles…" [];
     SmartPreviews "File" "Make Smart Previews" [];
     Settings "File" "Settings…" ["Cmd+,"];

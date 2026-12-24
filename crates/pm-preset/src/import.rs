@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use pm_edit::{COLOURS, Patch};
+use pm_edit::{COLOURS, Crop, Patch};
 use pm_profile::Lut;
 use serde_json::{Map, Value, json};
 
@@ -27,6 +27,10 @@ pub struct Imported {
     /// A profile it asks for that is not one of ours, and the table for it if
     /// the file has one inside.
     pub profile: Option<(String, Option<Lut>)>,
+    /// How the photo it came from was cut. Presets leave that alone.
+    pub(crate) cut: Option<Cut>,
+    /// Which way up that photo was, in the numbers Exif uses.
+    pub(crate) orientation: Option<u32>,
 }
 
 /// Presets are a few KB. Those with large tables can reach a few hundred.
@@ -43,10 +47,14 @@ pub fn read_file(path: &Path) -> Result<Imported> {
         "lrtemplate" => read_template(&text)?,
         "json" => {
             let preset = serde_json::from_str(&text).context("this is not a preset")?;
-            Imported { preset, group: None, missing: Vec::new(), profile: None }
+            let (missing, profile) = (Vec::new(), None);
+            Imported { preset, group: None, missing, profile, cut: None, orientation: None }
         }
         _ => bail!("only .xmp, .lrtemplate and .json presets can be imported"),
     };
+    if found.cut.is_some_and(|cut| !cut.is_whole()) {
+        found.missing.push("Crop".into());
+    }
     let is_empty = found.preset.settings.is_empty() && found.preset.by_iso.is_empty();
     if is_empty && found.profile.is_none() {
         let mut why = "there is nothing in it that PhotoMagic can use".to_owned();
@@ -75,6 +83,7 @@ enum Raw {
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 
 pub fn read_xmp(text: &str) -> Result<Imported> {
     // Some apps put invisible characters before the first tag.
@@ -88,9 +97,13 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
         .descendants()
         .filter(|n| n.has_tag_name((RDF, "Description")))
         .filter(|n| n.parent_element().is_some_and(|p| p.has_tag_name((RDF, "RDF"))));
-    let mut look = None;
+    let (mut look, mut orientation) = (None, None);
     let mut lists = BTreeMap::new();
     for description in outer {
+        let inside = || description.children().find(|n| n.has_tag_name((TIFF, "Orientation")));
+        let held = description.attribute((TIFF, "Orientation"));
+        let held = held.or_else(|| inside()?.text()).and_then(|v| v.trim().parse().ok());
+        orientation = orientation.or(held);
         for attribute in description.attributes().filter(|a| a.namespace() == Some(CRS)) {
             raw.insert(attribute.name().to_owned(), Raw::Text(attribute.value().to_owned()));
         }
@@ -129,7 +142,7 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
     };
     let name = words("Name").map(|n| plain(&n)).unwrap_or_default();
     let group = words("Group").map(|g| plain(&g)).filter(|g| !g.is_empty());
-    let table = table(&mut raw);
+    let (table, cut) = (table(&mut raw), Cut::take(&mut raw));
     let (settings, mut missing, mut profile) = convert(raw, look, &lists);
     match table {
         Some(Ok(lut)) => {
@@ -139,7 +152,7 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
         Some(Err(e)) => missing.push(format!("Built-in look table ({e:#})")),
         None => {}
     }
-    Ok(Imported { preset: Preset::new(name, settings), group, missing, profile })
+    Ok(Imported { preset: Preset::new(name, settings), group, missing, profile, cut, orientation })
 }
 
 fn holds_masks(name: &str) -> bool {
@@ -204,11 +217,29 @@ fn look_name(node: roxmltree::Node) -> Option<String> {
 pub fn read_template(text: &str) -> Result<Imported> {
     let data = lua::read(text.trim_start_matches('\u{feff}'))?;
     let settings = data.get("value").and_then(|v| v.get("settings"));
-    let Some(Data::Table(entries)) = settings else { bail!("there are no develop settings in it") };
+    let Some(settings) = settings else { bail!("there are no develop settings in it") };
+    let name = data.get("title").or_else(|| data.get("internalName")).and_then(Data::text);
+    let mut found = read_table(settings)?;
+    found.preset.name = plain(name.unwrap_or_default());
+    Ok(found)
+}
+
+/// The settings of one photo, the way Lightroom's catalog keeps them.
+pub fn read_catalog(text: &str) -> Result<Imported> {
+    read_table(&lua::read(text.trim_start_matches('\u{feff}'))?)
+}
+
+fn read_table(settings: &Data) -> Result<Imported> {
+    let Data::Table(entries) = settings else { bail!("there are no develop settings in it") };
     let mut raw = BTreeMap::new();
     let mut lists = BTreeMap::new();
+    let mut look = None;
     for (name, value) in entries {
         let Some(name) = name else { continue };
+        if name == "Look" {
+            look = value.get("Name").and_then(Data::text).map(|n| n.trim().to_owned());
+            continue;
+        }
         if holds_masks(name) {
             lists.insert(name.clone(), value.clone());
             continue;
@@ -221,7 +252,10 @@ pub fn read_template(text: &str) -> Result<Imported> {
                 // Curves are flat lists here: x, y, x, y.
                 let pairs = numbers.as_chunks::<2>().0;
                 let whole = numbers.len() == items.len() && !numbers.is_empty();
-                if whole {
+                let is_flat = numbers.iter().all(|n| n.trim().parse::<f64>().is_ok());
+                if whole && !(is_flat && numbers.len().is_multiple_of(2)) {
+                    Raw::List(numbers)
+                } else if whole {
                     Raw::List(pairs.iter().map(|[x, y]| format!("{x}, {y}")).collect())
                 } else if items.is_empty() {
                     continue;
@@ -232,10 +266,61 @@ pub fn read_template(text: &str) -> Result<Imported> {
         };
         raw.insert(name.clone(), value);
     }
-    let name = data.get("title").or_else(|| data.get("internalName")).and_then(Data::text);
-    let name = plain(name.unwrap_or_default());
-    let (settings, missing, profile) = convert(raw, None, &lists);
-    Ok(Imported { preset: Preset::new(name, settings), group: None, missing, profile })
+    let cut = Cut::take(&mut raw);
+    let (settings, missing, profile) = convert(raw, look, &lists);
+    let preset = Preset::new("", settings);
+    Ok(Imported { preset, group: None, missing, profile, cut, orientation: None })
+}
+
+/// A crop as Adobe's apps write it down: two corners of the frame, as fractions
+/// of the photo the way the sensor saw it, and by how much the frame is turned
+/// clockwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cut {
+    top_left: [f32; 2],
+    bottom_right: [f32; 2],
+    angle: f32,
+}
+
+impl Cut {
+    fn take(raw: &mut BTreeMap<String, Raw>) -> Option<Self> {
+        let names = ["CropLeft", "CropTop", "CropRight", "CropBottom", "CropAngle"];
+        let values = names.map(|name| raw.remove(name).as_ref().and_then(number));
+        // Catalogs leave this out, and mean what they say.
+        let is_off = raw.get("HasCrop").is_some_and(|v| !flag(v));
+        if is_off || values.iter().all(Option::is_none) {
+            return None;
+        }
+        let value = |i: usize, usual: f64| values[i].unwrap_or(usual) as f32;
+        Some(Self {
+            top_left: [value(0, 0.0), value(1, 0.0)],
+            bottom_right: [value(2, 1.0), value(3, 1.0)],
+            angle: value(4, 0.0),
+        })
+    }
+
+    fn is_whole(&self) -> bool {
+        *self == Self { top_left: [0.0; 2], bottom_right: [1.0; 2], angle: 0.0 }
+    }
+
+    /// The same frame in our terms, still on the photo as the sensor saw it.
+    pub(crate) fn crop(&self, size: (u32, u32)) -> Option<Crop> {
+        let ([left, top], [right, bottom]) = (self.top_left, self.bottom_right);
+        let (width, height) = (size.0 as f32, size.1 as f32);
+        // From corner to corner in pixels, with the frame's turn taken back.
+        let (across, down) = ((right - left) * width, (bottom - top) * height);
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let crop = Crop {
+            x: (left + right) / 2.0,
+            y: (top + bottom) / 2.0,
+            width: (across * cos + down * sin) / width,
+            height: (down * cos - across * sin) / height,
+            // Turning the frame one way turns the picture in it the other way.
+            angle: 0.0 - self.angle,
+        };
+        let is_sound = crop.width > 0.0 && crop.height > 0.0;
+        (is_sound && !self.is_whole()).then(|| crop.inside(size))
+    }
 }
 
 /// Adobe's own presets have names like `$$$/Presets/Punch=Punch`.
@@ -374,6 +459,9 @@ const NOT_SETTINGS: &[&str] = &[
     "ToneCurveName",
     "ToneCurveName2012",
     "AutoWhiteVersion",
+    "AutoGrayscaleMix",
+    "AutoBrightness",
+    "CropConstrainAspectRatio",
     "LensProfileSetup",
     "OverrideLookVignette",
     "PostCropVignetteStyle",
@@ -532,7 +620,8 @@ fn convert(
     let profile = profile(&mut raw, look, &mut map);
 
     for (name, value) in raw {
-        if NOT_SETTINGS.contains(&name.as_str()) || is_idle(&value) {
+        let is_noted = name.starts_with("UprightTransform") || name.ends_with("Digest");
+        if is_noted || NOT_SETTINGS.contains(&name.as_str()) || is_idle(&value) {
             continue;
         }
         let label = match name.as_str() {
@@ -541,7 +630,6 @@ fn convert(
             "AutoTone" | "AutoExposure" | "AutoContrast" | "AutoShadows" => "Auto tone".into(),
             "HDREditMode" | "HDRMaxValue" => "HDR".into(),
             "AILensBlur" | "LensBlur" => "Lens blur".into(),
-            _ if name.starts_with("Crop") => "Crop".into(),
             _ if name.contains("Correction") || name.starts_with("Mask") => "Masks".into(),
             _ if name.starts_with("Retouch") || name.starts_with("RedEye") => "Retouching".into(),
             _ if name.starts_with("Incremental") => "Relative white balance".into(),
@@ -619,6 +707,11 @@ fn older_light(
         "Brightness",
         "Clarity",
     ];
+    // Catalogs list the newer sliders for older edits too, where they do nothing.
+    let version = raw.get("ProcessVersion").and_then(number);
+    if version.is_some_and(|v| v < 6.0) {
+        raw.retain(|k, _| !k.ends_with("2012") || k.starts_with("ToneCurve"));
+    }
     let is_new = raw.keys().any(|k| k.ends_with("2012") && !k.starts_with("ToneCurve"));
     let values = OLD.map(|name| raw.remove(name).as_ref().and_then(number));
     if is_new || values.iter().all(Option::is_none) {

@@ -8,6 +8,7 @@ mod ids;
 mod import;
 mod legacy;
 mod library;
+pub mod lightroom;
 mod previews;
 mod query;
 mod rules;
@@ -27,14 +28,15 @@ pub use db::EditReader;
 pub use edit::{Edit, look_of, start_of};
 pub use ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 pub use import::{
-    Handling, ImportEvent, ImportJob, ImportPlan, Known, Layout, NAMES, Naming, Reader,
-    forget_unfinished, unfinished,
+    FromLightroom, Handling, ImportEvent, ImportJob, ImportPlan, Known, Layout, NAMES, Naming,
+    Reader, forget_unfinished, unfinished,
 };
 pub use legacy::OldEdits;
 pub use library::{
     Added, Arrival, Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Photo, QUICK,
     Step, Words, Write,
 };
+pub use lightroom::{Arrangement, Lightroom, Overview, Root};
 pub use previews::{PreviewCache, Small};
 pub use query::{
     Column, Compare, Filter, FolderRow, InStack, Listing, Query, Sort, SortBy, Source, Value,

@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
-use crate::{colours, exporting, folders, merging, ui};
+use crate::{colours, exporting, folders, lightroom, merging, ui};
 
 const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Off,
@@ -558,6 +558,10 @@ impl Panels {
                 merging::show(ui, model, *kind);
                 dialogs.set_current(ui::Dialog::Merge);
             }
+            Some(Dialog::Lightroom) => {
+                lightroom::show(ui, model);
+                dialogs.set_current(ui::Dialog::Lightroom);
+            }
             // The library's own.
             Some(_) => {}
         }
@@ -739,6 +743,7 @@ pub fn connect(
     ui.on_pause_clicked(move || state.borrow_mut().actions.push(Action::PauseExports));
     exporting::connect(ui, model);
     merging::connect(ui, model);
+    lightroom::connect(ui, model);
     let state = model.clone();
     ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));
 

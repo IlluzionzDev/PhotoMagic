@@ -4,6 +4,7 @@ mod actions;
 mod editors;
 mod exports;
 mod library;
+mod lightroom;
 mod merges;
 mod photos;
 mod thumbs;
@@ -42,7 +43,7 @@ use self::exports::Exports;
 use crate::commands::{Command, Keymap};
 use crate::loader::{Loaded, Loader};
 use crate::menu::MenuBar;
-use crate::model::{Compare, ExportList, Held, Model, Offer, ProofView, Screen};
+use crate::model::{Compare, ExportList, Held, Model, Offer, ProofView, Screen, TakeOver};
 use crate::panels::{self, Panels};
 use crate::pictures::{self, Pictures};
 use crate::session::Session;
@@ -61,6 +62,8 @@ enum Message {
     Exported(Outcome),
     Import(i64, ImportEvent),
     Merge(u64, merges::MergeEvent),
+    /// A catalog of Lightroom's was looked at.
+    Lightroom(Box<Result<TakeOver>>),
     /// Files that another app has written to.
     Changed(Vec<(PathBuf, Facts)>),
     FolderRead(Box<library::FolderRead>),
@@ -878,6 +881,7 @@ impl App {
                 Message::Loaded(loaded) => self.loaded(loaded),
                 Message::Exported(outcome) => self.exported(outcome),
                 Message::Import(id, event) => self.import_event(id, event),
+                Message::Lightroom(found) => self.lightroom_opened(*found),
                 Message::Merge(number, event) => self.merge_event(number, event),
                 Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),

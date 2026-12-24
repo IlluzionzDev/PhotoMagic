@@ -1,0 +1,98 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TextButton, Tick } from "controls.slint";
+
+// A folder that a Lightroom catalog has photos in.
+export struct RootRow { path: string, count: string, is-there: bool }
+
+export global TakingOver {
+    in property <string> name;
+    // How much there is of everything.
+    in property <string> summary;
+    in property <[RootRow]> roots;
+    in property <bool> edits;
+    in property <bool> can-start;
+    callback find(int);
+    callback toggle-edits;
+    callback start;
+    callback close;
+}
+
+export component LightroomDialog inherits Rectangle {
+    width: 560px;
+    height: content.preferred-height;
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text {
+            text: "Import from “" + TakingOver.name + "”";
+            color: Theme.bright;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text { text: TakingOver.summary; color: Theme.text; wrap: word-wrap; }
+        Rectangle {
+            height: min(TakingOver.roots.length, 6) * 30px + 8px;
+            border-radius: 4px;
+            background: Theme.sunken;
+            list := ListView {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                for place[index] in TakingOver.roots: row := Rectangle {
+                    height: 30px;
+                    Text {
+                        x: 6px;
+                        width: parent.width - count.width - find.width - 32px;
+                        text: place.path;
+                        color: place.is-there ? Theme.text : Theme.problem;
+                        overflow: elide;
+                    }
+                    count := Text {
+                        x: parent.width - self.width - find.width - 14px;
+                        text: place.is-there ? place.count : place.count + ", not there";
+                        color: place.is-there ? Theme.quiet : Theme.problem;
+                    }
+                    find := TextButton {
+                        x: parent.width - self.width - 4px;
+                        compact: true;
+                        text: "Find…";
+                        active: !place.is-there;
+                        clicked => { TakingOver.find(index); }
+                    }
+                }
+            }
+        }
+        Tick {
+            text: "Bring edits along";
+            on: TakingOver.edits;
+            toggled => { TakingOver.toggle-edits(); }
+        }
+        Text {
+            text: "Edited photos will look similar, not the same, as Adobe does not publish how its sliders work. Photos stay where they are, and nothing in Lightroom's catalog is changed.";
+            color: Theme.quiet;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { TakingOver.close(); } }
+            TextButton {
+                text: "Import";
+                primary: true;
+                enabled: TakingOver.can-start;
+                clicked => { TakingOver.start(); }
+            }
+        }
+    }
+}

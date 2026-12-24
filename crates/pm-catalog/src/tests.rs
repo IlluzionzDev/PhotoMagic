@@ -453,7 +453,7 @@ fn a_catalog_can_only_be_open_once() {
 
 fn start(plan: ImportPlan, data: &Path, library: &Library) -> (ImportJob, Receiver<ImportEvent>) {
     let old = Arc::new(OldEdits::open(data.join("edits")));
-    let reader = Reader { old, adobe: |_, _| None };
+    let reader = Reader { old };
     let (sender, events) = channel();
     let report = move |event| sender.send(event).unwrap();
     (ImportJob::start(plan, data, library.known(), reader, report).unwrap(), events)
@@ -473,6 +473,7 @@ fn import(plan: ImportPlan, data: &Path, library: &mut Library) -> (usize, usize
                     saved.send(()).unwrap();
                 }
             }
+            ImportEvent::Arranged(all) => library.arrange(&all),
             ImportEvent::Progress { .. } => {}
             ImportEvent::Finished { added, known, problems, .. } => {
                 return (added, known, problems.into_iter().map(|p| p.1).collect());
@@ -553,7 +554,7 @@ fn originals_are_deleted_only_once_their_copies_are_safe() {
         match events.recv_timeout(Duration::from_secs(20)).unwrap() {
             ImportEvent::Arrived(_, saved) => drop(saved),
             ImportEvent::Finished { .. } => break,
-            ImportEvent::Progress { .. } => {}
+            ImportEvent::Progress { .. } | ImportEvent::Arranged(_) => {}
         }
     }
     drop(job);
@@ -625,7 +626,7 @@ fn an_import_can_be_cancelled() {
             saved.map(|s| s.send(()));
             None
         }
-        ImportEvent::Progress { .. } => None,
+        ImportEvent::Progress { .. } | ImportEvent::Arranged(_) => None,
     });
     let (added, cancelled) = end.unwrap();
     assert!(cancelled && added < 60);
