@@ -412,10 +412,8 @@ impl Model {
     }
 
     pub fn next_overlay(&mut self) {
-        const ALL: [Overlay; 5] =
-            [Overlay::Red, Overlay::Green, Overlay::Blue, Overlay::White, Overlay::WhiteOnBlack];
-        let at = ALL.iter().position(|o| *o == self.overlay).unwrap_or_default();
-        self.overlay = ALL[(at + 1) % ALL.len()];
+        let at = Overlay::ALL.iter().position(|o| *o == self.overlay).unwrap_or_default();
+        self.overlay = Overlay::ALL[(at + 1) % Overlay::ALL.len()];
         if let Tool::Mask(tool) = &mut self.tool {
             tool.overlay = true;
             self.dirty = true;

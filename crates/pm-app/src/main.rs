@@ -13,6 +13,7 @@ mod loader;
 mod menu;
 mod model;
 mod panels;
+mod pen;
 mod pictures;
 mod selftest;
 mod session;

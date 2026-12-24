@@ -54,6 +54,11 @@ pub enum Overlay {
     WhiteOnBlack,
 }
 
+impl Overlay {
+    pub const ALL: [Self; 5] =
+        [Self::Red, Self::Green, Self::Blue, Self::White, Self::WhiteOnBlack];
+}
+
 /// Everything that decides what a picture looks like.
 #[derive(Clone, Copy)]
 pub struct Scene<'a> {

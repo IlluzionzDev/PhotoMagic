@@ -44,7 +44,7 @@ use crate::pictures::{self, Pictures};
 use crate::session::Session;
 use crate::sidecars::{Sidecars, Written};
 use crate::window::{UiPlatform, UiWindow};
-use crate::{Start, Wake, colours, selftest, shelf, tracing, ui};
+use crate::{Start, Wake, colours, pen, selftest, shelf, tracing, ui};
 
 pub enum Next {
     Wait(ControlFlow),
@@ -507,6 +507,16 @@ impl App {
                 if tracing() =>
             {
                 self.last_input.get_or_insert_with(Instant::now);
+            }
+            _ => {}
+        }
+        match &event {
+            WindowEvent::Touch(touch) => {
+                let force = touch.force.map_or(1.0, |f| f.normalized() as f32);
+                self.model.borrow_mut().pressure = force;
+            }
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => {
+                self.model.borrow_mut().pressure = pen::pressure().unwrap_or(1.0);
             }
             _ => {}
         }

@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use pm_catalog::{CollectionId, ImportPlan, Sort, Source};
+use pm_engine::Overlay;
 use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{LeftTab, Model, Screen, Section};
+use crate::model::{Brush, Healing, LeftTab, Model, Screen, Section};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,6 +32,13 @@ pub struct Panels {
     pub tabs: BTreeMap<Section, usize>,
     pub closed_groups: BTreeSet<String>,
     pub light_theme: bool,
+    #[serde(default)]
+    pub brush: Brush,
+    #[serde(default)]
+    pub healing: Healing,
+    /// How masks are shown on the photo, as a place in `Overlay::ALL`.
+    #[serde(default)]
+    pub overlay: usize,
 }
 
 /// How the library is shown.
@@ -74,6 +82,9 @@ impl Session {
                 tabs: model.tabs.clone(),
                 closed_groups: model.closed_groups.clone(),
                 light_theme: model.light_theme,
+                brush: model.brush,
+                healing: model.healing,
+                overlay: Overlay::ALL.iter().position(|o| *o == model.overlay).unwrap_or(0),
             }),
             view: Some(LibraryView {
                 screen,
@@ -96,9 +107,12 @@ impl Session {
     /// Arranges everything as it was, apart from which photos are shown.
     pub fn restore(&self, model: &mut Model) {
         model.export = self.export.clone();
-        if let Some(Panels { left, open, tabs, closed_groups, light_theme }) = self.panels.clone() {
-            (model.left_tab, model.open_sections, model.tabs) = (left, open, tabs);
-            (model.closed_groups, model.light_theme) = (closed_groups, light_theme);
+        if let Some(panels) = self.panels.clone() {
+            (model.left_tab, model.open_sections) = (panels.left, panels.open);
+            (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);
+            model.light_theme = panels.light_theme;
+            (model.brush, model.healing) = (panels.brush, panels.healing);
+            model.overlay = Overlay::ALL.get(panels.overlay).copied().unwrap_or_default();
         }
         if let Some(view) = self.view.clone() {
             (model.screen, model.query.sort) = (view.screen, view.sort);
@@ -145,6 +159,9 @@ mod tests {
                 tabs: [(Section::Detail, 1)].into(),
                 closed_groups: ["Film".to_owned()].into(),
                 light_theme: true,
+                brush: Brush { size: 30.0, ..Default::default() },
+                healing: Healing { opacity: 80.0, ..Default::default() },
+                overlay: 2,
             }),
             view: Some(LibraryView { thumb_size: 200.0, ..Default::default() }),
             ..Default::default()

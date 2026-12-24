@@ -120,7 +120,7 @@ impl Model {
                     let mut line = String::new();
                     let places = dabs.iter().map(|d| lay.on_screen(d.at()));
                     // A single point would have no length, and not be drawn.
-                    let end = places.clone().last().flatten().map(|[x, y]| [x + 0.2, y]);
+                    let end = places.clone().next_back().flatten().map(|[x, y]| [x + 0.2, y]);
                     trace(&mut line, places.chain([end]), self.scale);
                     let radius = lay.pixels(dabs[0].at(), spot_radius(self.healing.size));
                     let width = radius.unwrap_or(1.0) * 2.0 / self.scale;

@@ -14,7 +14,7 @@ use slint::platform::{
     Clipboard, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent as UiEvent,
 };
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window};
@@ -27,6 +27,8 @@ pub struct UiWindow {
     size: Cell<PhysicalSize>,
     needs_redraw: Cell<bool>,
     pointer: Cell<LogicalPosition>,
+    /// The finger or pen that acts as the mouse.
+    touch: Cell<Option<u64>>,
     /// Modifier keys that are physically held down.
     held: Cell<ModifiersState>,
     /// What the last key typed, and what it would type without modifiers.
@@ -44,6 +46,7 @@ impl UiWindow {
             size: Cell::new(PhysicalSize::new(size.width, size.height)),
             needs_redraw: Cell::new(true),
             pointer: Cell::default(),
+            touch: Cell::default(),
             held: Cell::default(),
             last_key: RefCell::default(),
             window,
@@ -151,6 +154,29 @@ impl UiWindow {
                     ElementState::Pressed => UiEvent::PointerPressed { position, button },
                     ElementState::Released => UiEvent::PointerReleased { position, button },
                 });
+            }
+            // Windows reports pens this way, and touch screens do everywhere.
+            WindowEvent::Touch(touch) => {
+                let at = touch.location.to_logical::<f32>(self.window.scale_factor());
+                let (position, button) =
+                    (LogicalPosition::new(at.x, at.y), PointerEventButton::Left);
+                let is_first = self.touch.get().is_none_or(|id| id == touch.id);
+                if !is_first {
+                    return;
+                }
+                self.send(UiEvent::PointerMoved { position });
+                match touch.phase {
+                    TouchPhase::Started => {
+                        self.touch.set(Some(touch.id));
+                        self.send(UiEvent::PointerPressed { position, button });
+                    }
+                    TouchPhase::Moved => {}
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        self.touch.set(None);
+                        self.send(UiEvent::PointerReleased { position, button });
+                        self.send(UiEvent::PointerExited);
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (delta_x, delta_y) = match delta {
