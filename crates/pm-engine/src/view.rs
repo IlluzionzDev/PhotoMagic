@@ -166,6 +166,7 @@ fn covers(gpu: &Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::TextureV
 
 pub(crate) struct Stages {
     geometry: wgpu::ComputePipeline,
+    repairs: wgpu::ComputePipeline,
     pub edges: wgpu::ComputePipeline,
     pub paint: wgpu::ComputePipeline,
     masks: wgpu::ComputePipeline,
@@ -199,8 +200,10 @@ impl Stages {
             })
             .chain([include_str!("shaders/repair.wgsl").to_owned()])
             .collect();
-        let geometry =
-            gpu.shader("geometry", &(repair.clone() + include_str!("shaders/geometry.wgsl")));
+        let [geometry, repairs] = [false, true].map(|repairs| {
+            let choice = format!("const REPAIRS = {repairs};\n");
+            gpu.shader("geometry", &(choice + &repair + include_str!("shaders/geometry.wgsl")))
+        });
         let edges = gpu.shader("edges", &(repair + include_str!("shaders/edges.wgsl")));
         let noise = joined!("noise", "local", "changes", "noise");
         let tone = joined!("tone", "local", "changes", "tone");
@@ -215,6 +218,7 @@ impl Stages {
         };
         Self {
             geometry: gpu.compute(&geometry, "main"),
+            repairs: gpu.compute(&repairs, "main"),
             edges: gpu.compute(&edges, "main"),
             paint: gpu.compute(&brush, "main"),
             masks: gpu.compute(&masks, "main"),
@@ -376,25 +380,24 @@ impl Develop {
         let params = gpu.uniform(&shape.params);
         let lens = gpu.storage(&lens);
         if again {
-            self.pass(
-                encoder,
-                &stages.geometry,
-                &[
-                    (0, params.as_entire_binding()),
-                    (1, lens.as_entire_binding()),
-                    (2, Res::TextureView(stored.as_ref().unwrap_or(&photo.half))),
-                    (3, Res::TextureView(&photo.analysis)),
-                    (4, Res::TextureView(&photo.haze)),
-                    (5, Res::Sampler(&self.sampler)),
-                    (6, Res::TextureView(&layers.base)),
-                    (7, Res::TextureView(&layers.local)),
-                    (8, Res::TextureView(&photo.spill)),
-                    (9, repairs.spots(self).as_entire_binding()),
-                    (10, repairs.lists(self).as_entire_binding()),
-                    (11, repairs.edges(self).as_entire_binding()),
-                ],
-                size,
-            );
+            let entries = [
+                (0, params.as_entire_binding()),
+                (1, lens.as_entire_binding()),
+                (2, Res::TextureView(stored.as_ref().unwrap_or(&photo.half))),
+                (3, Res::TextureView(&photo.analysis)),
+                (4, Res::TextureView(&photo.haze)),
+                (5, Res::Sampler(&self.sampler)),
+                (6, Res::TextureView(&layers.base)),
+                (7, Res::TextureView(&layers.local)),
+                (8, Res::TextureView(&photo.spill)),
+                (9, repairs.spots(self).as_entire_binding()),
+                (10, repairs.lists(self).as_entire_binding()),
+                (11, repairs.edges(self).as_entire_binding()),
+            ];
+            self.pass(encoder, &stages.geometry, &entries, size);
+            if !settings.spots.is_empty() {
+                self.pass(encoder, &stages.repairs, &entries, size);
+            }
         }
 
         let mut plan = Plan::new(photo, settings, shape.half, scene.show);

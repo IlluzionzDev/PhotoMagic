@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use half::f16;
 use pm_catalog::{EditReader, data_folder, smart_copy};
 use pm_edit::{
-    Combine, Crop, Dab, Local, Mask, Part, Patch, Placement, Profile, Settings, Shape, Stroke,
-    WhiteBalance,
+    Combine, Crop, Dab, Local, Mask, Part, Patch, Path as Line, Placement, Profile, Settings,
+    Shape, Spot, Stroke, WhiteBalance,
 };
 use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
@@ -617,6 +617,17 @@ fn ten_masks() -> Vec<Mask> {
     shapes.into_iter().enumerate().map(mask).collect()
 }
 
+/// Sixty healed specks and a long healed line.
+fn sixty_spots() -> Vec<Spot> {
+    let speck = |i: usize| {
+        let at = [0.1 + 0.08 * (i % 11) as f32, 0.1 + 0.13 * (i / 11) as f32];
+        Spot { path: Line::point(at), size: 0.004 + 0.001 * (i % 9) as f32, ..Spot::default() }
+    };
+    let wire = (0..12).map(|i| Dab::new([0.05 + 0.08 * i as f32, 0.45], 1.0)).collect();
+    let line = Spot { path: wire, offset: [0.0, 0.06], size: 0.008, ..Spot::default() };
+    (0..60).map(speck).chain([line]).collect()
+}
+
 /// The whole of a strong edit with ten masks, while something about them moves.
 fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     let megapixels = f64::from(raw.width * raw.height) / 1e6;
@@ -630,7 +641,7 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     // What moves, and how fine the photo has to be: the settings, then the
     // middle of the picture.
     type Move = fn(&mut Settings, &mut [f32; 2], usize);
-    let moves: [(&str, Move); 8] = [
+    let moves: [(&str, Move); 10] = [
         ("exposure, without masks", |s, _, i| {
             s.masks.clear();
             s.exposure = (i as f32 * 0.05).sin();
@@ -653,11 +664,19 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
             }
         }),
         ("panning", |_, middle, i| middle[0] = 0.5 + 0.2 * (i as f32 * 0.05).sin()),
+        ("panning, only healing", |s, middle, i| {
+            *s = Settings { spots: sixty_spots(), ..Settings::default() };
+            middle[0] = 0.5 + 0.2 * (i as f32 * 0.05).sin();
+        }),
+        ("moving a healed spot", |s, _, i| {
+            *s = Settings { spots: sixty_spots(), ..Settings::default() };
+            s.spots[7].path = Line::point([0.3 + 0.001 * i as f32, 0.5]);
+        }),
     ];
     let mut drawing = View::default();
     for (zoom, name) in [(None, "fit"), (Some(1.0), "100%")] {
         for (what, change) in moves {
-            if what == "panning" && zoom.is_none() {
+            if what.starts_with("panning") && zoom.is_none() {
                 continue;
             }
             let mut frame = |i: usize| {

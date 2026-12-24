@@ -1,6 +1,9 @@
 // Finds which part of the sensor each output pixel shows, and samples it. Crop,
 // straightening, perspective and the lens are all handled in this one step, so
 // the photo is only ever resampled once.
+//
+// This is built twice. With REPAIRS it only draws what is close to a spot, on
+// top of what the other has drawn. In one, repairs would slow down every pixel.
 
 @group(0) @binding(3) var analysis: texture_2d<f32>;
 @group(0) @binding(4) var haze: texture_2d<f32>;
@@ -27,7 +30,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let uv = to_uv(at);
     let fringed = p.lens == 1u && (bend.x != bend.y || bend.z != bend.y);
     var all = Repaired();
-    if has_spots(at) {
+    if REPAIRS {
+        if !has_spots(at) { return; }
         all = repaired(at, level, 0xffffffffu);
         if fringed {
             all.texel.r = repaired(place * bend.x, level, 0xffffffffu).texel.r;
