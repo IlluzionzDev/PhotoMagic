@@ -19,6 +19,7 @@ libraw = ["pm-raw/libraw"]
 anyhow.workspace = true
 half.workspace = true
 image.workspace = true
+pm-ai.workspace = true
 pm-catalog.workspace = true
 pm-edit.workspace = true
 pm-engine.workspace = true

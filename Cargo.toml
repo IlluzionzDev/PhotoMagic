@@ -10,6 +10,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+pm-ai = { path = "crates/pm-ai" }
 pm-catalog = { path = "crates/pm-catalog" }
 pm-edit = { path = "crates/pm-edit" }
 pm-engine = { path = "crates/pm-engine" }
@@ -32,6 +33,8 @@ half = { version = "2.7", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 kamadak-exif = "0.6"
 moxcms = "0.8"
+# ONNX Runtime. It has no final version yet, so this one is pinned.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "half", "api-24", "download-binaries"] }
 # The same versions as in Slint, so that nothing is built twice.
 parley = "0.12"
 png = "0.18"

@@ -6,8 +6,10 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
+use pm_ai::{Assistant, Models, Skill};
 use pm_catalog::{
-    Edit, EditReader, Naming, data_folder, facts_of, is_finished, smart_copy, start_of,
+    ContentId, Edit, EditReader, Naming, cache_folder, data_folder, facts_of, is_finished,
+    smart_copy, start_of,
 };
 use pm_edit::{
     Combine, Crop, Dab, Local, Mask, Part, Patch, Path as Line, Placement, Profile, Settings,
@@ -55,6 +57,9 @@ pm panorama <raw>...                join photos taken side by side, likewise
 pm render <raw> <out.png> [file]    a quick look with a preset or settings file, next to the
                                     camera's own version
 pm presets <file or folder>...      show what Lightroom presets would bring, without adding them
+pm models                           list the models that AI tools need, and which are here
+pm models download <name>...        or all. They stay on this computer, as do your photos
+pm models delete <name>...
 pm check <raw>...                   confirm that exports match the screen
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed";
 
@@ -69,6 +74,11 @@ fn main() -> Result<()> {
         }
         [kind @ ("hdr" | "panorama"), _, ..] => merge(kind, &args[1..]),
         ["presets", _, ..] => presets(&paths(1)),
+        ["models"] => {
+            list_models(&assistant()?);
+            Ok(())
+        }
+        ["models", what @ ("download" | "delete"), _, ..] => change_models(what, &args[2..]),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
@@ -84,6 +94,54 @@ fn main() -> Result<()> {
 fn engine(gpu: &Gpu) -> Result<Arc<Develop>> {
     let profiles = ProfileLibrary::open(data_folder()?.join("profiles"));
     Ok(Arc::new(Develop::new(gpu, Arc::new(profiles))))
+}
+
+fn assistant() -> Result<Assistant> {
+    let data = data_folder()?;
+    Ok(Assistant::open(&data, &cache_folder(&data)))
+}
+
+fn list_models(assistant: &Assistant) {
+    let models = assistant.runtime.models();
+    for model in Models::all() {
+        let here = if models.has(model.skill) { "here" } else { "not here" };
+        let size = model.bytes() as f64 / 1e6;
+        println!("{:<9} {size:>4.0} MB  {here:<9} {}", model.skill.folder(), model.about);
+        println!("{:29}{} ({}), {}", "", model.by, model.licence, model.home);
+    }
+    println!("\nthey are kept in {}", models.folder().display());
+}
+
+fn change_models(what: &str, names: &[String]) -> Result<()> {
+    let assistant = assistant()?;
+    let skills: Vec<Skill> = if names == ["all"] {
+        Models::all().iter().map(|m| m.skill).collect()
+    } else {
+        let find = |name: &String| {
+            Skill::named(name).with_context(|| format!("there is no model called {name}"))
+        };
+        names.iter().map(find).collect::<Result<_>>()?
+    };
+    let models = assistant.runtime.models();
+    for skill in skills {
+        let title = skill.model().title;
+        if what == "delete" {
+            models.delete(skill)?;
+            println!("{title} is gone");
+            continue;
+        }
+        let shown = std::sync::atomic::AtomicU32::new(0);
+        let report = |done: f32| {
+            let tenth = (done * 10.0) as u32;
+            if shown.swap(tenth, std::sync::atomic::Ordering::Relaxed) < tenth {
+                eprintln!("{title}: {}%", tenth * 10);
+            }
+            Ok(())
+        };
+        models.fetch(skill, &report).with_context(|| format!("cannot download {title}"))?;
+        println!("{title} is here");
+    }
+    Ok(())
 }
 
 fn merge(kind: &str, args: &[String]) -> Result<()> {
@@ -247,6 +305,7 @@ fn export_all(args: &[String]) -> Result<()> {
         let _ = send.send(outcome);
     });
     let options = Arc::new(options);
+    let assistant = Arc::new(assistant()?);
     let mut failed = 0;
     for (i, photo) in photos.iter().enumerate() {
         let edit = || -> Result<Edit> {
@@ -269,9 +328,14 @@ fn export_all(args: &[String]) -> Result<()> {
             let edit = edit()?;
             let name = Naming(&options.naming).name(photo, &facts_of(photo)?, options.first + i);
             let path = photo.clone();
+            let (assistant, settings) = (assistant.clone(), edit.settings.clone());
+            let content = ContentId::of(photo)?.0;
             exporter.add(Job {
                 source: photo.clone(),
                 read: Box::new(move || PhotoFile::open(&path)?.decode()),
+                complete: Some(Box::new(move |develop, raw, loaded| {
+                    assistant.complete(develop, &content, raw, loaded, &settings, &|_| Ok(()))
+                })),
                 settings: edit.settings,
                 about: About::default(),
                 sidecar: None,

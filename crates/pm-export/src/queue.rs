@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use anyhow::{Result, anyhow};
 use pm_edit::Settings;
-use pm_engine::{Develop, Gpu, StillRenderer, release_freed_memory};
+use pm_engine::{Develop, Gpu, Photo, StillRenderer, release_freed_memory};
 use pm_raw::{PhotoInfo, RawPhoto};
 
 use crate::formats::Pixels;
@@ -21,10 +21,14 @@ pub struct Output {
     pub options: Arc<ExportOptions>,
 }
 
+/// Adds to a photo what its settings ask for and the engine cannot do itself.
+pub type Complete = Box<dyn FnOnce(&Develop, &RawPhoto, Photo) -> Result<Photo> + Send>;
+
 pub struct Job {
     pub source: PathBuf,
     /// Reads the photo when its turn comes.
     pub read: Box<dyn FnOnce() -> Result<RawPhoto> + Send>,
+    pub complete: Option<Complete>,
     pub settings: Settings,
     pub about: About,
     /// For files that are copied rather than drawn.
@@ -179,7 +183,7 @@ impl Drop for Exporter {
 
 /// Draws every file that is wanted of a photo. False once nobody is listening.
 fn draw_all(renderer: &StillRenderer, job: Job, pool: &Pool, send: &SyncSender<Drawn>) -> bool {
-    let Job { source, read, settings, about, sidecar, outputs } = job;
+    let Job { source, read, complete, settings, about, sidecar, outputs } = job;
     let about = Arc::new(about);
     let mut photo = Ok(None);
     let (mut info, mut reduced) = (Arc::new(PhotoInfo::default()), false);
@@ -187,6 +191,9 @@ fn draw_all(renderer: &StillRenderer, job: Job, pool: &Pool, send: &SyncSender<D
         photo = pool.run(|| {
             let raw = read()?;
             let mut photo = renderer.develop.load_patiently(&raw);
+            if let Some(complete) = complete {
+                photo = complete(&renderer.develop, &raw, photo)?;
+            }
             renderer.develop.add_detail_patiently(&mut photo);
             (info, reduced) = (Arc::new(raw.info), raw.reduced > 1.0);
             Ok(Some(photo))
