@@ -17,7 +17,11 @@ const CELLS: usize = 64;
 /// Places around a round spot where it is compared with its source.
 const ROUND_EDGES: usize = 24;
 /// The most for a line.
-const MOST_EDGES: usize = 512;
+const MOST_EDGES: usize = 4096;
+/// How far along a line edges matter, in radii.
+const REACH: f32 = 5.0;
+/// The longest piece of a line, in radii.
+const PIECE: f32 = 8.0;
 /// The same as `FLOOR` in `repair.wgsl`.
 const FLOOR: f32 = 0.002;
 
@@ -148,7 +152,7 @@ impl Shape {
             .collect();
         let pieces = match dabs.len() {
             1 => vec![[dabs[0]; 2]],
-            _ => dabs.windows(2).map(|pair| [pair[0], pair[1]]).collect(),
+            _ => dabs.windows(2).flat_map(|p| cut([p[0], p[1]], PIECE * spot.size)).collect(),
         };
         let offset = if spot.has_source() { spot.offset } else { [0.0; 2] };
         Self { pieces, radius: spot.size, offset: [0, 1].map(|i| 2.0 * offset[i] * half[i]) }
@@ -171,6 +175,10 @@ impl Shape {
         area
     }
 
+    fn is_round(&self) -> bool {
+        matches!(self.pieces[..], [[a, b]] if a == b)
+    }
+
     /// Places along its edge, and roughly how far apart they are.
     fn outline(&self) -> (Vec<Place>, f32) {
         let r = self.radius;
@@ -180,10 +188,8 @@ impl Shape {
                 [x + r * cos, y + r * sin]
             })
         };
-        if let [[a, b]] = self.pieces[..]
-            && a == b
-        {
-            return (circle(a, ROUND_EDGES).collect(), 0.26 * r);
+        if self.is_round() {
+            return (circle(self.pieces[0][0], ROUND_EDGES).collect(), 0.26 * r);
         }
         let length: f32 = self.pieces.iter().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1])).sum();
         let apart = (0.4 * r).max((2.0 * length + 6.3 * r) / (0.9 * MOST_EDGES as f32));
@@ -209,6 +215,13 @@ impl Shape {
         }
         (found, apart)
     }
+}
+
+/// Cuts a piece of a line into shorter ones.
+fn cut([a, b]: Piece, longest: f32) -> Vec<Piece> {
+    let count = ((b[0] - a[0]).hypot(b[1] - a[1]) / longest).ceil().clamp(1.0, 500.0);
+    let at = |i: f32| [0, 1].map(|c| a[c] + (b[c] - a[c]) * i / count);
+    (0..count as usize).map(|i| [at(i as f32), at(i as f32 + 1.0)]).collect()
 }
 
 fn distance([x, y]: Place, [a, b]: Piece) -> f32 {
@@ -281,9 +294,20 @@ impl Layout {
                 let [x, y] = shape.offset;
                 data[1 + 3 * i] = [shape.radius, full, spot.opacity / 100.0, kind];
                 data[2 + 3 * i] = [x, y, spot.darken / 100.0, soft];
-                let (pieces, count) = (data.len(), shape.pieces.len());
-                data[3 + 3 * i] = [pieces, count, first, edges.len() - first].map(|v| v as f32);
-                data.extend(shape.pieces.iter().map(|[a, b]| [a[0], a[1], b[0], b[1]]));
+                // A round spot is small enough for all of its edge to matter.
+                let reach = REACH * shape.radius;
+                let fade = if shape.is_round() { 0.0 } else { 1.0 / (reach * reach) };
+                data[3 + 3 * i] = [data.len() as f32, shape.pieces.len() as f32, fade, 0.0];
+                for piece in &shape.pieces {
+                    let near = |e: &[f32; 4]| {
+                        fade == 0.0 || distance([e[0], e[1]], *piece) < reach + shape.radius
+                    };
+                    let from = edges[first..].iter().position(near).unwrap_or(0);
+                    let to = edges[first..].iter().rposition(near).map_or(0, |last| last + 1);
+                    let [a, b] = piece;
+                    data.push([a[0], a[1], b[0], b[1]]);
+                    data.push([(first + from) as f32, to.saturating_sub(from) as f32, 0.0, 0.0]);
+                }
             }
             if edges.len() > start {
                 ranges.push(start as u32..edges.len() as u32);

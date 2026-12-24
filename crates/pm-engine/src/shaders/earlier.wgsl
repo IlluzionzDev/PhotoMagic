@@ -7,13 +7,13 @@ fn repaired_LEVEL(place: vec2f, level: f32, before: u32) -> vec4f {
     for (var i = lists[cell]; i < lists[cell + 1u]; i++) {
         let spot = lists[i];
         if spot >= before { break; }
-        let covered = coverage(spot, place);
-        if covered <= 0.0 { continue; }
+        let cover = coverage(spot, place);
+        if cover.amount <= 0.0 { continue; }
         var source = texel;
         if !is_red_eye(spot) {
             source = repaired_DEEPER(place + spots[spot * 3u + 2u].xy, level, spot);
         }
-        texel = mix(texel, replaced(spot, place, texel, source), covered);
+        texel = mix(texel, replaced(spot, place, cover.piece, texel, source), cover.amount);
     }
     return texel;
 }

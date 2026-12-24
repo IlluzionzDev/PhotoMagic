@@ -22,8 +22,11 @@ struct Params {
 // three entries for each spot:
 //   radius, radius without its feather, opacity, kind (heal, clone, red-eye)
 //   offset to the source, how much to darken, softness of the edges
-//   first piece of its line, number of pieces, first edge, number of edges
-// Then all pieces of lines, as two ends. Then the edges: place, spot, mip level.
+//   first piece of its line, number of pieces, how quickly edges lose influence
+// Then two entries for each piece of a line:
+//   both ends
+//   first edge that matters to it, number of edges
+// Then the edges: place, spot, mip level.
 @group(0) @binding(9) var<storage, read> spots: array<vec4f>;
 // Where the list of each cell starts, then the spots in each cell.
 @group(0) @binding(10) var<storage, read> lists: array<u32>;
@@ -86,32 +89,42 @@ fn has_spots(place: vec2f) -> bool {
     return lists[cell] < lists[cell + 1u];
 }
 
-// How much of a spot there is at a place, from 0 to 1.
-fn coverage(spot: u32, place: vec2f) -> f32 {
+// How much of a spot there is at a place, from 0 to 1, and the nearest piece of
+// its line.
+struct Cover { amount: f32, piece: u32 }
+
+fn coverage(spot: u32, place: vec2f) -> Cover {
     let shape = spots[spot * 3u + 1u];
     let span = vec4u(spots[spot * 3u + 3u]);
     var nearest = 1e9;
-    for (var i = span.x; i < span.x + span.y; i++) {
+    var piece = 0u;
+    for (var i = span.x; i < span.x + 2u * span.y; i += 2u) {
         let along = spots[i].zw - spots[i].xy;
         let away = place - spots[i].xy;
         let t = clamp(dot(away, along) / max(dot(along, along), 1e-12), 0.0, 1.0);
-        nearest = min(nearest, length(away - along * t));
+        let far = length(away - along * t);
+        if far < nearest { piece = i; }
+        nearest = min(nearest, far);
     }
-    return (1.0 - smoothstep(shape.y, shape.x, nearest)) * shape.z;
+    return Cover((1.0 - smoothstep(shape.y, shape.x, nearest)) * shape.z, piece);
 }
 
 // How much lighter a healed place has to be than its source, in stops of each
 // colour. It fits exactly at the edges and changes smoothly in between: for a
-// round spot these weights solve Laplace's equation (Poisson's integral).
-fn healing(spot: u32, place: vec2f) -> vec3f {
-    let span = vec4u(spots[spot * 3u + 3u]);
+// round spot these weights solve Laplace's equation (Poisson's integral). Along a
+// line, the edges further down fade out.
+fn healing(spot: u32, place: vec2f, piece: u32) -> vec3f {
+    let span = vec4u(spots[piece + 1u]);
     let soft = spots[spot * 3u + 2u].w;
+    let fade = spots[spot * 3u + 3u].z;
     let first = u32(spots[0].w);
     var sum = vec3f(0.0);
     var weight = 1e-9;
-    for (var i = span.z; i < span.z + span.w; i++) {
+    for (var i = span.x; i < span.x + span.y; i++) {
         let away = place - spots[first + i].xy;
-        let w = 1.0 / (dot(away, away) + soft);
+        let far = dot(away, away);
+        let near = max(1.0 - far * fade, 0.0);
+        let w = near * near / (far + soft);
         sum += edges[i].rgb * w;
         weight += w;
     }
@@ -119,11 +132,11 @@ fn healing(spot: u32, place: vec2f) -> vec3f {
 }
 
 // What a spot turns its source into.
-fn replaced(spot: u32, place: vec2f, own: vec4f, source: vec4f) -> vec4f {
+fn replaced(spot: u32, place: vec2f, piece: u32, own: vec4f, source: vec4f) -> vec4f {
     let kind = u32(spots[spot * 3u + 1u].w);
     let how = spots[spot * 3u + 2u];
     if kind == 0u {
-        let light = max(source.rgb + FLOOR, vec3f(1e-5)) * exp2(healing(spot, place));
+        let light = max(source.rgb + FLOOR, vec3f(1e-5)) * exp2(healing(spot, place, piece));
         return vec4f(light - FLOOR, source.a);
     }
     if kind == 1u {
@@ -163,12 +176,13 @@ fn repaired(place: vec2f, level: f32, before: u32) -> Repaired {
     for (var i = lists[cell]; i < lists[cell + 1u]; i++) {
         let spot = lists[i];
         if spot >= before { break; }
-        let covered = coverage(spot, place);
+        let cover = coverage(spot, place);
+        let covered = cover.amount;
         if covered <= 0.0 { continue; }
         var source = all.texel;
         let shift = spots[spot * 3u + 2u].xy;
         if !is_red_eye(spot) { source = repaired_4(place + shift, level, spot); }
-        let fixed = replaced(spot, place, all.texel, source);
+        let fixed = replaced(spot, place, cover.piece, all.texel, source);
         if !is_red_eye(spot) && covered >= all.share {
             all.shift = shift;
             all.stops = log2(max(dot(fixed.rgb, p.luma.xyz) + FLOOR, 1e-5)
