@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{SIZE, difference, gradient, on_screen, photo_of, pixel, studio};
+use common::{SIZE, difference, gradient, on_screen, photo_of, pixel, samples, studio};
 use pm_edit::{Crop, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance};
 use pm_engine::{Still, View};
 use pm_raw::RawPhoto;
@@ -108,10 +108,11 @@ fn tiles_join_without_seams() {
     // Large enough for several tiles.
     let mut raw = photo_of(gradient, 0);
     let (width, height) = (4200u32, 2200u32);
-    let flat = photo_of(|_, _| [0.2, 0.1, 0.05], 0);
-    raw.samples = (0..height)
+    let mut flat = photo_of(|_, _| [0.2, 0.1, 0.05], 0);
+    let flat = samples(&mut flat);
+    *samples(&mut raw) = (0..height)
         .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .map(|(x, y)| flat.samples[((y % 2) * SIZE.0 + x % 2) as usize])
+        .map(|(x, y)| flat[((y % 2) * SIZE.0 + x % 2) as usize])
         .collect();
     (raw.width, raw.height) = (width, height);
     let photo = studio.load(&raw);
@@ -294,7 +295,7 @@ fn nothing_stale_is_shown_when_settings_change() {
 fn noisy() -> RawPhoto {
     let mut raw = photo_of(|_, _| [0.12; 3], 0);
     let mut seed = 5u32;
-    for sample in &mut raw.samples {
+    for sample in samples(&mut raw) {
         let mut sum = 0.0;
         for _ in 0..12 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

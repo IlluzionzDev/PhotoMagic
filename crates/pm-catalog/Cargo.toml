@@ -10,6 +10,8 @@ description = "The library: photos, their notes and their edits"
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+fast_image_resize.workspace = true
+half.workspace = true
 image.workspace = true
 pm-edit.workspace = true
 pm-raw.workspace = true

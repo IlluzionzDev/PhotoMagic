@@ -48,14 +48,14 @@ fn photos(count: usize) -> String {
     if count == 1 { "1 photo".into() } else { format!("{count} photos") }
 }
 
-/// Settings of Adobe's apps from the text of a sidecar.
-fn adobe(text: &str) -> Option<pm_edit::Settings> {
+/// Settings of Adobe's apps from the text of a sidecar, on top of those that the
+/// photo starts with.
+fn adobe(text: &str, start: pm_edit::Settings) -> Option<pm_edit::Settings> {
     // Most sidecars hold no edit, only notes.
     if !text.contains("camera-raw-settings") {
         return None;
     }
     let read = pm_preset::read_xmp(text).ok()?;
-    let start = pm_edit::Settings::default();
     let settings = read.preset.apply(&start, 1.0, None);
     (settings != start).then_some(settings)
 }

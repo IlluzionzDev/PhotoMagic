@@ -154,6 +154,8 @@ pub enum ExportScope {
 pub struct Shot {
     pub camera: String,
     pub iso: Option<u32>,
+    /// The file holds a finished picture rather than what a sensor recorded.
+    pub finished: bool,
 }
 
 /// One photo's edit, kept with its undo history for as long as the app runs.
@@ -591,7 +593,7 @@ impl Model {
     /// Hands a photo's edit over to be written.
     fn save(&mut self, id: PhotoId) {
         if let Some(d) = self.documents.get(&id) {
-            let look = look_of(&d.history.now);
+            let look = look_of(&d.history.now, d.shot.finished);
             let edit = Edit { settings: d.history.now.clone(), snapshots: d.snapshots.clone() };
             self.library.save_edit(id, look, edit, d.history.to_record());
         }

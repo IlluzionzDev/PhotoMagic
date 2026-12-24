@@ -1,11 +1,12 @@
 //! Finding photos on disk and reading what they say about themselves.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
-use pm_raw::RawFile;
+use pm_raw::PhotoFile;
 
 use crate::ids::ContentId;
 use crate::library::Facts;
@@ -13,9 +14,14 @@ use crate::time::Civil;
 
 const RAW: [&str; 10] = ["cr3", "cr2", "nef", "arw", "raf", "dng", "orf", "rw2", "pef", "srw"];
 
+/// Pictures that are already finished.
+const FINISHED: [&str; 5] = ["jpg", "jpeg", "png", "tif", "tiff"];
+
 /// Pictures and videos that cameras also make, which are not supported yet.
-const OTHER: [&str; 10] =
-    ["jpg", "jpeg", "heic", "heif", "hif", "tif", "tiff", "mp4", "mov", "crm"];
+const OTHER: [&str; 6] = ["heic", "heif", "hif", "mp4", "mov", "crm"];
+
+/// What cameras save next to a RAW file, as a second copy of the same photo.
+const PAIRED: [&str; 2] = ["jpg", "jpeg"];
 
 /// Things that look like folders but are really documents or apps.
 const PACKAGES: [&str; 6] = ["app", "photoslibrary", "lrdata", "lrcat-data", "bundle", "aplibrary"];
@@ -29,8 +35,29 @@ fn is_hidden(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))
 }
 
-pub fn is_raw(path: &Path) -> bool {
+fn is_raw(path: &Path) -> bool {
     has_extension(path, &RAW) && !is_hidden(path)
+}
+
+/// Whether a file, going by its name, holds a picture that someone has already
+/// made, rather than what a sensor recorded.
+pub fn is_finished(path: &Path) -> bool {
+    has_extension(path, &FINISHED)
+}
+
+pub fn is_photo(path: &Path) -> bool {
+    is_raw(path) || (is_finished(path) && !is_hidden(path))
+}
+
+/// Leaves out the pictures that a camera saved along with its RAW files.
+fn without_pairs<T>(photos: &mut Vec<T>, path: impl Fn(&T) -> PathBuf) {
+    let stem = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
+    let raw: HashSet<String> =
+        photos.iter().map(&path).filter(|p| is_raw(p)).map(|p| stem(&p)).collect();
+    photos.retain(|photo| {
+        let path = path(photo);
+        !(has_extension(&path, &PAIRED) && raw.contains(&stem(&path)))
+    });
 }
 
 fn is_folder(path: &Path) -> bool {
@@ -69,7 +96,7 @@ pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<PathBu
             let path = entry.path();
             // A link to a folder further up would go round for ever.
             let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
-            if is_raw(&path) {
+            if is_photo(&path) {
                 photos.push(path);
             } else if has_extension(&path, &OTHER) && !is_hidden(&path) {
                 others += 1;
@@ -78,6 +105,7 @@ pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<PathBu
             }
         }
     }
+    without_pairs(&mut photos, PathBuf::clone);
     photos.sort();
     Ok((photos, others))
 }
@@ -93,7 +121,7 @@ pub fn facts_of(path: &Path) -> Result<Facts> {
     let (size, modified) =
         size_and_time(path).with_context(|| format!("cannot read {}", path.display()))?;
     let content = ContentId::of(path)?;
-    let file = RawFile::open(path)?;
+    let file = PhotoFile::open(path)?;
     let info = file.info()?;
     let (width, height) = file.size().unwrap_or_default();
     let seconds = info.capture.exposure_time.filter(|t| t.1 > 0);
@@ -126,11 +154,13 @@ pub fn check_folder(folder: &Path) -> FolderCheck {
     let files = entries.map(|entries| {
         let photo = |entry: std::fs::DirEntry| {
             let path = entry.path();
-            let name = path.file_name()?.to_str().filter(|_| is_raw(&path))?.to_owned();
+            let name = path.file_name()?.to_str().filter(|_| is_photo(&path))?.to_owned();
             let (size, modified) = size_and_time(&path).ok()?;
             Some((name, size, modified))
         };
-        entries.flatten().filter_map(photo).collect()
+        let mut files: Vec<_> = entries.flatten().filter_map(photo).collect();
+        without_pairs(&mut files, |f| PathBuf::from(&f.0));
+        files
     });
     FolderCheck { folder: folder.to_owned(), files }
 }
@@ -149,6 +179,8 @@ mod tests {
             "notes.txt",
             "._1.cr3",
             "1.JPG",
+            "clip.mov",
+            "b/scan.jpg",
             "b/3.nef",
             "b/c/4.arw",
             ".hidden/5.cr3",
@@ -159,7 +191,10 @@ mod tests {
         let (photos, others) = find_photos(&scratch.0, &|| false).unwrap();
         let names: Vec<_> =
             photos.iter().map(|p| p.strip_prefix(&scratch.0).unwrap().to_str().unwrap()).collect();
-        assert_eq!((names, others), (vec!["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw"], 1));
+        assert_eq!(
+            (names, others),
+            (vec!["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw", "b/scan.jpg"], 1)
+        );
         assert_eq!(list_folders(&scratch.0), [scratch.0.join("b")]);
         let check = check_folder(&scratch.0).files.unwrap();
         assert_eq!(check.len(), 2);

@@ -77,7 +77,7 @@ fn busy() -> (Library, Vec<PhotoId>) {
     let settings = Settings { exposure: 1.5, ..Default::default() };
     let history = History::new("Original", settings.clone()).to_record();
     let edit = Edit { settings: settings.clone(), snapshots: Vec::new() };
-    l.save_edit(photos[2], look_of(&settings), edit, history);
+    l.save_edit(photos[2], look_of(&settings, false), edit, history);
     (l, photos)
 }
 
@@ -230,10 +230,10 @@ fn undoing_a_step_does_not_touch_edits_made_since() {
     let step = l.step("Rate", |l| l.change(photos[0], |p| p.rating = 5)).unwrap();
     let settings = Settings { exposure: 1.0, ..Default::default() };
     let edit = Edit { settings: settings.clone(), snapshots: Vec::new() };
-    l.save_edit(photos[0], look_of(&settings), edit, Default::default());
+    l.save_edit(photos[0], look_of(&settings, false), edit, Default::default());
     l.swap(step);
     let photo = l.photo(photos[0]).unwrap();
-    assert_eq!((photo.rating, photo.look, photo.saved), (0, look_of(&settings), true));
+    assert_eq!((photo.rating, photo.look, photo.saved), (0, look_of(&settings, false), true));
     // A copy that is undone is only put away, so its edit is still there.
     let mut copy = None;
     let step = l.step("Copy", |l| copy = l.copy_photo(photos[1])).unwrap();
@@ -453,7 +453,7 @@ fn a_catalog_can_only_be_open_once() {
 
 fn start(plan: ImportPlan, data: &Path, library: &Library) -> (ImportJob, Receiver<ImportEvent>) {
     let old = Arc::new(OldEdits::open(data.join("edits")));
-    let reader = Reader { old, adobe: |_| None };
+    let reader = Reader { old, adobe: |_, _| None };
     let (sender, events) = channel();
     let report = move |event| sender.send(event).unwrap();
     (ImportJob::start(plan, data, library.known(), reader, report).unwrap(), events)
@@ -599,7 +599,7 @@ fn adding_leaves_files_where_they_are_and_carries_old_edits_over() {
     assert_eq!(import(plan, &scratch.0, &mut library).1, 4);
     let photo = library.photo(library.at(&files[1]).unwrap()).unwrap();
     let settings = Settings { exposure: 0.75, ..Default::default() };
-    assert_eq!((photo.saved, photo.look), (true, look_of(&settings)));
+    assert_eq!((photo.saved, photo.look), (true, look_of(&settings, false)));
     let photo = library.photo(library.at(&files[2]).unwrap()).unwrap();
     assert_eq!((photo.saved, photo.look, photo.rating), (true, 0, 2));
     let edits = library.writes.iter().filter(|w| matches!(w, Write::Edit(..))).count();

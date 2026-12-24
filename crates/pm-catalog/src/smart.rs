@@ -7,10 +7,11 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use half::f16;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
-use pm_raw::{Capture, PhotoInfo, RawPhoto};
+use pm_raw::{Capture, Finished, Mosaic, PhotoInfo, Pixels, RawPhoto};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +51,24 @@ struct Header {
     model: String,
     /// The length of each plane's JPEG.
     planes: [usize; 4],
+    /// Set for photos that are not a mosaic, which take a single JPEG in colour.
+    #[serde(default)]
+    colour: Option<Colour>,
 }
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum Colour {
+    Finished {
+        srgb: bool,
+    },
+    /// Light, as a root of its share of the brightest there is.
+    Light {
+        peak: f32,
+    },
+}
+
+/// Keeps the dark parts from being lost to rounding.
+const ROOT: f32 = 3.0;
 
 /// The folder where they are kept.
 #[derive(Clone, Debug)]
@@ -90,7 +108,7 @@ pub fn smart_copy(raw: &RawPhoto) -> Result<RawPhoto> {
 /// Opens a photo, falling back to its smart preview if the file is not there.
 /// Also says whether that was needed.
 pub fn open_either(path: &Path, id: ContentId, smart: &SmartPreviews) -> Result<(RawPhoto, bool)> {
-    let original = pm_raw::RawFile::open(path).and_then(|f| f.decode());
+    let original = pm_raw::PhotoFile::open(path).and_then(|f| f.decode());
     match original {
         Ok(raw) => Ok((raw, false)),
         Err(_) if !path.exists() && smart.has(id) => Ok((smart.load(id)?, true)),
@@ -121,7 +139,93 @@ fn weights(from: usize, to: usize, offset: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
+/// The colours of a photo that is no mosaic, smaller and as a JPEG.
+fn pack_colour(raw: &RawPhoto) -> Result<(Vec<u8>, (u32, u32), Colour)> {
+    use fast_image_resize as resize;
+    use resize::{PixelType, images::Image};
+    let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let encode =
+        |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let flat = |light: Vec<[f32; 3]>| light.into_flattened();
+    let (light, colour) = match &raw.pixels {
+        Pixels::Mosaic(_) => bail!("a mosaic is kept in planes"),
+        Pixels::Light(pixels) => {
+            let read = |p: &[f16; 4]| [p[0], p[1], p[2]].map(|v| v.to_f32().max(0.0));
+            let light: Vec<_> = pixels.par_iter().map(read).collect();
+            let peak = light.par_iter().map(|p| p[0].max(p[1]).max(p[2])).reduce(|| 1.0, f32::max);
+            (flat(light), Colour::Light { peak })
+        }
+        Pixels::Finished(Finished::Eight { pixels, srgb }) => {
+            let table: [f32; 256] = std::array::from_fn(|i| decode(i as f32 / 255.0));
+            let read = |p: &[u8; 4]| [p[0], p[1], p[2]].map(|v| table[usize::from(v)]);
+            (flat(pixels.par_iter().map(read).collect()), Colour::Finished { srgb: *srgb })
+        }
+        Pixels::Finished(Finished::Sixteen { pixels, srgb }) => {
+            let read = |p: &[f16; 4]| [p[0], p[1], p[2]].map(|v| decode(v.to_f32()));
+            (flat(pixels.par_iter().map(read).collect()), Colour::Finished { srgb: *srgb })
+        }
+    };
+    let scale = (raw.width.max(raw.height) as f32 / LONG_SIDE as f32).max(1.0);
+    let side = |v: u32| ((v as f32 / scale).round() as u32).max(16);
+    let (width, height) = (side(raw.width), side(raw.height));
+    let bytes = light.into_iter().flat_map(f32::to_ne_bytes).collect();
+    let source = Image::from_vec_u8(raw.width, raw.height, bytes, PixelType::F32x3)?;
+    let mut small = Image::new(width, height, PixelType::F32x3);
+    let method = resize::ResizeAlg::Convolution(resize::FilterType::Bilinear);
+    let options = resize::ResizeOptions::new().resize_alg(method);
+    resize::Resizer::new().resize(&source, &mut small, &options)?;
+    let code = |v: &[u8; 4]| {
+        let v = f32::from_ne_bytes(*v);
+        let v = match colour {
+            Colour::Finished { .. } => encode(v.clamp(0.0, 1.0)),
+            Colour::Light { peak } => (v / peak).clamp(0.0, 1.0).powf(1.0 / ROOT),
+        };
+        (v * 255.0).round() as u8
+    };
+    let codes: Vec<u8> = small.buffer().as_chunks::<4>().0.par_iter().map(code).collect();
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, QUALITY + 4).write_image(
+        &codes,
+        width,
+        height,
+        ExtendedColorType::Rgb8,
+    )?;
+    Ok((jpeg, (width, height), colour))
+}
+
+fn unpack_colour(jpeg: &[u8], size: (u32, u32), colour: Colour) -> Result<Pixels> {
+    let image = image::load_from_memory(jpeg)?.into_rgba8();
+    ensure!(image.dimensions() == size, "wrong size");
+    let codes = image.as_raw().as_chunks::<4>().0;
+    Ok(match colour {
+        Colour::Finished { srgb } => {
+            Pixels::Finished(Finished::Eight { pixels: codes.to_vec(), srgb })
+        }
+        Colour::Light { peak } => {
+            let levels: [f16; 256] =
+                std::array::from_fn(|i| f16::from_f32((i as f32 / 255.0).powf(ROOT) * peak));
+            let light = |p: &[u8; 4]| {
+                let [r, g, b, _] = p.map(|v| levels[usize::from(v)]);
+                [r, g, b, f16::ZERO]
+            };
+            Pixels::Light(codes.par_iter().map(light).collect())
+        }
+    })
+}
+
 fn pack(raw: &RawPhoto) -> Result<Vec<u8>> {
+    let Some(mosaic) = raw.mosaic() else {
+        let (jpeg, (width, height), colour) = pack_colour(raw)?;
+        let header = Header {
+            width,
+            height,
+            reduced: raw.reduced * raw.width as f32 / width as f32,
+            planes: [jpeg.len(), 0, 0, 0],
+            colour: Some(colour),
+            ..Header::of(raw)
+        };
+        return assemble(&header, &[jpeg]);
+    };
     let long = raw.width.max(raw.height);
     let scale = (long as f32 / LONG_SIDE as f32).max(1.0);
     let half = |side: u32| ((side as f32 / scale / 2.0).round() as usize).max(8);
@@ -132,11 +236,11 @@ fn pack(raw: &RawPhoto) -> Result<Vec<u8>> {
         let (row, column) = (position / 2, position % 2);
         let (across, down) =
             (weights(from_width, width, column), weights(from_height, height, row));
-        let (black, white) = (raw.black[position], raw.white[position]);
+        let (black, white) = (mosaic.black[position], mosaic.white[position]);
         let level = 1.0 / (white - black).max(1.0);
         let mut narrow = vec![0f32; width * from_height];
         narrow.par_chunks_exact_mut(width).enumerate().for_each(|(y, out)| {
-            let line = &raw.samples[(y * 2 + row) * stride..][..stride];
+            let line = &mosaic.samples[(y * 2 + row) * stride..][..stride];
             for (out, (first, weights)) in out.iter_mut().zip(&across) {
                 let sample = |k: usize| f32::from(line[(first + k) * 2 + column]);
                 let sum: f32 = weights.iter().enumerate().map(|(k, w)| sample(k) * w).sum();
@@ -165,26 +269,45 @@ fn pack(raw: &RawPhoto) -> Result<Vec<u8>> {
         Ok(jpeg)
     };
     let planes = (0..4).into_par_iter().map(plane).collect::<Result<Vec<_>>>()?;
-    let info = raw.info.clone();
     let header = Header {
         width: width as u32 * 2,
         height: height as u32 * 2,
-        cfa: raw.cfa,
-        wb: raw.wb,
-        xyz_to_cam: raw.xyz_to_cam,
-        quarter_turns: raw.quarter_turns,
+        cfa: mosaic.cfa,
         reduced: raw.reduced * raw.width as f32 / (width * 2) as f32,
-        camera: info.camera,
-        lens: info.lens,
-        iso: info.iso,
-        shutter: info.shutter,
-        aperture: info.aperture,
-        focal_length: info.focal_length,
-        make: info.capture.make,
-        model: info.capture.model,
         planes: std::array::from_fn(|i| planes[i].len()),
+        ..Header::of(raw)
     };
-    let header = serde_json::to_vec(&header)?;
+    assemble(&header, &planes)
+}
+
+impl Header {
+    /// What does not depend on the size of the copy.
+    fn of(raw: &RawPhoto) -> Self {
+        let info = raw.info.clone();
+        Self {
+            width: raw.width,
+            height: raw.height,
+            cfa: [0; 4],
+            wb: raw.wb,
+            xyz_to_cam: raw.xyz_to_cam,
+            quarter_turns: raw.quarter_turns,
+            reduced: raw.reduced,
+            camera: info.camera,
+            lens: info.lens,
+            iso: info.iso,
+            shutter: info.shutter,
+            aperture: info.aperture,
+            focal_length: info.focal_length,
+            make: info.capture.make,
+            model: info.capture.model,
+            planes: [0; 4],
+            colour: None,
+        }
+    }
+}
+
+fn assemble(header: &Header, planes: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let header = serde_json::to_vec(header)?;
     let mut out = MAGIC.to_vec();
     out.extend((header.len() as u32).to_le_bytes());
     out.extend(header);
@@ -204,6 +327,10 @@ fn unpack(bytes: &[u8]) -> Result<RawPhoto> {
     for size in header.planes {
         jpegs.push(at.checked_add(size).and_then(|end| bytes.get(at..end)).context("too short")?);
         at += size;
+    }
+    if let Some(colour) = header.colour {
+        let pixels = unpack_colour(jpegs[0], (header.width, header.height), colour)?;
+        return Ok(header.photo(pixels));
     }
     let level = |code: u8| {
         let value = (f32::from(code) / 255.0).powi(2) * RANGE - BELOW;
@@ -227,27 +354,32 @@ fn unpack(bytes: &[u8]) -> Result<RawPhoto> {
             *out = levels[usize::from(code)];
         }
     });
-    Ok(RawPhoto {
-        width: header.width,
-        height: header.height,
-        samples,
-        cfa: header.cfa,
-        black: [BLACK; 4],
-        white: [BLACK + SCALE; 4],
-        wb: header.wb,
-        xyz_to_cam: header.xyz_to_cam,
-        quarter_turns: header.quarter_turns,
-        reduced: header.reduced,
-        info: PhotoInfo {
-            camera: header.camera,
-            lens: header.lens,
-            iso: header.iso,
-            shutter: header.shutter,
-            aperture: header.aperture,
-            focal_length: header.focal_length,
-            capture: Capture { make: header.make, model: header.model, ..Default::default() },
-        },
-    })
+    let (black, white) = ([BLACK; 4], [BLACK + SCALE; 4]);
+    let pixels = Pixels::Mosaic(Mosaic { samples, cfa: header.cfa, black, white });
+    Ok(header.photo(pixels))
+}
+
+impl Header {
+    fn photo(self, pixels: Pixels) -> RawPhoto {
+        RawPhoto {
+            width: self.width,
+            height: self.height,
+            pixels,
+            wb: self.wb,
+            xyz_to_cam: self.xyz_to_cam,
+            quarter_turns: self.quarter_turns,
+            reduced: self.reduced,
+            info: PhotoInfo {
+                camera: self.camera,
+                lens: self.lens,
+                iso: self.iso,
+                shutter: self.shutter,
+                aperture: self.aperture,
+                focal_length: self.focal_length,
+                capture: Capture { make: self.make, model: self.model, ..Default::default() },
+            },
+        }
+    }
 }
 
 #[cfg(test)]
@@ -267,10 +399,12 @@ mod tests {
         RawPhoto {
             width,
             height,
-            samples,
-            cfa: [0, 1, 1, 2],
-            black: [512.0; 4],
-            white: [15_512.0; 4],
+            pixels: Pixels::Mosaic(Mosaic {
+                samples,
+                cfa: [0, 1, 1, 2],
+                black: [512.0; 4],
+                white: [15_512.0; 4],
+            }),
             wb: [2.0, 1.0, 1.5],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             quarter_turns: 1,
@@ -289,12 +423,13 @@ mod tests {
         let copy = store.load(id).unwrap();
         assert_eq!((copy.width, copy.height, copy.quarter_turns), (3840, 2560, 1));
         assert!((copy.reduced - 1.5625).abs() < 1e-4);
-        assert_eq!((copy.info.iso, copy.cfa), (Some(400), [0, 1, 1, 2]));
+        let mosaic = copy.mosaic().unwrap();
+        assert_eq!((copy.info.iso, mosaic.cfa), (Some(400), [0, 1, 1, 2]));
         for position in 0..4 {
             for x in [100usize, 1000, 2500, 3800] {
                 let x = x + position % 2;
                 let y = 1000 + position / 2;
-                let have = (f32::from(copy.samples[y * 3840 + x]) - BLACK) / SCALE;
+                let have = (f32::from(mosaic.samples[y * 3840 + x]) - BLACK) / SCALE;
                 let colour = [1.0, 0.8, 0.8, 0.5][position];
                 let want = (x as f32 + 0.5) / 3840.0 * colour;
                 assert!((have - want).abs() < 0.012, "{position} at {x}: {have} not {want}");
@@ -302,6 +437,35 @@ mod tests {
         }
         store.remove(id);
         assert!(!store.has(id));
+    }
+
+    #[test]
+    fn photos_that_are_no_mosaic_are_kept_too() {
+        let (width, height) = (5000u32, 40u32);
+        let slope = |peak: f32| move |i: u32| (i % width) as f32 / width as f32 * peak;
+        let light = |i: u32| [slope(6.0)(i), slope(3.0)(i), 0.01, 0.0].map(f16::from_f32);
+        let raw = RawPhoto {
+            width,
+            height,
+            pixels: Pixels::Light((0..width * height).map(light).collect()),
+            ..photo(16, 16)
+        };
+        let copy = unpack(&pack(&raw).unwrap()).unwrap();
+        assert_eq!((copy.width, copy.height), (3840, 31));
+        let Pixels::Light(pixels) = &copy.pixels else { panic!("not light") };
+        for x in [300, 1900, 3600] {
+            let have = pixels[3840 * 10 + x][0].to_f32();
+            let want = x as f32 / 3840.0 * 6.0;
+            assert!((have / want - 1.0).abs() < 0.05, "{have} not {want}");
+        }
+        let pixels = vec![[200, 100, 50, 255]; (width * height) as usize];
+        let finished = Finished::Eight { pixels, srgb: false };
+        let raw = RawPhoto { pixels: Pixels::Finished(finished), ..raw };
+        let copy = unpack(&pack(&raw).unwrap()).unwrap();
+        let Pixels::Finished(Finished::Eight { pixels, srgb: false }) = &copy.pixels else {
+            panic!("not finished")
+        };
+        assert!(pixels[5000].iter().zip([200u8, 100, 50, 255]).all(|(a, b)| a.abs_diff(b) <= 2));
     }
 
     #[test]

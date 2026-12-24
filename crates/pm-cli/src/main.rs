@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
-use pm_catalog::{EditReader, data_folder, smart_copy};
+use pm_catalog::{EditReader, data_folder, is_finished, smart_copy, start_of};
 use pm_edit::{
     Combine, Crop, Dab, Local, Mask, Part, Patch, Path as Line, Placement, Profile, Settings,
     Shape, Spot, Stroke, WhiteBalance,
@@ -18,7 +18,7 @@ use pm_engine::{
 use pm_export::{ColourSpace, ExportOptions, encode, export};
 use pm_preset::{Preset, PresetLibrary, read_file};
 use pm_profile::ProfileLibrary;
-use pm_raw::{RawFile, RawPhoto};
+use pm_raw::{Mosaic, PhotoFile, Pixels, RawPhoto};
 
 const HELP: &str = "\
 pm export <raw>... --to <folder>    export JPEGs with the edits made in PhotoMagic
@@ -128,14 +128,15 @@ fn export_all(args: &[String]) -> Result<()> {
     let mut failed = 0;
     for photo in &photos {
         let settings = || -> Result<Settings> {
+            let start = start_of(is_finished(photo));
             let Some(preset) = &preset else {
-                let Some(edits) = &edits else { return Ok(Settings::default()) };
+                let Some(edits) = &edits else { return Ok(start) };
                 let id = edits.photo_at(&std::path::absolute(photo)?)?;
                 let saved = id.map(|id| edits.read(id)).transpose()?.flatten();
-                return Ok(saved.map(|(edit, _)| edit.settings).unwrap_or_default());
+                return Ok(saved.map_or(start, |(edit, _)| edit.settings));
             };
-            let iso = RawFile::open(photo)?.info()?.iso;
-            Ok(preset.apply(&Settings::default(), 1.0, iso))
+            let iso = PhotoFile::open(photo)?.info()?.iso;
+            Ok(preset.apply(&start, 1.0, iso))
         };
         let result = settings().and_then(|s| export(&renderer, photo, &s, &options));
         match result {
@@ -203,18 +204,23 @@ fn fitted(
 /// Renders at 1600 pixels, next to the camera's own preview.
 fn render(input: &Path, output: &Path, preset: Option<&Path>) -> Result<()> {
     let gpu = Gpu::headless()?;
-    let file = RawFile::open(input)?;
+    let file = PhotoFile::open(input)?;
     let raw = file.decode()?;
     println!(
-        "{:?}\n{}x{} cfa {:?} black {:?} white {:?} wb {:?} turns {}",
-        raw.info, raw.width, raw.height, raw.cfa, raw.black, raw.white, raw.wb, raw.quarter_turns
+        "{:?}\n{}x{} wb {:?} turns {}",
+        raw.info, raw.width, raw.height, raw.wb, raw.quarter_turns
     );
+    match &raw.pixels {
+        Pixels::Mosaic(m) => println!("cfa {:?} black {:?} white {:?}", m.cfa, m.black, m.white),
+        Pixels::Light(_) => println!("light in every colour"),
+        Pixels::Finished(_) => println!("a finished picture"),
+    }
     let develop = engine(&gpu)?;
     let photo = develop.load(&raw);
     println!("as shot {:?}", photo.as_shot());
     println!("lens    {}", photo.lens().unwrap_or("not measured"));
     let preset = preset.map(preset_from).transpose()?.unwrap_or_default();
-    let mut settings = preset.apply(&Settings::default(), 1.0, raw.info.iso);
+    let mut settings = preset.apply(&start_of(file.is_finished()), 1.0, raw.info.iso);
     photo.measure_upright(&mut settings);
     let still = fitted(&gpu, &develop, &photo, &settings, 1600)?;
     let ours = image::RgbImage::from_raw(still.width, still.height, still.rgb).context("size")?;
@@ -296,7 +302,7 @@ fn check(files: &[PathBuf]) -> Result<()> {
     let develop = &renderer.develop;
     let mut bad = 0;
     for path in files {
-        let raw = RawFile::open(path)?.decode()?;
+        let raw = PhotoFile::open(path)?.decode()?;
         let mut photo = renderer.develop.load(&raw);
         renderer.develop.add_detail(&mut photo, None);
         let mut smart = develop.load(&smart_copy(&raw)?);
@@ -308,7 +314,7 @@ fn check(files: &[PathBuf]) -> Result<()> {
             ..Default::default()
         };
         let all = [
-            ("unedited", Settings::default()),
+            ("unedited", start_of(raw.is_finished())),
             ("edited", everything(photo.size(0))),
             ("retouched", retouched),
         ];
@@ -430,13 +436,13 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
         bench_open(&gpu, &develop, files)?;
     }
     if runs("sliders") {
-        let raw = RawFile::open(&files[0])?.decode()?;
+        let raw = PhotoFile::open(&files[0])?.decode()?;
         bench_sliders(&gpu, &develop, &raw);
-        bench_sliders(&gpu, &develop, &enlarge(&raw, 8192, 5464));
+        bench_sliders(&gpu, &develop, &enlarge(&raw, 8192, 5464)?);
     }
     if runs("masks") {
-        let raw = RawFile::open(&files[0])?.decode()?;
-        bench_masks(&gpu, &develop, &enlarge(&raw, 8192, 5464));
+        let raw = PhotoFile::open(&files[0])?.decode()?;
+        bench_masks(&gpu, &develop, &enlarge(&raw, 8192, 5464)?);
     }
     if runs("grid") {
         bench_grid(&gpu, &gpu.photo_target(SCREEN), SCREEN);
@@ -455,7 +461,7 @@ fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<(
         for path in files.iter().cycle().take(files.len().max(8)) {
             let start = Instant::now();
             let lap = || start.elapsed().as_secs_f64() * 1000.0;
-            let raw = RawFile::open(path)?.decode()?;
+            let raw = PhotoFile::open(path)?.decode()?;
             let decoded = lap();
             let mut photo = renderer.develop.load(&raw);
             renderer.develop.add_detail(&mut photo, None);
@@ -482,9 +488,9 @@ fn bench_open(gpu: &Gpu, develop: &Develop, files: &[PathBuf]) -> Result<()> {
     // Files are visited in turn so that no run repeats the last one.
     let rounds = files.len().max(30);
     let mut failure = None;
-    let mut each = |name: &str, target: f64, f: &dyn Fn(&RawFile) -> Result<()>| {
+    let mut each = |name: &str, target: f64, f: &dyn Fn(&PhotoFile) -> Result<()>| {
         Timings::collect(rounds, |i| {
-            if let Err(e) = RawFile::open(&files[i % files.len()]).and_then(|file| f(&file)) {
+            if let Err(e) = PhotoFile::open(&files[i % files.len()]).and_then(|file| f(&file)) {
                 failure = Some(e);
             }
         })
@@ -500,7 +506,7 @@ fn bench_open(gpu: &Gpu, develop: &Develop, files: &[PathBuf]) -> Result<()> {
     if let Some(e) = failure {
         return Err(e);
     }
-    let raw = RawFile::open(&files[0])?.decode()?;
+    let raw = PhotoFile::open(&files[0])?.decode()?;
     Timings::collect(rounds, |_| {
         develop.load(&raw);
         gpu.wait();
@@ -722,16 +728,18 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
 
 /// Repeats a photo to stand in for a larger sensor. Copying by whole Bayer
 /// tiles keeps the colours in step.
-fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> RawPhoto {
+fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> Result<RawPhoto> {
+    let mosaic = raw.mosaic().context("this needs a RAW file from a camera")?;
     let (w, h) = (raw.width as usize & !1, raw.height as usize & !1);
     let samples = (0..height as usize)
         .flat_map(|y| {
-            let row = &raw.samples[(y % h) * raw.width as usize..][..w];
+            let row = &mosaic.samples[(y % h) * raw.width as usize..][..w];
             row.iter().cycle().take(width as usize)
         })
         .copied()
         .collect();
-    RawPhoto { width, height, samples, info: raw.info.clone(), ..*raw }
+    let pixels = Pixels::Mosaic(Mosaic { samples, ..mosaic.clone() });
+    Ok(RawPhoto { width, height, pixels, info: raw.info.clone(), ..*raw })
 }
 
 /// Scrolls 50,000 cells quickly, loading thumbnails as they appear.

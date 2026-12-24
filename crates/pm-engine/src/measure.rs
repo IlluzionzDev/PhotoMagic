@@ -2,10 +2,11 @@
 //! sensor data while it loads.
 
 use pm_edit::Settings;
-use pm_raw::RawPhoto;
+use pm_raw::{Finished, Mosaic, Pixels, RawPhoto};
 use rayon::prelude::*;
 
 use crate::spill::{Block, Spill, spill};
+use crate::{color, curve};
 
 /// A small copy of the photo in shades of grey, as stored (not turned).
 pub(crate) struct SmallGrey {
@@ -59,15 +60,10 @@ impl Measurements {
     /// Sets the light sliders so the photo uses the whole range of brightness
     /// without losing either end. A starting point rather than a finished edit.
     pub fn auto_light(&self, settings: &Settings) -> Settings {
-        // The same curve as the tone shader, without any sliders.
-        let shoulder = |stops: f32| {
-            let k = 0.18f32.powf(1.6) * (1.0 / 0.18 - 1.0);
-            let y = (stops * 1.6).exp2();
-            y / (y + k)
-        };
-        let white = shoulder(0.85 + 1.0);
+        let white = curve::white();
         let shown = |rank: usize, exposure: f32| {
-            let light = (shoulder(self.ranks[rank] + 0.85 + exposure) / white).min(1.0);
+            let stops = self.ranks[rank] + curve::BASE_EXPOSURE + exposure;
+            let light = (curve::shoulder(stops.exp2()) / white).min(1.0);
             light.powf(1.0 / 2.2)
         };
         let average =
@@ -98,10 +94,82 @@ impl Measurements {
     }
 }
 
-/// White-balanced colour, averaged over blocks of the sensor.
+/// Light at any pixel of a photo that has every colour everywhere, white-balanced.
+/// The last number tells how blown out it is.
+fn reader(raw: &RawPhoto) -> Option<Box<dyn Fn(usize) -> Block + Sync + '_>> {
+    /// Finer than eye or noise, and quick to look things up in.
+    const STEPS: usize = 4096;
+    let table = |f: fn(f32) -> f32| -> Vec<f32> {
+        (0..=STEPS).map(|i| f(i as f32 / STEPS as f32)).collect()
+    };
+    let look_up =
+        |table: &[f32], v: f32| table[(v.clamp(0.0, 1.0) * STEPS as f32).round() as usize];
+    let finished = |srgb: bool| {
+        // Roots, as the dark end of the curve is steep.
+        let (decoded, light) = (table(curve::decode), table(|v| curve::unfinished(v * v)));
+        let to_look = to_look(srgb).map(|row| row.map(|v| v as f32));
+        move |rgb: [f32; 3]| {
+            let c = rgb.map(|v| look_up(&decoded, v));
+            let look = to_look.map(|m| m[0] * c[0] + m[1] * c[1] + m[2] * c[2]);
+            let [r, g, b] = look.map(|v| look_up(&light, v.max(0.0).sqrt()));
+            [r, g, b, 0.0]
+        }
+    };
+    let wb = raw.wb;
+    Some(match &raw.pixels {
+        Pixels::Mosaic(_) => return None,
+        Pixels::Light(pixels) => Box::new(move |i| {
+            let [r, g, b, full] = pixels[i].map(|v| v.to_f32());
+            [r * wb[0], g * wb[1], b * wb[2], full]
+        }),
+        Pixels::Finished(Finished::Eight { pixels, srgb }) => {
+            let light = finished(*srgb);
+            Box::new(move |i| {
+                let [r, g, b, _] = pixels[i];
+                light([r, g, b].map(|v| f32::from(v) / 255.0))
+            })
+        }
+        Pixels::Finished(Finished::Sixteen { pixels, srgb }) => {
+            let light = finished(*srgb);
+            Box::new(move |i| {
+                let [r, g, b, _] = pixels[i];
+                light([r, g, b].map(|v| v.to_f32()))
+            })
+        }
+    })
+}
+
+/// White-balanced colour, averaged over blocks of the photo.
 fn shrink(raw: &RawPhoto) -> (Vec<Block>, usize, usize) {
     let (w, h) = (raw.width as usize, raw.height as usize);
     let block = (w.max(h).div_ceil(SMALL)).next_multiple_of(2).max(2);
+    let (width, height) = (w / block, h / block);
+    let mut small = vec![[0.0f32; 4]; width * height];
+    let read = match (&raw.pixels, reader(raw)) {
+        (Pixels::Mosaic(mosaic), _) => return (shrink_mosaic(raw, mosaic, block), width, height),
+        (_, read) => read.expect("only a mosaic has none"),
+    };
+    // Every other pixel is plenty.
+    let count = (block / 2 * (block / 2)) as f32;
+    small.par_chunks_exact_mut(width.max(1)).enumerate().for_each(|(row, out)| {
+        for (column, out) in out.iter_mut().enumerate() {
+            let mut sum = [0.0f32; 4];
+            for y in (0..block).step_by(2) {
+                for x in (0..block).step_by(2) {
+                    let c = read((row * block + y) * w + column * block + x);
+                    (0..3).for_each(|i| sum[i] += c[i]);
+                    sum[3] = sum[3].max(c[3]);
+                }
+            }
+            let [r, g, b] = std::array::from_fn(|i| (sum[i] / count).max(0.0));
+            *out = [r, g, b, sum[3]];
+        }
+    });
+    (small, width, height)
+}
+
+fn shrink_mosaic(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
+    let (w, h) = (photo.width as usize, photo.height as usize);
     let (width, height) = (w / block, h / block);
     let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
     let mut small = vec![[0.0f32; 4]; width * height];
@@ -120,11 +188,16 @@ fn shrink(raw: &RawPhoto) -> (Vec<Block>, usize, usize) {
                 }
             }
             let [r, g, b] =
-                std::array::from_fn(|c| (sum[c] / count[c].max(1.0) * raw.wb[c]).max(0.0));
+                std::array::from_fn(|c| (sum[c] / count[c].max(1.0) * photo.wb[c]).max(0.0));
             *out = [r, g, b, full];
         }
     });
-    (small, width, height)
+    small
+}
+
+/// The colours of a finished picture to Display P3.
+pub(crate) fn to_look(srgb: bool) -> color::Mat3 {
+    if srgb { color::invert(&color::p3_to(color::SRGB)) } else { color::IDENTITY }
 }
 
 /// Haze lifts even the darkest channel, so the places where that channel is
@@ -154,9 +227,17 @@ fn noise(raw: &RawPhoto) -> [f32; 2] {
     const SIDE: usize = 8;
     const BINS: usize = 14;
     let (w, h) = (raw.width as usize, raw.height as usize);
-    let Some(green) = raw.cfa.iter().position(|c| *c == 1) else { return FALLBACK };
-    let (gx, gy) = (green % 2, green / 2);
-    let (black, scale) = (raw.black[green], 1.0 / (raw.white[green] - raw.black[green]).max(1.0));
+    let mosaic = raw.mosaic().and_then(|m| Some((m, m.cfa.iter().position(|c| *c == 1)?)));
+    let read = reader(raw);
+    let (gx, gy) = mosaic.map_or((0, 0), |(_, green)| (green % 2, green / 2));
+    let green_at = |i: usize| match (mosaic, &read) {
+        (Some((m, green)), _) => {
+            let (black, white) = (m.black[green], m.white[green]);
+            (f32::from(m.samples[i]) - black) / (white - black).max(1.0)
+        }
+        (None, Some(read)) => read(i)[1],
+        (None, None) => 0.0,
+    };
     let span = SIDE * 2 + 4;
     if w < span * 4 || h < span * 4 {
         return FALLBACK;
@@ -167,10 +248,10 @@ fn noise(raw: &RawPhoto) -> [f32; 2] {
         .collect::<Vec<_>>()
         .into_par_iter()
         .flat_map_iter(|top| {
+            let green_at = &green_at;
             (0..w - span).step_by(step).filter_map(move |left| {
                 let at = |x: usize, y: usize| {
-                    let i = (top / 2 * 2 + gy + y * 2) * w + left / 2 * 2 + gx + x * 2;
-                    (f32::from(raw.samples[i]) - black) * scale
+                    green_at((top / 2 * 2 + gy + y * 2) * w + left / 2 * 2 + gx + x * 2)
                 };
                 let (mut sum, mut square) = (0.0f32, 0.0f32);
                 for y in 0..SIDE {
@@ -273,10 +354,12 @@ mod tests {
         RawPhoto {
             width,
             height,
-            samples,
-            cfa: [0, 1, 1, 2],
-            black: [512.0; 4],
-            white: [15512.0; 4],
+            pixels: Pixels::Mosaic(Mosaic {
+                samples,
+                cfa: [0, 1, 1, 2],
+                black: [512.0; 4],
+                white: [15512.0; 4],
+            }),
             wb: [1.0; 3],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             quarter_turns: 0,

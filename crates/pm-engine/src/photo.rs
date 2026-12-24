@@ -102,8 +102,7 @@ pub struct Photo {
     /// Tells photos apart when deciding what has to be drawn again.
     pub(crate) id: u64,
     pub(crate) frame: Frame,
-    pub(crate) mosaic: wgpu::TextureView,
-    pub(crate) demosaic_params: wgpu::Buffer,
+    pub(crate) source: Source,
     pub(crate) half: wgpu::TextureView,
     pub(crate) detail: Option<wgpu::Texture>,
     pub(crate) analysis: wgpu::TextureView,
@@ -116,10 +115,20 @@ pub struct Photo {
     optics: Arc<Optics>,
 }
 
+/// The photo as its file holds it, from which full resolution is made.
+#[derive(Clone)]
+pub(crate) struct Source {
+    pub view: wgpu::TextureView,
+    pub params: wgpu::Buffer,
+    /// Bytes for each pixel.
+    pub texel: u32,
+    /// Whether it needs demosaicing.
+    pub is_mosaic: bool,
+}
+
 pub(crate) struct Parts {
     pub frame: Frame,
-    pub mosaic: wgpu::TextureView,
-    pub demosaic_params: wgpu::Buffer,
+    pub source: Source,
     pub half: wgpu::TextureView,
     pub analysis: wgpu::TextureView,
     pub haze: wgpu::TextureView,
@@ -135,8 +144,7 @@ impl Photo {
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             frame: parts.frame,
-            mosaic: parts.mosaic,
-            demosaic_params: parts.demosaic_params,
+            source: parts.source,
             half: parts.half,
             detail: None,
             analysis: parts.analysis,
@@ -156,8 +164,7 @@ impl Photo {
         Self {
             id: self.id,
             frame: self.frame,
-            mosaic: self.mosaic.clone(),
-            demosaic_params: self.demosaic_params.clone(),
+            source: self.source.clone(),
             half: self.half.clone(),
             detail: None,
             analysis: self.analysis.clone(),
@@ -195,8 +202,10 @@ impl Photo {
     /// GPU memory in use, or needed once full resolution is added.
     pub fn bytes(&self, with_detail: bool) -> u64 {
         let pixels = u64::from(self.frame.width) * u64::from(self.frame.height);
-        // The mosaic, then a quarter of the pixels plus a third for its mips.
-        pixels * 2 + pixels / 4 * 8 * 4 / 3 + if with_detail { pixels * 8 } else { 0 }
+        // The source, then a quarter of the pixels plus a third for its mips.
+        pixels * u64::from(self.source.texel)
+            + pixels / 4 * 8 * 4 / 3
+            + if with_detail { pixels * 8 } else { 0 }
     }
 
     /// The white balance chosen by the camera.

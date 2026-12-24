@@ -4,15 +4,16 @@ use bytemuck::{Pod, Zeroable};
 use half::f16;
 use pm_edit::{Canvas, Placement, PointColour, Settings, WhiteBalance};
 use pm_profile::ProfileLibrary;
-use pm_raw::{Preview, RawPhoto};
+use pm_raw::{Finished, Mosaic, Pixels, Preview, RawPhoto};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
 use crate::color::{self, to_gpu, vec4};
+use crate::curve;
 use crate::look::LookCache;
 use crate::masks;
-use crate::measure::measure;
-use crate::photo::{Frame, Parts, scaled, unturned};
+use crate::measure::{measure, to_look};
+use crate::photo::{Frame, Parts, Source, scaled, unturned};
 use crate::spill::Spill;
 use crate::view::Stages;
 use crate::{DisplaySpace, Gpu, Photo, PreviewImage, Scene, Show, View};
@@ -25,6 +26,15 @@ struct DemosaicParams {
     wb: [f32; 4],
     cfa: [u32; 4],
     size: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ColourParams {
+    to_look: [[f32; 4]; 3],
+    wb: [f32; 4],
+    size: [u32; 4],
+    curve: [f32; 4],
 }
 
 #[repr(C)]
@@ -63,6 +73,9 @@ pub struct Develop {
     demosaic_half: wgpu::ComputePipeline,
     /// The four steps of full-resolution demosaicing.
     detail: [wgpu::ComputePipeline; 4],
+    /// The same two sizes for photos that need no demosaicing.
+    colour_half: wgpu::ComputePipeline,
+    colour_full: wgpu::ComputePipeline,
     mip: wgpu::ComputePipeline,
     prepare: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
@@ -89,6 +102,7 @@ impl Develop {
     pub fn new(gpu: &Gpu, profiles: Arc<ProfileLibrary>) -> Self {
         let demosaic = gpu.shader("demosaic", include_str!("shaders/demosaic.wgsl"));
         let detail = gpu.shader("detail", include_str!("shaders/detail.wgsl"));
+        let colour = gpu.shader("colour", include_str!("shaders/colour.wgsl"));
         let mip = gpu.shader("mip", include_str!("shaders/mip.wgsl"));
         let analyse = gpu.shader("analyse", include_str!("shaders/analyse.wgsl"));
         let preview = gpu.shader("preview", include_str!("shaders/preview.wgsl"));
@@ -99,6 +113,8 @@ impl Develop {
             demosaic_half: gpu.compute(&demosaic, "half"),
             detail: ["differences", "choose", "refine", "colours"]
                 .map(|step| gpu.compute(&detail, step)),
+            colour_half: gpu.compute(&colour, "half"),
+            colour_full: gpu.compute(&colour, "full"),
             mip: gpu.compute(&mip, "main"),
             prepare: gpu.compute(&analyse, "prepare"),
             blur: gpu.compute(&analyse, "blur"),
@@ -140,33 +156,7 @@ impl Develop {
     pub fn load(&self, raw: &RawPhoto) -> Photo {
         let gpu = &self.gpu;
         let size = (raw.width, raw.height);
-        let mosaic = gpu.texture(
-            "mosaic",
-            size,
-            1,
-            wgpu::TextureFormat::R16Uint,
-            Use::TEXTURE_BINDING | Use::COPY_DST,
-        );
-        gpu.queue.write_texture(
-            mosaic.as_image_copy(),
-            bytemuck::cast_slice(&raw.samples),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(raw.width * 2),
-                rows_per_image: None,
-            },
-            mosaic.size(),
-        );
-
-        let mosaic = view(&mosaic);
-
-        let params = gpu.uniform(&DemosaicParams {
-            black: raw.black,
-            scale: std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0)),
-            wb: [raw.wb[0], raw.wb[1], raw.wb[2], 0.0],
-            cfa: raw.cfa,
-            size: [raw.width, raw.height, 0, 0],
-        });
+        let source = self.upload(raw);
         let half_size = (raw.width / 2, raw.height / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
         let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
@@ -174,10 +164,10 @@ impl Develop {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.pass(
             &mut encoder,
-            &self.demosaic_half,
+            if source.is_mosaic { &self.demosaic_half } else { &self.colour_half },
             &[
-                (0, params.as_entire_binding()),
-                (1, Res::TextureView(&mosaic)),
+                (0, source.params.as_entire_binding()),
+                (1, Res::TextureView(&source.view)),
                 (2, Res::TextureView(&mip_view(&half, 0))),
             ],
             half_size,
@@ -208,8 +198,7 @@ impl Develop {
         let quarter_turns = raw.quarter_turns;
         let parts = Parts {
             frame: Frame { width: raw.width, height: raw.height, quarter_turns },
-            mosaic,
-            demosaic_params: params,
+            source,
             half,
             analysis,
             haze,
@@ -218,6 +207,60 @@ impl Develop {
             measured,
         };
         Photo::new(raw, parts)
+    }
+
+    /// Sends what the file holds to the graphics card, with what is needed to
+    /// make sense of it.
+    fn upload(&self, raw: &RawPhoto) -> Source {
+        use wgpu::TextureFormat as Format;
+        let gpu = &self.gpu;
+        let wb = [raw.wb[0], raw.wb[1], raw.wb[2], 0.0];
+        let size = [raw.width, raw.height, 0, 0];
+        let colour = |srgb: Option<bool>| {
+            let knee = srgb.map_or(0.0, |_| curve::knee());
+            let gain = (-curve::BASE_EXPOSURE).exp2();
+            gpu.uniform(&ColourParams {
+                to_look: to_gpu(&to_look(srgb.unwrap_or(false))),
+                wb,
+                size,
+                curve: [knee, curve::BASE_CONTRAST, curve::white(), gain],
+            })
+        };
+        let (format, bytes, params): (_, &[u8], _) = match &raw.pixels {
+            Pixels::Mosaic(Mosaic { samples, cfa, black, white }) => {
+                let params = gpu.uniform(&DemosaicParams {
+                    black: *black,
+                    scale: std::array::from_fn(|i| 1.0 / (white[i] - black[i]).max(1.0)),
+                    wb,
+                    cfa: *cfa,
+                    size,
+                });
+                (Format::R16Uint, bytemuck::cast_slice(samples), params)
+            }
+            Pixels::Light(pixels) => {
+                (Format::Rgba16Float, bytemuck::cast_slice(pixels), colour(None))
+            }
+            Pixels::Finished(Finished::Eight { pixels, srgb }) => {
+                (Format::Rgba8Unorm, bytemuck::cast_slice(pixels), colour(Some(*srgb)))
+            }
+            Pixels::Finished(Finished::Sixteen { pixels, srgb }) => {
+                (Format::Rgba16Float, bytemuck::cast_slice(pixels), colour(Some(*srgb)))
+            }
+        };
+        let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
+        let texture = gpu.texture("source", (raw.width, raw.height), 1, format, usage);
+        let texel = format.block_copy_size(None).expect("a plain format");
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(raw.width * texel),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        Source { view: view(&texture), params, texel, is_mosaic: format == Format::R16Uint }
     }
 
     fn upload_spill(&self, spill: &Spill) -> wgpu::TextureView {
@@ -238,7 +281,7 @@ impl Develop {
         view(&texture)
     }
 
-    /// Demosaics at full resolution, for zooming in. Allocating this much
+    /// Prepares full resolution, for zooming in. Allocating this much
     /// memory costs more than filling it, so pass in a texture that another
     /// photo has given up if there is one.
     pub fn add_detail(&self, photo: &mut Photo, reuse: Option<wgpu::Texture>) {
@@ -247,6 +290,19 @@ impl Develop {
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
             self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
         });
+        let source = &photo.source;
+        if !source.is_mosaic {
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            let entries = [
+                (0, source.params.as_entire_binding()),
+                (1, Res::TextureView(&source.view)),
+                (2, Res::TextureView(&view(&detail))),
+            ];
+            self.pass(&mut encoder, &self.colour_full, &entries, size);
+            self.gpu.queue.submit([encoder.finish()]);
+            photo.detail = Some(detail);
+            return;
+        }
         let scratch: [_; 2] = std::array::from_fn(|_| {
             let size = (size.0 + 2 * DETAIL_MARGIN, DETAIL_STRIP + 2 * DETAIL_MARGIN);
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
@@ -256,7 +312,7 @@ impl Develop {
         for top in (0..size.1).step_by(DETAIL_STRIP as usize) {
             let height = DETAIL_STRIP.min(size.1 - top);
             let strip = self.gpu.uniform(&[top, height, 0, 0]);
-            let params = (0, photo.demosaic_params.as_entire_binding());
+            let params = (0, source.params.as_entire_binding());
             let strip = (2, strip.as_entire_binding());
             let input = |i: usize| (3, Res::TextureView(&scratch[i]));
             let output = |i: usize| (4, Res::TextureView(&scratch[i]));
@@ -265,7 +321,7 @@ impl Develop {
             let mut step = |step: usize, entries: &[_], size| {
                 self.pass(&mut encoder, &self.detail[step], entries, size);
             };
-            let mosaic = (1, Res::TextureView(&photo.mosaic));
+            let mosaic = (1, Res::TextureView(&source.view));
             step(0, &[params.clone(), mosaic, strip.clone(), output(0)], around);
             step(1, &[params.clone(), strip.clone(), input(0), output(1)], around);
             step(2, &[params.clone(), strip.clone(), input(1), output(0)], around);

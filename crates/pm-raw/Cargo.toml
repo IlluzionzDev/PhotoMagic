@@ -9,6 +9,10 @@ description = "RAW decoding behind a decoder-neutral interface"
 
 [dependencies]
 anyhow.workspace = true
+flate2.workspace = true
+half.workspace = true
 image.workspace = true
+kamadak-exif.workspace = true
+moxcms.workspace = true
 rawler.workspace = true
 rayon.workspace = true

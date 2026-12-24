@@ -69,10 +69,17 @@ impl EditRecord {
     }
 }
 
+/// The usual settings. A finished picture has been sharpened and corrected by
+/// whoever made it, so it starts out as it is.
+pub fn start_of(finished: bool) -> Settings {
+    if finished { Settings::untouched() } else { Settings::default() }
+}
+
 /// Tells one look from another, for knowing when a thumbnail is out of date. 0
-/// stands for the usual settings, which look like the camera's own picture.
-pub fn look_of(settings: &Settings) -> u64 {
-    let changes = settings.changes_from(&Settings::default());
+/// stands for the usual settings, which look like the camera's own picture, or
+/// just like a picture that was finished already.
+pub fn look_of(settings: &Settings, finished: bool) -> u64 {
+    let changes = settings.changes_from(&start_of(finished));
     if changes.is_empty() {
         return 0;
     }
@@ -86,12 +93,15 @@ mod tests {
 
     #[test]
     fn only_a_different_look_has_a_different_fingerprint() {
-        assert_eq!(look_of(&Settings::default()), 0);
+        let raw = |settings: &Settings| look_of(settings, false);
+        assert_eq!(raw(&Settings::default()), 0);
+        assert_eq!(look_of(&Settings::untouched(), true), 0);
+        assert_ne!(look_of(&Settings::default(), true), 0);
         let bright = Settings { exposure: 1.0, ..Default::default() };
         let dark = Settings { exposure: -1.0, ..Default::default() };
-        assert_ne!(look_of(&bright), 0);
-        assert_ne!(look_of(&bright), look_of(&dark));
-        assert_eq!(look_of(&bright), look_of(&bright.clone()));
+        assert_ne!(raw(&bright), 0);
+        assert_ne!(raw(&bright), raw(&dark));
+        assert_eq!(raw(&bright), raw(&bright.clone()));
     }
 
     #[test]

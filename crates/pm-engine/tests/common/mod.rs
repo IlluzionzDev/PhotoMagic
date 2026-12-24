@@ -7,7 +7,7 @@ use half::f16;
 use pm_edit::{Placement, Settings};
 use pm_engine::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, Still, StillRenderer, View};
 use pm_profile::ProfileLibrary;
-use pm_raw::RawPhoto;
+use pm_raw::{Mosaic, Pixels, RawPhoto};
 
 pub const SIZE: (u32, u32) = (600, 400);
 /// As-shot gains, so a grey object records these values divided by them.
@@ -35,10 +35,7 @@ pub fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> Raw
     RawPhoto {
         width: SIZE.0,
         height: SIZE.1,
-        samples,
-        cfa,
-        black: [512.0; 4],
-        white: [15512.0; 4],
+        pixels: Pixels::Mosaic(Mosaic { samples, cfa, black: [512.0; 4], white: [15512.0; 4] }),
         wb: GAINS,
         xyz_to_cam: [
             [0.8532, -0.0701, -0.1167],
@@ -48,6 +45,14 @@ pub fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> Raw
         quarter_turns,
         reduced: 1.0,
         info: Default::default(),
+    }
+}
+
+/// The sensor data of a made-up photo.
+pub fn samples(raw: &mut RawPhoto) -> &mut Vec<u16> {
+    match &mut raw.pixels {
+        Pixels::Mosaic(mosaic) => &mut mosaic.samples,
+        _ => unreachable!("made-up photos are mosaics"),
     }
 }
 

@@ -1,6 +1,8 @@
 //! Small made-up RAW files (uncompressed DNG), so that tests and benchmarks do
 //! not depend on anyone's photos.
 
+use crate::tiff::{Entry, directory};
+
 /// What to put in a made-up RAW file.
 #[derive(Clone, Debug)]
 pub struct Sample {
@@ -28,61 +30,6 @@ impl Default for Sample {
             orientation: 1,
         }
     }
-}
-
-enum Entry {
-    Bytes(Vec<u8>),
-    Text(String),
-    Short(Vec<u16>),
-    Long(Vec<u32>),
-    Ratio(Vec<(u32, u32)>),
-    SignedRatio(Vec<(i32, i32)>),
-}
-
-impl Entry {
-    /// The TIFF type, the number of values and their bytes.
-    fn encode(&self) -> (u16, u32, Vec<u8>) {
-        let pair = |a: [u8; 4], b: [u8; 4]| [a, b].concat();
-        match self {
-            Self::Bytes(v) => (1, v.len() as u32, v.clone()),
-            Self::Text(v) => (2, v.len() as u32 + 1, [v.as_bytes(), b"\0"].concat()),
-            Self::Short(v) => (3, v.len() as u32, v.iter().flat_map(|n| n.to_le_bytes()).collect()),
-            Self::Long(v) => (4, v.len() as u32, v.iter().flat_map(|n| n.to_le_bytes()).collect()),
-            Self::Ratio(v) => {
-                let bytes = v.iter().flat_map(|(n, d)| pair(n.to_le_bytes(), d.to_le_bytes()));
-                (5, v.len() as u32, bytes.collect())
-            }
-            Self::SignedRatio(v) => {
-                let bytes = v.iter().flat_map(|(n, d)| pair(n.to_le_bytes(), d.to_le_bytes()));
-                (10, v.len() as u32, bytes.collect())
-            }
-        }
-    }
-}
-
-/// Appends a TIFF directory, which has to be in order of tag. Values longer than
-/// four bytes come right after it.
-fn directory(out: &mut Vec<u8>, entries: &[(u16, Entry)]) {
-    let mut rest_at = out.len() + 2 + entries.len() * 12 + 4;
-    let mut rest = Vec::new();
-    out.extend((entries.len() as u16).to_le_bytes());
-    for (tag, entry) in entries {
-        let (kind, count, mut bytes) = entry.encode();
-        out.extend(tag.to_le_bytes());
-        out.extend(kind.to_le_bytes());
-        out.extend(count.to_le_bytes());
-        if bytes.len() <= 4 {
-            bytes.resize(4, 0);
-            out.extend(bytes);
-        } else {
-            bytes.resize(bytes.len().next_multiple_of(2), 0);
-            out.extend((rest_at as u32).to_le_bytes());
-            rest_at += bytes.len();
-            rest.extend(bytes);
-        }
-    }
-    out.extend([0; 4]);
-    out.extend(rest);
 }
 
 impl Sample {
@@ -156,13 +103,13 @@ impl Sample {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::RawFile;
+    use crate::PhotoFile;
 
     #[test]
     fn a_sample_is_a_proper_raw_file() {
         let path = std::env::temp_dir().join(format!("pm-sample-{}.dng", std::process::id()));
         std::fs::write(&path, Sample { orientation: 6, ..Default::default() }.dng()).unwrap();
-        let file = RawFile::open(&path).unwrap();
+        let file = PhotoFile::open(&path).unwrap();
         let (info, size, photo) = (file.info().unwrap(), file.size().unwrap(), file.decode());
         std::fs::remove_file(&path).unwrap();
         let photo = photo.unwrap();
@@ -172,6 +119,8 @@ mod tests {
         );
         assert_eq!(info.capture.taken.as_deref(), Some("2026:12:24 10:25:01"));
         assert_eq!((size, photo.width, photo.height, photo.quarter_turns), ((64, 96), 96, 64, 1));
-        assert_eq!((photo.black, photo.cfa, photo.wb), ([512.0; 4], [0, 1, 1, 2], [2.0, 1.0, 1.5]));
+        let mosaic = photo.mosaic().unwrap();
+        assert_eq!((mosaic.black, mosaic.cfa), ([512.0; 4], [0, 1, 1, 2]));
+        assert_eq!(photo.wb, [2.0, 1.0, 1.5]);
     }
 }

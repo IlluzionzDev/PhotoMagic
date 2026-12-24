@@ -17,7 +17,7 @@ use pm_edit::Settings;
 use pm_engine::{
     Develop, DisplaySpace, Gpu, Histogram, Photo, PreviewImage, StillRenderer, release_freed_memory,
 };
-use pm_raw::{Preview, RawFile};
+use pm_raw::{PhotoFile, Preview};
 
 /// The sides of the thumbnails kept in the cache, which are stretched to fill a
 /// square.
@@ -291,11 +291,15 @@ impl Tools {
             let preview = self.develop.load_preview(preview, 0);
             (self.report)(Loaded::Preview { file, preview, made: Some(job.shown) });
         }
-        let opened = RawFile::open(&job.path);
+        let opened = PhotoFile::open(&job.path);
         trace("opened");
         let raw = match opened {
             Ok(opened) => {
-                if let (None, Ok(Some(preview))) = (&ours, opened.preview()) {
+                // A finished picture is as quick to open as its preview.
+                if ours.is_none()
+                    && !opened.is_finished()
+                    && let Ok(Some(preview)) = opened.preview()
+                {
                     let preview = self.develop.load_preview(&preview, opened.quarter_turns());
                     (self.report)(Loaded::Preview { file, preview, made: None });
                 }
@@ -396,7 +400,14 @@ impl Tools {
             }
         }
         // The camera's own picture is quick to get.
-        let (picture, aspect) = camera_preview(&job.path)?;
+        let (picture, aspect) = match camera_preview(&job.path) {
+            Ok(found) => found,
+            Err(_) if job.path.exists() => {
+                (self.report)(Loaded::NeedsDrawing { photo: id, look, side: job.side });
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         send(&picture, aspect, (look == 0).then_some(0));
         if look == 0 && !fits {
             self.keep_small(id, 0, aspect, &picture);
@@ -445,7 +456,7 @@ impl Tools {
                 }
                 Job::Smart(path, content) => {
                     let made = self.smart.has(content)
-                        || RawFile::open(&path)
+                        || PhotoFile::open(&path)
                             .and_then(|f| f.decode())
                             .and_then(|raw| self.smart.make(content, &raw))
                             .is_ok();
@@ -507,7 +518,7 @@ fn unpack(jpeg: &[u8]) -> Result<Preview> {
 
 /// The picture inside a RAW file, turned upright, and its width over height.
 fn camera_preview(path: &Path) -> Result<(Preview, f32)> {
-    let file = RawFile::open(path)?;
+    let file = PhotoFile::open(path)?;
     let preview = file.preview()?.context("there is no picture inside")?;
     let preview = turned(preview, file.quarter_turns());
     let aspect = preview.width as f32 / preview.height as f32;

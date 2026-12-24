@@ -19,7 +19,7 @@ use crate::ids::{CollectionId, ContentId};
 use crate::library::{Arrival, Facts, Library};
 use crate::time::Civil;
 use crate::xmp::{self, Notes};
-use crate::{Edit, OldEdits, scan, write_whole};
+use crate::{Edit, OldEdits, scan, start_of, write_whole};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Handling {
@@ -201,7 +201,7 @@ impl Library {
 pub struct Reader {
     pub old: Arc<OldEdits>,
     /// Understands the edits that Adobe's apps leave in sidecars.
-    pub adobe: fn(&str) -> Option<Settings>,
+    pub adobe: fn(&str, Settings) -> Option<Settings>,
 }
 
 impl Reader {
@@ -211,7 +211,10 @@ impl Reader {
         let ours = notes.edit.take();
         let older = || self.old.load(facts.content).ok().flatten();
         let adobe = || {
-            let settings = texts.iter().rev().find_map(|t| (self.adobe)(t))?;
+            let settings = texts
+                .iter()
+                .rev()
+                .find_map(|t| (self.adobe)(t, start_of(scan::is_finished(path))))?;
             Some(Edit { settings, snapshots: Vec::new() })
         };
         let beside = || Some((ours.map(|e| *e).or_else(adobe)?, HistoryRecord::default()));

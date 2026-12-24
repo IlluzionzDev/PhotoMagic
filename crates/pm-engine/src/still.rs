@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use crate::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
-/// A finished picture in memory, as packed 8-bit RGB.
-pub struct Still {
+/// A finished picture in memory, as packed RGB with 8 or 16 bits.
+pub struct Still<T = u8> {
     pub width: u32,
     pub height: u32,
-    pub rgb: Vec<u8>,
+    pub rgb: Vec<T>,
 }
 
 #[repr(C)]
@@ -35,22 +35,55 @@ pub struct StillRenderer {
     gpu: Gpu,
     pub develop: Arc<Develop>,
     finish: wgpu::ComputePipeline,
+    finish_deep: wgpu::ComputePipeline,
+}
+
+/// What a tile is rounded to.
+#[derive(Clone, Copy, PartialEq)]
+enum Depth {
+    Eight,
+    Sixteen,
 }
 
 impl StillRenderer {
     pub fn new(gpu: &Gpu, develop: Arc<Develop>) -> Self {
         let shader = gpu.shader("finish", include_str!("shaders/finish.wgsl"));
-        Self { develop, finish: gpu.compute(&shader, "main"), gpu: gpu.clone() }
+        Self {
+            develop,
+            finish: gpu.compute(&shader, "main"),
+            finish_deep: gpu.compute(&shader, "deep"),
+            gpu: gpu.clone(),
+        }
     }
 
     pub fn render(&self, photo: &Photo, settings: &Settings, space: DisplaySpace) -> Result<Still> {
+        self.whole(photo, settings, space, Depth::Eight)
+    }
+
+    /// The same with 16 bits, and without the noise that hides rounding to 8.
+    pub fn render_deep(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        space: DisplaySpace,
+    ) -> Result<Still<u16>> {
+        self.whole(photo, settings, space, Depth::Sixteen)
+    }
+
+    fn whole<T: Pod>(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        space: DisplaySpace,
+        depth: Depth,
+    ) -> Result<Still<T>> {
         let mut settings = settings.clone();
         photo.measure_upright(&mut settings);
         let settings = &settings;
         let mut view = View::default();
         let canvas = photo.canvas(settings);
         let (width, height) = (canvas.width as u32, canvas.height as u32);
-        let mut rgb = vec![0u8; width as usize * height as usize * 3];
+        let mut rgb = vec![T::zeroed(); width as usize * height as usize * 3];
         let stride = width as usize * 3;
         for top in (0..height).step_by(TILE as usize) {
             for left in (0..width).step_by(TILE as usize) {
@@ -60,7 +93,8 @@ impl StillRenderer {
                 let placement = Placement { canvas, zoom: 1.0, origin };
                 let show = Show::Picture;
                 let scene = Scene { photo, settings, placement, space, show };
-                let tile = self.tile(&mut view, &scene, [left, top], size)?;
+                let tile = self.tile(&mut view, &scene, [left, top], size, depth)?;
+                let tile: Vec<T> = bytemuck::pod_collect_to_vec(&tile);
                 let rows = tile.chunks_exact(size.0 as usize * 4);
                 for (row, source) in rows.enumerate() {
                     let start = (top as usize + row) * stride + left as usize * 3;
@@ -93,7 +127,8 @@ impl StillRenderer {
         let (width, height) = (side(canvas.width), side(canvas.height));
         let placement = Placement { canvas, zoom, origin: [MARGIN as f32; 2] };
         let scene = Scene { photo, settings, placement, space, show: Show::Picture };
-        let rgba = self.tile(&mut View::default(), &scene, [0, 0], (width, height))?;
+        let rgba =
+            self.tile(&mut View::default(), &scene, [0, 0], (width, height), Depth::Eight)?;
         let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         Ok(Still { width, height, rgb })
     }
@@ -104,28 +139,28 @@ impl StillRenderer {
         scene: &Scene<'_>,
         offset: [u32; 2],
         size: (u32, u32),
+        depth: Depth,
     ) -> Result<Vec<u8>> {
+        let (pipeline, format, slot) = match depth {
+            Depth::Eight => (&self.finish, wgpu::TextureFormat::Rgba8Unorm, 2),
+            Depth::Sixteen => (&self.finish_deep, wgpu::TextureFormat::Rgba16Uint, 3),
+        };
         let target = self.gpu.photo_target((size.0 + 2 * MARGIN, size.1 + 2 * MARGIN));
-        let output = self.gpu.texture(
-            "tile",
-            size,
-            1,
-            wgpu::TextureFormat::Rgba8Unorm,
-            Use::STORAGE_BINDING | Use::COPY_SRC,
-        );
+        let output =
+            self.gpu.texture("tile", size, 1, format, Use::STORAGE_BINDING | Use::COPY_SRC);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.develop.render(&mut encoder, view, scene, &target);
         let params = self.gpu.uniform(&Params { offset: [offset[0], offset[1], MARGIN, 0] });
         let group = self.gpu.bind(
-            &self.finish.get_bind_group_layout(0),
+            &pipeline.get_bind_group_layout(0),
             &[
                 (0, params.as_entire_binding()),
                 (1, Res::TextureView(&target.create_view(&Default::default()))),
-                (2, Res::TextureView(&output.create_view(&Default::default()))),
+                (slot, Res::TextureView(&output.create_view(&Default::default()))),
             ],
         );
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.finish);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         drop(pass);

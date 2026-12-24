@@ -24,7 +24,7 @@ pub use catalog::{
     CATALOG, Catalog, Opened, back_up, cache_folder, data_folder, within_days, write_whole,
 };
 pub use db::EditReader;
-pub use edit::{Edit, look_of};
+pub use edit::{Edit, look_of, start_of};
 pub use ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 pub use import::{
     Handling, ImportEvent, ImportJob, ImportPlan, Known, Layout, NAMES, Naming, Reader,
@@ -40,6 +40,6 @@ pub use query::{
     Column, Compare, Filter, FolderRow, InStack, Listing, Query, Sort, SortBy, Source, Value,
 };
 pub use rules::{Field, Rule, Rules, Test};
-pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_raw, list_folders};
+pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_finished, list_folders};
 pub use smart::{SmartPreviews, open_either, smart_copy};
 pub use xmp::Notes;

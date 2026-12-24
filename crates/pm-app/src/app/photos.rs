@@ -139,7 +139,7 @@ impl App {
                 } else if !import.found.is_empty() {
                     String::new()
                 } else if let Some(from) = &import.plan.from {
-                    format!("There are no RAW photos in “{}”.", folders::name(from))
+                    format!("There are no photos in “{}”.", folders::name(from))
                 } else {
                     "Choose a folder or a memory card on the right.".into()
                 }
@@ -156,7 +156,7 @@ impl App {
                 "No photos match the filter. Press Esc to clear it.".into()
             }
             None if model.library.live().next().is_none() => format!(
-                "Open a folder of RAW photos ({key}+O), or import them from a memory card \
+                "Open a folder of photos ({key}+O), or import them from a memory card \
                  ({key}+Shift+I)."
             ),
             None => format!("There are no photos in “{}”.", model.source_name()),

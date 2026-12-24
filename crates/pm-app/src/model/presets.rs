@@ -228,8 +228,9 @@ impl Model {
 
     /// Applies the camera's default preset to a photo nobody has touched yet.
     pub(super) fn start_for(&self, shot: &super::Shot) -> Settings {
-        let plain = Settings::default();
-        match self.presets.default_for(&shot.camera) {
+        let plain = pm_catalog::start_of(shot.finished);
+        // Presets for a camera are meant for what its sensor recorded.
+        match self.presets.default_for(&shot.camera).filter(|_| !shot.finished) {
             Some(entry) => entry.preset.apply(&plain, 1.0, shot.iso),
             None => plain,
         }

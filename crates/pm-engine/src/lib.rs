@@ -2,6 +2,7 @@
 
 mod brush;
 pub mod color;
+mod curve;
 mod develop;
 mod gpu;
 mod grid;

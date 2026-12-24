@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 use crate::rules::Rules;
-use crate::{Edit, look_of, time};
+use crate::{Edit, is_finished, look_of, time};
 
 /// Always there, for gathering photos quickly.
 pub const QUICK: CollectionId = CollectionId(1);
@@ -272,6 +272,11 @@ impl Library {
 
     pub fn file_of(&self, id: PhotoId) -> Option<&File> {
         self.files.get(&self.photos.get(&id)?.file)
+    }
+
+    /// Whether its file is a picture that was finished before it came here.
+    pub fn is_finished(&self, id: PhotoId) -> bool {
+        self.file_of(id).is_some_and(|f| is_finished(f.name.as_ref().as_ref()))
     }
 
     /// Photos in the library, with their files.
@@ -697,7 +702,12 @@ impl Library {
         self.put_photo(photo);
         if let Some(edit) = &arrival.edit {
             let (edit, history) = (**edit).clone();
-            self.save_edit(photo_id, look_of(&edit.settings), edit, history);
+            self.save_edit(
+                photo_id,
+                look_of(&edit.settings, is_finished(&arrival.path)),
+                edit,
+                history,
+            );
         }
         Some(Added::New(photo_id))
     }

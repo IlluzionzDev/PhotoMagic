@@ -1,11 +1,12 @@
-// Rounds a finished tile to 8 bits for a file. A little noise, the same size as
-// the rounding step, stops smooth skies from showing bands.
+// Rounds a finished tile for a file. With 8 bits, a little noise the size of the
+// rounding step stops smooth skies from showing bands.
 
 struct Params { offset: vec4u }   // where this tile sits in the picture, and its margin
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var output: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var deep_output: texture_storage_2d<rgba16uint, write>;
 
 // PCG hash (Jarzynski and Olano, 2020).
 fn hash(v: vec3u) -> vec3u {
@@ -27,4 +28,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let pure = (colour <= vec3f(0.0)) | (colour >= vec3f(0.9975));
     let noise = select((a - b) * 0.5, vec3f(0.0), pure);
     textureStore(output, id.xy, vec4f(colour + noise / 255.0, 1.0));
+}
+
+// 16 bits, for further work before the file is written.
+@compute @workgroup_size(8, 8)
+fn deep(@builtin(global_invocation_id) id: vec3u) {
+    if any(id.xy >= textureDimensions(deep_output)) { return; }
+    let colour = clamp(textureLoad(source, id.xy + p.offset.z, 0).rgb, vec3f(0.0), vec3f(1.0));
+    textureStore(deep_output, id.xy, vec4u(vec3u(round(colour * 65535.0)), 65535u));
 }

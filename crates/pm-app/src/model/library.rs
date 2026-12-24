@@ -211,7 +211,12 @@ impl Model {
 impl Model {
     pub(super) fn shot_of(&self, id: PhotoId) -> Shot {
         let facts = self.library.file_of(id).map(|f| &f.facts);
-        facts.map_or_else(Shot::default, |f| Shot { camera: f.camera.to_string(), iso: f.iso })
+        let finished = self.library.is_finished(id);
+        facts.map_or_else(Shot::default, |f| Shot {
+            camera: f.camera.to_string(),
+            iso: f.iso,
+            finished,
+        })
     }
 
     /// Makes sure that a photo's edit is in memory. False if it cannot be read,
@@ -267,7 +272,7 @@ impl Model {
         if let Some(look) = self.start_looks.borrow().get(&shot) {
             return *look;
         }
-        let look = look_of(&self.start_for(&shot));
+        let look = look_of(&self.start_for(&shot), shot.finished);
         self.start_looks.borrow_mut().insert(shot, look);
         look
     }

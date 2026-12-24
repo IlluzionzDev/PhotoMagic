@@ -9,7 +9,7 @@ use image::{ExtendedColorType, ImageEncoder};
 use moxcms::ColorProfile;
 use pm_edit::Settings;
 use pm_engine::{DisplaySpace, Still, StillRenderer};
-use pm_raw::{PhotoInfo, RawFile, RawPhoto};
+use pm_raw::{PhotoFile, PhotoInfo, RawPhoto};
 use serde::{Deserialize, Serialize};
 
 use crate::exif;
@@ -66,7 +66,7 @@ pub fn export(
     settings: &Settings,
     options: &ExportOptions,
 ) -> Result<PathBuf> {
-    export_raw(renderer, RawFile::open(source)?.decode()?, source, settings, options)
+    export_raw(renderer, PhotoFile::open(source)?.decode()?, source, settings, options)
 }
 
 /// The same for a photo that has been read already. The new file is named after

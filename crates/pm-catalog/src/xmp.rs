@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use roxmltree::{Document, Node};
 
-use crate::Edit;
 use crate::edit::EditRecord;
 use crate::library::{Flag, Label, Words};
+use crate::{Edit, is_finished};
 
 const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 const XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -47,17 +47,25 @@ pub struct Notes {
     pub edit: Option<Box<Edit>>,
 }
 
-/// Where a photo's sidecar goes, as Adobe's apps name it.
+/// Where a photo's sidecar goes, as Adobe's apps name it. A finished picture is
+/// often named like the RAW file next to it, so its sidecar has the whole name.
 pub fn sidecar_of(photo: &Path) -> PathBuf {
-    photo.with_extension("xmp")
+    if is_finished(photo) { with_whole_name(photo) } else { photo.with_extension("xmp") }
+}
+
+/// The way darktable names them: IMG_0001.CR3.xmp.
+fn with_whole_name(photo: &Path) -> PathBuf {
+    let mut whole = photo.as_os_str().to_owned();
+    whole.push(".xmp");
+    whole.into()
 }
 
 /// The sidecars a photo has. Ours comes last, as it is the one that counts.
 pub fn sidecars(photo: &Path) -> Vec<PathBuf> {
-    // darktable keeps the whole name: IMG_0001.CR3.xmp.
-    let mut whole = photo.as_os_str().to_owned();
-    whole.push(".xmp");
-    [PathBuf::from(whole), sidecar_of(photo)].into_iter().filter(|p| p.is_file()).collect()
+    let mut names = vec![with_whole_name(photo), sidecar_of(photo)];
+    names.dedup();
+    names.retain(|p| p.is_file());
+    names
 }
 
 /// A property's values, wherever XMP allows them to be.
@@ -356,6 +364,12 @@ mod tests {
         let read = Notes::read(DARKTABLE_FILE).unwrap();
         assert_eq!((read.rating, read.flag, read.label), (Some(0), Flag::Rejected, Label::Blue));
         assert_eq!(read.keywords, [["beach"]]);
+    }
+
+    #[test]
+    fn a_picture_does_not_share_the_sidecar_of_the_photo_it_was_made_from() {
+        assert_eq!(sidecar_of(Path::new("a/1.CR3")), Path::new("a/1.xmp"));
+        assert_eq!(sidecar_of(Path::new("a/1.tif")), Path::new("a/1.tif.xmp"));
     }
 
     #[test]

@@ -4,30 +4,33 @@
 //! added without touching the engine.
 
 mod cr3;
+mod dng;
+mod picture;
 pub mod sample;
+mod tiff;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use rawler::decoders::{Decoder, RawDecodeParams};
+use half::f16;
+use image::ImageFormat;
+use rawler::decoders::{Decoder, RawDecodeParams, WellKnownIFD};
 use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImage, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 
-/// Sensor data cropped to the usable area, plus what is needed to interpret it.
+pub use dng::{LightPhoto, write_dng};
+pub use picture::LONGEST;
+use picture::Picture;
+pub use tiff::{Entry, directory};
+
+/// A photo cropped to the usable area, plus what is needed to interpret it.
 pub struct RawPhoto {
     pub width: u32,
     pub height: u32,
-    /// One sample per photosite, row by row.
-    pub samples: Vec<u16>,
-    /// Colour at each position of the 2×2 Bayer tile: 0 red, 1 green, 2 blue.
-    pub cfa: [u32; 4],
-    /// Black level at each position of the 2×2 tile.
-    pub black: [f32; 4],
-    /// Saturation level at each position of the 2×2 tile.
-    pub white: [f32; 4],
+    pub pixels: Pixels,
     /// As-shot white balance gains for red, green and blue, with green at 1.
     pub wb: [f32; 3],
     /// XYZ (D65) to camera RGB.
@@ -37,6 +40,50 @@ pub struct RawPhoto {
     /// How many times wider the original was, for a smart preview. Otherwise 1.
     pub reduced: f32,
     pub info: PhotoInfo,
+}
+
+/// What a photo holds, row by row.
+#[derive(Clone)]
+pub enum Pixels {
+    /// One colour at each place, as most sensors record it.
+    Mosaic(Mosaic),
+    /// Every colour at each place, in the camera's own colours and before white
+    /// balance. 1 is where the sensor was full, but merged photos go beyond it.
+    /// The last number tells how far a colour has run into that limit.
+    Light(Vec<[f16; 4]>),
+    /// Someone has already made a picture of it.
+    Finished(Finished),
+}
+
+#[derive(Clone)]
+pub struct Mosaic {
+    pub samples: Vec<u16>,
+    /// Colour at each position of the 2×2 Bayer tile: 0 red, 1 green, 2 blue.
+    pub cfa: [u32; 4],
+    /// Black level at each position of the 2×2 tile.
+    pub black: [f32; 4],
+    /// Saturation level at each position of the 2×2 tile.
+    pub white: [f32; 4],
+}
+
+/// Encoded like sRGB, with its colours or those of Display P3.
+#[derive(Clone)]
+pub enum Finished {
+    Eight { pixels: Vec<[u8; 4]>, srgb: bool },
+    Sixteen { pixels: Vec<[f16; 4]>, srgb: bool },
+}
+
+impl RawPhoto {
+    pub fn mosaic(&self) -> Option<&Mosaic> {
+        match &self.pixels {
+            Pixels::Mosaic(mosaic) => Some(mosaic),
+            _ => None,
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        matches!(self.pixels, Pixels::Finished(_))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,23 +122,87 @@ pub struct Preview {
     pub rgba: Vec<u8>,
 }
 
-/// An opened RAW file. Opening is cheap; decoding happens on request.
-pub struct RawFile {
+/// An opened photo. Opening is cheap; decoding happens on request.
+pub struct PhotoFile(Inside);
+
+enum Inside {
+    Raw(Box<RawFile>),
+    Picture(Picture),
+}
+
+struct RawFile {
     source: RawSource,
     decoder: Box<dyn Decoder>,
 }
 
-impl RawFile {
+impl PhotoFile {
     pub fn open(path: &Path) -> Result<Self> {
         let source =
             RawSource::new(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let decoder = guard(|| Ok(rawler::get_decoder(&source)?))
-            .with_context(|| format!("{} is not a supported RAW file", path.display()))?;
-        Ok(Self { source, decoder })
+        let format = Picture::sniff(source.buf());
+        let not_supported = || format!("{} is not a supported photo", path.display());
+        // Many RAW files are TIFF files too, so those are tried as RAW first.
+        if let Some(format) = format.filter(|f| *f != ImageFormat::Tiff || is_tiff(path)) {
+            let picture = guard(|| Picture::new(source.buf().to_vec(), format));
+            return Ok(Self(Inside::Picture(picture.with_context(not_supported)?)));
+        }
+        let decoder = guard(|| Ok(rawler::get_decoder(&source)?)).with_context(not_supported)?;
+        Ok(Self(Inside::Raw(Box::new(RawFile { source, decoder }))))
+    }
+
+    /// Whether someone has already made a picture of it.
+    pub fn is_finished(&self) -> bool {
+        matches!(self.0, Inside::Picture(_))
     }
 
     /// The camera's own rendering, for showing something immediately.
     pub fn preview(&self) -> Result<Option<Preview>> {
+        match &self.0 {
+            Inside::Raw(file) => file.preview(),
+            Inside::Picture(picture) => guard(|| picture.preview()).map(Some),
+        }
+    }
+
+    /// Clockwise quarter turns needed to show the preview upright.
+    pub fn quarter_turns(&self) -> u32 {
+        match &self.0 {
+            Inside::Raw(file) => file.quarter_turns(),
+            Inside::Picture(picture) => picture.quarter_turns(),
+        }
+    }
+
+    /// Width and height once upright, without decoding the image.
+    pub fn size(&self) -> Result<(u32, u32)> {
+        let (width, height) = match &self.0 {
+            Inside::Raw(file) => file.stored_size()?,
+            Inside::Picture(picture) => guard(|| picture.stored_size())?,
+        };
+        Ok(if self.quarter_turns() % 2 == 1 { (height, width) } else { (width, height) })
+    }
+
+    pub fn info(&self) -> Result<PhotoInfo> {
+        match &self.0 {
+            Inside::Raw(file) => file.info(),
+            Inside::Picture(picture) => guard(|| Ok(picture.info())),
+        }
+    }
+
+    pub fn decode(&self) -> Result<RawPhoto> {
+        match &self.0 {
+            Inside::Raw(file) => file.decode(),
+            Inside::Picture(picture) => guard(|| picture.decode()),
+        }
+    }
+}
+
+fn is_tiff(path: &Path) -> bool {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    ["tif", "tiff"].iter().any(|e| e.eq_ignore_ascii_case(extension))
+}
+
+impl RawFile {
+    /// The camera's own rendering, for showing something immediately.
+    fn preview(&self) -> Result<Option<Preview>> {
         let image = guard(|| {
             if let Some(jpeg) = cr3::medium_preview(self.source.buf()) {
                 return Ok(Some(image::load_from_memory(jpeg)?));
@@ -105,25 +216,24 @@ impl RawFile {
     }
 
     /// Clockwise quarter turns needed to show the preview upright.
-    pub fn quarter_turns(&self) -> u32 {
+    fn quarter_turns(&self) -> u32 {
         guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))
             .ok()
             .and_then(|meta| meta.exif.orientation)
             .map_or(0, |o| turns(rawler::Orientation::from_u16(o)))
     }
 
-    /// Width and height once upright, without decoding the image.
-    pub fn size(&self) -> Result<(u32, u32)> {
+    /// Before turning, without decoding the image.
+    fn stored_size(&self) -> Result<(u32, u32)> {
         let raw = guard(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), true)?)
         })?;
         let area =
             raw.crop_area.or(raw.active_area).map_or((raw.width, raw.height), |r| (r.d.w, r.d.h));
-        let (width, height) = (area.0 as u32, area.1 as u32);
-        Ok(if self.quarter_turns() % 2 == 1 { (height, width) } else { (width, height) })
+        Ok((area.0 as u32, area.1 as u32))
     }
 
-    pub fn info(&self) -> Result<PhotoInfo> {
+    fn info(&self) -> Result<PhotoInfo> {
         let meta =
             guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))?;
         let ratio = |n: u32, d: u32| (d != 0).then(|| n as f32 / d as f32);
@@ -154,12 +264,23 @@ impl RawFile {
         })
     }
 
-    pub fn decode(&self) -> Result<RawPhoto> {
+    /// Merged photos hold more than one exposure, and say how much brighter than
+    /// their numbers they are meant to look, in stops.
+    fn brighter(&self) -> f32 {
+        const BASELINE_EXPOSURE: u16 = 50730;
+        let stops = guard(|| {
+            let main = self.decoder.ifd(WellKnownIFD::Root)?;
+            Ok(main.and_then(|m| m.get_entry(BASELINE_EXPOSURE).map(|e| e.force_f32(0))))
+        });
+        stops.ok().flatten().filter(|s| s.is_finite()).unwrap_or_default().clamp(-4.0, 16.0)
+    }
+
+    fn decode(&self) -> Result<RawPhoto> {
         let raw = guard(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
         })?;
         // The decoder leaves `raw.orientation` unset, so take it from the metadata.
-        convert(raw, self.info().unwrap_or_default(), self.quarter_turns())
+        convert(raw, self.brighter(), self.info().unwrap_or_default(), self.quarter_turns())
     }
 }
 
@@ -189,14 +310,7 @@ fn shutter_text(seconds: f32) -> String {
     }
 }
 
-fn convert(raw: RawImage, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhoto> {
-    let RawPhotometricInterpretation::Cfa(config) = &raw.photometric else {
-        bail!("only Bayer sensors are supported so far");
-    };
-    if raw.cpp != 1 || config.cfa.width != 2 || config.cfa.height != 2 || !config.cfa.is_rgb() {
-        bail!("only 2×2 RGB Bayer sensors are supported so far");
-    }
-
+fn convert(raw: RawImage, brighter: f32, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhoto> {
     let (x, y, width, height) = match raw.crop_area.or(raw.active_area) {
         Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
         None => (0, 0, raw.width, raw.height),
@@ -204,34 +318,24 @@ fn convert(raw: RawImage, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhot
     if width < 16 || height < 16 || x + width > raw.width || y + height > raw.height {
         bail!("the file reports an impossible image area");
     }
-
-    let source = raw.pixels_u16();
-    if source.len() < raw.width * raw.height {
-        bail!("the file ends before the image is complete");
-    }
-    let mut samples = vec![0u16; width * height];
-    samples.par_chunks_exact_mut(width).enumerate().for_each(|(row, out)| {
-        let start = (y + row) * raw.width + x;
-        out.copy_from_slice(&source[start..start + width]);
-    });
-
-    // Levels are stored per tile position on the full sensor. Cropping by an
-    // odd amount moves the tile, so look them up through the crop offset.
-    let black_full = raw.blacklevel.shift(x, y).as_bayer_array();
-    let white_full = raw.whitelevel.as_bayer_array();
-    let position = |i: usize| (i / 2, i % 2);
-    let white = std::array::from_fn(|i| {
-        let (row, col) = position(i);
-        white_full[((y + row) % 2) * 2 + (x + col) % 2]
-    });
-    let cfa = std::array::from_fn(|i| {
-        let (row, col) = position(i);
-        config.cfa.color_at(y + row, x + col).min(2) as u32
-    });
+    let area = Area { x, y, width, height };
+    let pixels = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) => {
+            let cfa = &config.cfa;
+            if raw.cpp != 1 || cfa.width != 2 || cfa.height != 2 || !cfa.is_rgb() {
+                bail!("only 2×2 RGB Bayer sensors are supported so far");
+            }
+            Pixels::Mosaic(mosaic(&raw, cfa, area)?)
+        }
+        RawPhotometricInterpretation::LinearRaw if raw.cpp == 3 => light(&raw, brighter, area)?,
+        _ => bail!("only photos in colour are supported so far"),
+    };
 
     let green = raw.wb_coeffs[1];
     let wb = if green.is_finite() && green > 0.0 && raw.wb_coeffs[0].is_finite() {
         [raw.wb_coeffs[0] / green, 1.0, raw.wb_coeffs[2] / green]
+    } else if raw.cpp == 3 {
+        [1.0; 3]
     } else {
         [2.0, 1.0, 1.5]
     };
@@ -247,16 +351,82 @@ fn convert(raw: RawImage, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhot
     Ok(RawPhoto {
         width: width as u32,
         height: height as u32,
-        samples,
-        cfa,
-        black: black_full,
-        white,
+        pixels,
         wb,
         xyz_to_cam,
         quarter_turns,
         reduced: 1.0,
         info,
     })
+}
+
+/// The usable part of a sensor.
+#[derive(Clone, Copy)]
+struct Area {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+fn mosaic(raw: &RawImage, colours: &rawler::CFA, area: Area) -> Result<Mosaic> {
+    let Area { x, y, width, height } = area;
+    let source = raw.pixels_u16();
+    if source.len() < raw.width * raw.height {
+        bail!("the file ends before the image is complete");
+    }
+    let mut samples = vec![0u16; width * height];
+    samples.par_chunks_exact_mut(width).enumerate().for_each(|(row, out)| {
+        let start = (y + row) * raw.width + x;
+        out.copy_from_slice(&source[start..start + width]);
+    });
+
+    // Levels are stored per tile position on the full sensor. Cropping by an
+    // odd amount moves the tile, so look them up through the crop offset.
+    let black = raw.blacklevel.shift(x, y).as_bayer_array();
+    let white_full = raw.whitelevel.as_bayer_array();
+    let position = |i: usize| (i / 2, i % 2);
+    let white = std::array::from_fn(|i| {
+        let (row, col) = position(i);
+        white_full[((y + row) % 2) * 2 + (x + col) % 2]
+    });
+    let cfa = std::array::from_fn(|i| {
+        let (row, col) = position(i);
+        colours.color_at(y + row, x + col).min(2) as u32
+    });
+    Ok(Mosaic { samples, cfa, black, white })
+}
+
+/// Reads a photo that already has every colour everywhere, such as a merged one.
+fn light(raw: &RawImage, brighter: f32, area: Area) -> Result<Pixels> {
+    let source = raw.data.as_f32();
+    if source.len() < raw.width * raw.height * 3 {
+        bail!("the file ends before the image is complete");
+    }
+    if area.width.max(area.height) > LONGEST as usize {
+        bail!("the photo is more than {LONGEST} pixels wide or high");
+    }
+    let level = |levels: &[f32], c: usize, usual: f32| {
+        levels.get(c).or(levels.first()).copied().unwrap_or(usual)
+    };
+    let blacks: Vec<f32> = raw.blacklevel.levels.iter().map(|r| r.as_f32()).collect();
+    let whites: Vec<f32> = raw.whitelevel.0.iter().map(|w| *w as f32).collect();
+    let black: [f32; 3] = std::array::from_fn(|c| level(&blacks, c, 0.0));
+    let scale: [f32; 3] =
+        std::array::from_fn(|c| 1.0 / (level(&whites, c, 65535.0) - black[c]).max(1e-3));
+    let gain = brighter.exp2();
+    let mut pixels = vec![[f16::ZERO; 4]; area.width * area.height];
+    pixels.par_chunks_exact_mut(area.width).enumerate().for_each(|(row, out)| {
+        let start = ((area.y + row) * raw.width + area.x) * 3;
+        let line = source[start..start + area.width * 3].as_chunks::<3>().0;
+        for (out, from) in out.iter_mut().zip(line) {
+            let v: [f32; 3] = std::array::from_fn(|c| (from[c] - black[c]) * scale[c]);
+            let full = ((v[0].max(v[1]).max(v[2]) - 0.9) / 0.09).clamp(0.0, 1.0);
+            let full = full * full * (3.0 - 2.0 * full);
+            *out = [v[0] * gain, v[1] * gain, v[2] * gain, full].map(f16::from_f32);
+        }
+    });
+    Ok(Pixels::Light(pixels))
 }
 
 #[cfg(test)]
@@ -276,11 +446,63 @@ mod tests {
         assert_eq!(turned, [0, 2, 1, 3]);
     }
 
+    /// Writes a picture, and opens it as a photo.
+    fn opened(name: &str, bytes: &[u8]) -> PhotoFile {
+        let path = std::env::temp_dir().join(format!("pm-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let file = PhotoFile::open(&path);
+        std::fs::remove_file(&path).unwrap();
+        file.unwrap()
+    }
+
+    #[test]
+    fn finished_pictures_open_in_their_own_colours() {
+        use image::{ExtendedColorType, ImageEncoder};
+        use moxcms::ColorProfile;
+        let red = [[200u8, 40, 30]; 32 * 20].concat();
+        let png = |profile: Option<ColorProfile>| {
+            let mut bytes = Vec::new();
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile.encode().unwrap()).unwrap();
+            }
+            encoder.write_image(&red, 32, 20, ExtendedColorType::Rgb8).unwrap();
+            opened("colours.png", &bytes).decode().unwrap()
+        };
+        for (profile, expected) in [
+            (None, true),
+            (Some(ColorProfile::new_srgb()), true),
+            (Some(ColorProfile::new_display_p3()), false),
+        ] {
+            let photo = png(profile);
+            let Pixels::Finished(Finished::Eight { pixels, srgb }) = &photo.pixels else {
+                panic!("it should be kept as it is")
+            };
+            assert_eq!((pixels[0], *srgb), ([200, 40, 30, 255], expected));
+        }
+        // Others are converted, and the same numbers mean a stronger red in Adobe RGB.
+        let photo = png(Some(ColorProfile::new_adobe_rgb()));
+        let Pixels::Finished(Finished::Sixteen { pixels, srgb: false }) = &photo.pixels else {
+            panic!("it should have been converted")
+        };
+        assert!(pixels[0][0].to_f32() > 0.82, "{:?}", pixels[0]);
+    }
+
+    #[test]
+    fn floating_point_pictures_hold_light() {
+        let image = image::Rgb32FImage::from_pixel(20, 20, image::Rgb([3.0, 3.0, 3.0]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::from(image).write_to(&mut bytes, ImageFormat::Tiff).unwrap();
+        let file = opened("light.tif", bytes.get_ref());
+        let Pixels::Light(pixels) = file.decode().unwrap().pixels else { panic!("not light") };
+        assert!(pixels[0][..3].iter().all(|v| (v.to_f32() - 3.0).abs() < 0.02), "{:?}", pixels[0]);
+    }
+
     #[test]
     fn a_damaged_file_is_an_error_not_a_crash() {
         let path = std::env::temp_dir().join(format!("pm-damaged-{}.cr3", std::process::id()));
         std::fs::write(&path, b"\0\0\0\x18ftypcrx \0\0\0\x01crx isom garbage").unwrap();
-        let result = RawFile::open(&path).and_then(|f| f.decode());
+        let result = PhotoFile::open(&path).and_then(|f| f.decode());
         std::fs::remove_file(&path).unwrap();
         assert!(result.is_err());
     }
