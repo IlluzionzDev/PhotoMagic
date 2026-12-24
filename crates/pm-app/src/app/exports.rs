@@ -2,13 +2,20 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
+use anyhow::ensure;
+use pm_ai::needed;
 use pm_catalog::{Notes, PhotoId, open_either};
-use pm_export::{Afterwards, Existing, Exporter, Job, Made, Outcome, Output, Sidecar};
+use pm_engine::{Develop, Photo};
+use pm_export::{Afterwards, Complete, Existing, Exporter, Job, Made, Outcome, Output, Sidecar};
+
+use pm_raw::RawPhoto;
 
 use super::actions::choose_folder;
 use super::{App, Message, Status};
 use crate::folders;
+use crate::helpers::Helped;
 use crate::model::{ExportBatch, ExportFile, ExportScope, Offer};
 
 /// How the current batch of exports is going. Counted in files, of which there
@@ -185,12 +192,26 @@ impl App {
             let done = move |outcome| send(Message::Exported(outcome));
             Exporter::new(&self.gpu, self.develop.clone(), done)
         });
-        let job = Job { source, read, settings, about, sidecar, outputs };
+        let complete = (!needed(&settings).is_empty()).then(|| {
+            let (assistant, send) = (self.helpers.assistant.clone(), self.send.clone());
+            let (stop, wanted) = (self.assist.exports.clone(), settings.clone());
+            let now = stop.load(Ordering::Relaxed);
+            Box::new(move |develop: &Develop, raw: &RawPhoto, photo: Photo| {
+                let report = |share: f32| {
+                    ensure!(stop.load(Ordering::Relaxed) == now, "it was stopped");
+                    send(Message::Helped(Helped::Export(share)));
+                    Ok(())
+                };
+                assistant.complete(develop, &content.0, raw, photo, &wanted, &report)
+            }) as Complete
+        });
+        let job = Job { source, read, complete, settings, about, sidecar, outputs };
         if first { exporter.add_first(job) } else { exporter.add(job) }
     }
 
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
+        self.assist.export = 0.0;
         let handed = self.handed(&outcome.options);
         match outcome.result {
             Ok(Made::File(path)) => {
@@ -247,6 +268,7 @@ impl App {
         }
         self.model.borrow_mut().drop_pending_exports();
         if let Some(exporter) = &self.exporter {
+            self.assist.exports.fetch_add(1, Ordering::Relaxed);
             self.exports.total -= exporter.cancel_waiting();
             exporter.pause(false);
         }

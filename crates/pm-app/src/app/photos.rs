@@ -38,13 +38,15 @@ impl App {
 
     /// Decides which photos stay in memory and which to load next.
     pub(super) fn arrange(&mut self) {
-        let model = self.model.borrow();
+        let model_cell = self.model.clone();
+        let mut model = model_cell.borrow_mut();
         let current = self.open_file(&model);
         if !model.screen.shows_photo() {
             // One is kept for a moment, and the rest makes room for thumbnails.
             self.entries.retain(|f, e| Some(*f) == current && e.photo.is_some());
             for entry in self.entries.values_mut() {
                 entry.photo.as_mut().and_then(|p| p.take_detail());
+                entry.noisy = None;
             }
             self.spare_detail = None;
             self.pictures.forget();
@@ -87,13 +89,13 @@ impl App {
         let mut jobs = Vec::new();
         for (file, id) in &wanted {
             let entry = self.entries.entry(*file).or_default();
-            if entry.photo.is_none()
-                && entry.failure.is_none()
-                && let (Some(path), Some(known)) =
-                    (model.library.file_path(*file), model.library.file(*file))
-            {
-                let shown = (*id, model.look(*id));
-                jobs.push(RawJob { file: *file, path, content: known.facts.content, shown });
+            if entry.photo.is_none() && entry.failure.is_none() {
+                let settings = model.settings_for(*id).unwrap_or_default();
+                let known = model.library.file(*file).map(|f| f.facts.content);
+                if let (Some(path), Some(content)) = (model.library.file_path(*file), known) {
+                    let shown = (*id, model.look(*id));
+                    jobs.push(RawJob { file: *file, path, content, shown, settings });
+                }
             }
         }
         self.loader.photos(wanted.into_iter().map(|(f, _)| f).collect(), jobs);
@@ -120,6 +122,7 @@ impl App {
             model.frame = photo.map(|p| p.size(0));
             model.as_shot = photo.map(|p| p.as_shot());
             model.found_lens = photo.and_then(|p| p.lens().map(str::to_owned));
+            model.is_raw = photo.is_none_or(|p| p.is_mosaic());
             model.dirty = true;
         }
         self.describe();

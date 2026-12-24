@@ -11,6 +11,7 @@ mod colours;
 mod commands;
 mod exporting;
 mod folders;
+mod helpers;
 mod lightroom;
 mod loader;
 mod menu;
@@ -23,6 +24,7 @@ mod selftest;
 mod session;
 mod shelf;
 mod sidecars;
+mod trained;
 mod window;
 
 use std::path::PathBuf;

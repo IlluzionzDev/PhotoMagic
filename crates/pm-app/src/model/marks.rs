@@ -161,7 +161,34 @@ impl Model {
             }
             _ => {}
         }
+        if let Some([a, b]) = self.object_box() {
+            let around = [a, [b[0], a[1]], b, [a[0], b[1]], a];
+            trace(&mut marks.lines, around.into_iter().map(Some), scale);
+        }
         let tool = self.mask_tool();
+        if let Some(Shape::Object { area, picks }) = self.selected_part().map(|p| &p.shape)
+            && tool.is_some_and(|t| t.making.is_none())
+        {
+            if let Some([left, top, right, bottom]) = *area {
+                let corners = [[left, top], [right, top], [right, bottom], [left, bottom]];
+                let around = (0..=32).map(|i| {
+                    let (a, b) = (corners[i / 8 % 4], corners[(i / 8 + 1) % 4]);
+                    let t = (i % 8) as f32 / 8.0;
+                    lay.on_screen([0, 1].map(|i| a[i] + (b[i] - a[i]) * t))
+                });
+                trace(&mut marks.faint, around, scale);
+            }
+            for pick in picks {
+                let Some([x, y]) = lay.on_screen(pick.at).map(|p| p.map(|v| v / scale)) else {
+                    continue;
+                };
+                // A plus or a minus.
+                trace(&mut marks.lines, [Some([x - 4.0, y]), Some([x + 4.0, y])], 1.0);
+                if pick.inside {
+                    trace(&mut marks.lines, [Some([x, y - 4.0]), Some([x, y + 4.0])], 1.0);
+                }
+            }
+        }
         let selected = tool.map(|t| (t.mask, t.part));
         let has_handles = grips.iter().any(|(grip, _)| *grip == Grip::Whole);
         for (mask, part, [x, y]) in self.pins() {
@@ -277,7 +304,10 @@ impl Model {
         match &self.tool {
             Tool::Mask(tool) => {
                 let draws = |m: super::masks::Making| m.kind != ShapeKind::Brush;
-                tool.picking || tool.making.is_some_and(draws) || self.is_brushing()
+                tool.picking
+                    || tool.making.is_some_and(draws)
+                    || self.is_brushing()
+                    || self.picks_object()
             }
             Tool::Heal(_) => true,
             _ => false,

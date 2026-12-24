@@ -470,11 +470,16 @@ impl App {
             let all = self.exports.total + self.model.borrow().exports_pending();
             let verb = if self.is_export_paused() { "Paused at" } else { "Exporting" };
             parts.push(format!("{verb} {} of {all}", (self.exports.done + 1).min(all)));
-            done += self.exports.done as f32;
+            done += self.exports.done as f32 + self.assist.export;
             total += all as f32;
         }
         if let Some((verb, share)) = self.merge_activity() {
             parts.push(verb.into());
+            done += share;
+            total += 1.0;
+        }
+        for (what, share) in self.assist_activity() {
+            parts.push(what);
             done += share;
             total += 1.0;
         }
@@ -495,6 +500,7 @@ impl App {
             || (self.is_exporting() && !self.is_export_paused())
             || self.merge_activity().is_some()
             || self.smart_left > 0
+            || !self.assist_activity().is_empty()
     }
 
     pub(super) fn stop_activity(&mut self) {
@@ -503,6 +509,7 @@ impl App {
         }
         self.cancel_exports();
         self.stop_merge();
+        self.stop_assist();
         // Thumbnails are made when they are needed, or the next time.
         self.loader.stop();
         (self.smart_left, self.ahead_left) = (0, 0);

@@ -23,7 +23,7 @@ const PERSON: usize = 0;
 const KINDS: usize = 80;
 
 /// The model that this needs.
-pub(crate) fn skill(find: &Find) -> Skill {
+pub fn skill(find: &Find) -> Skill {
     match find {
         Find::Subject => Skill::Subject,
         Find::Sky => Skill::Sky,

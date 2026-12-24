@@ -1,13 +1,15 @@
 //! Masks: drawing and moving their shapes on the photo, and everything the panel
 //! does to them.
 
+use pm_ai::Skill;
 use pm_edit::{
-    Combine, Dab, Local, LocalSlider, MOST_MASKS, MOST_PARTS, MOST_SAMPLES, MOST_STROKE, Mask,
-    Part, Path, Shape, Stroke,
+    Body, Combine, Dab, Local, LocalSlider, MOST_MASKS, MOST_PARTS, MOST_PICKS, MOST_SAMPLES,
+    MOST_STROKE, Mask, Part, Path, Pick, Shape, Stroke,
 };
 use pm_engine::{Overlay, Show};
 use serde::{Deserialize, Serialize};
 
+use super::ai::Then;
 use super::rows::Row;
 use super::{Action, Compare, Model, Screen, Tool};
 
@@ -19,11 +21,66 @@ pub enum ShapeKind {
     Radial,
     Luminance,
     Colour,
+    // Trained models find the rest.
+    Subject,
+    Background,
+    Sky,
+    People,
+    Object,
+    Depth,
 }
 
 impl ShapeKind {
-    pub const ALL: [Self; 5] =
-        [Self::Brush, Self::Linear, Self::Radial, Self::Luminance, Self::Colour];
+    pub const ALL: [Self; 11] = [
+        Self::Brush,
+        Self::Linear,
+        Self::Radial,
+        Self::Luminance,
+        Self::Colour,
+        Self::Subject,
+        Self::Background,
+        Self::Sky,
+        Self::People,
+        Self::Object,
+        Self::Depth,
+    ];
+
+    /// The model that it needs.
+    fn skill(self) -> Option<Skill> {
+        Some(match self {
+            Self::Subject | Self::Background => Skill::Subject,
+            Self::Sky => Skill::Sky,
+            Self::People => Skill::People,
+            Self::Object => Skill::Objects,
+            Self::Depth => Skill::Depth,
+            _ => return None,
+        })
+    }
+
+    /// What needs no drawing or picking.
+    fn ready_made(self) -> Option<Shape> {
+        Some(match self {
+            Self::Subject | Self::Background => Shape::Subject,
+            Self::Sky => Shape::Sky,
+            Self::People => Shape::People { parts: Vec::new() },
+            // The nearer half.
+            Self::Depth => Shape::Depth { range: [0.0, 40.0], falloff: [15.0; 2] },
+            _ => return None,
+        })
+    }
+
+    /// What a mask that starts with it is called.
+    fn mask_name(self) -> &'static str {
+        match self {
+            Self::Subject => "Subject",
+            Self::Background => "Background",
+            Self::Sky => "Sky",
+            Self::People => "People",
+            Self::Object => "Object",
+            Self::Depth => "Depth",
+            _ => "Mask",
+        }
+    }
 }
 
 /// A shape that the next press on the photo draws or picks.
@@ -265,6 +322,11 @@ impl Model {
         if self.mask_tool().is_none() && !self.open_tool(Tool::Mask(MaskTool::default())) {
             return;
         }
+        if let Some(skill) = kind.skill()
+            && !self.has_or_ask(skill, Then::Shape(kind, how))
+        {
+            return;
+        }
         let how = how.filter(|_| self.selected_mask().is_some());
         let Tool::Mask(tool) = &mut self.tool else { return };
         let making = Some(Making { kind, how });
@@ -272,6 +334,13 @@ impl Model {
         tool.picking = false;
         self.brush.erase = false;
         self.dirty = true;
+        if let Some(shape) = kind.ready_made() {
+            if self.add_shape(shape) {
+                self.commit_mask("added");
+            } else if let Tool::Mask(tool) = &mut self.tool {
+                tool.making = None;
+            }
+        }
     }
 
     /// Changes the selected mask as one step.
@@ -420,6 +489,65 @@ impl Model {
         }
     }
 
+    /// Which parts of people are marked, or nothing if this is about something
+    /// else. None of them stands for whole people.
+    pub fn body_parts(&self) -> Option<&[Body]> {
+        match &self.selected_part()?.shape {
+            Shape::People { parts } => Some(parts),
+            _ => None,
+        }
+    }
+
+    /// Marks a part of people as well, or no longer. Nothing goes back to all of
+    /// them.
+    pub fn toggle_body(&mut self, body: Option<Body>) {
+        if self.body_parts().is_none() {
+            return;
+        }
+        self.finish_drag();
+        self.change_shape(|shape| {
+            let Shape::People { parts } = shape else { return };
+            match body {
+                Some(body) if parts.contains(&body) => parts.retain(|p| *p != body),
+                Some(body) => {
+                    parts.push(body);
+                    parts.sort();
+                }
+                None => parts.clear(),
+            }
+        });
+        let parts = self.body_parts().unwrap_or_default();
+        let names: Vec<_> = parts.iter().map(|p| p.label().to_lowercase()).collect();
+        self.commit_mask(&if names.is_empty() { "whole people".into() } else { names.join(", ") });
+    }
+
+    /// A click on the selected object, or on something that does not belong to it.
+    fn add_pick(&mut self, at: [f32; 2], inside: bool) {
+        let full = |shape: &Shape| match shape {
+            Shape::Object { picks, .. } => picks.len() >= MOST_PICKS,
+            _ => false,
+        };
+        if self.selected_part().is_some_and(|p| full(&p.shape)) {
+            return self.say(format!("One object can have up to {MOST_PICKS} clicks."));
+        }
+        self.change_shape(|shape| {
+            if let Shape::Object { picks, .. } = shape {
+                picks.push(Pick { at, inside });
+            }
+        });
+        self.commit_mask(if inside { "more of the object" } else { "less of the object" });
+    }
+
+    fn is_object(&self) -> bool {
+        matches!(self.selected_part().map(|p| &p.shape), Some(Shape::Object { .. }))
+    }
+
+    /// Whether a click goes to the selected object.
+    pub(super) fn picks_object(&self) -> bool {
+        let idle = self.mask_tool().is_some_and(|t| t.making.is_none() && t.drag.is_none());
+        idle && self.is_object() && (self.held.shift || self.held.alt)
+    }
+
     /// A colour of a colour range was clicked. One always stays.
     pub fn remove_sample(&mut self, at: usize) {
         self.finish_drag();
@@ -450,6 +578,9 @@ impl Model {
                 vec![Row::RangeLow, Row::RangeHigh, Row::FadeLow, Row::FadeHigh]
             }
             Some(Shape::Colour { .. }) => vec![Row::ColourRange],
+            Some(Shape::Depth { .. }) => {
+                vec![Row::DepthNear, Row::DepthFar, Row::FadeNear, Row::FadeFar]
+            }
             _ => Vec::new(),
         };
         if self.selected_mask().is_none() {
@@ -475,8 +606,9 @@ impl Model {
     pub fn mask_hint(&self) -> String {
         let alt = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
         let Some(tool) = self.mask_tool() else { return String::new() };
-        let picks_colour =
-            matches!(self.selected_part().map(|p| &p.shape), Some(Shape::Colour { .. }));
+        let shape = self.selected_part().map(|p| &p.shape);
+        let picks_colour = matches!(shape, Some(Shape::Colour { .. }));
+        let picks_depth = matches!(shape, Some(Shape::Depth { .. }));
         match tool.making.map(|m| m.kind) {
             Some(ShapeKind::Brush) => format!("Paint over what you want to change. {alt} erases."),
             Some(ShapeKind::Linear) => {
@@ -488,6 +620,10 @@ impl Model {
             Some(ShapeKind::Luminance) => {
                 "Click something as bright as what you want to change.".into()
             }
+            Some(ShapeKind::Object) => "Click something, or drag a box around it.".into(),
+            None if tool.picking && picks_depth => {
+                "Click something as far away as what you want to change.".into()
+            }
             None if tool.picking && !picks_colour => {
                 "Click something as bright as what you want to change.".into()
             }
@@ -498,7 +634,10 @@ impl Model {
             None if self.masks().is_empty() => {
                 "A mask changes only part of the photo. Choose how to mark that part.".into()
             }
-            None => String::new(),
+            None if self.is_object() => {
+                format!("Shift+click adds to the object, {alt}+click takes away from it.")
+            }
+            _ => String::new(),
         }
     }
 
@@ -525,6 +664,7 @@ impl Model {
     fn add_shape(&mut self, shape: Shape) -> bool {
         let Some(tool) = self.mask_tool() else { return false };
         let (mut mask, mut part) = (tool.mask, 0);
+        let kind = tool.making.map(|m| m.kind);
         let how = tool.making.and_then(|m| m.how).filter(|_| self.selected_mask().is_some());
         if how.is_none() && self.is_full() {
             return false;
@@ -534,15 +674,22 @@ impl Model {
             return false;
         }
         let used = |name: &String| self.masks().iter().any(|m| m.name == *name);
-        let name = (1..).map(|i| format!("Mask {i}")).find(|n| !used(n)).unwrap_or_default();
+        let base = kind.map_or("Mask", ShapeKind::mask_name);
+        let name = (1..).map(|i| match (base, i) {
+            ("Mask", _) | (_, 2..) => format!("{base} {i}"),
+            _ => base.to_owned(),
+        });
+        let name = name.into_iter().find(|n| !used(n)).unwrap_or_default();
+        let inverted = kind == Some(ShapeKind::Background);
         self.change(|s| match how {
             Some(how) => {
                 part = s.masks[mask].parts.len();
-                s.masks[mask].parts.push(Part { how, inverted: false, shape });
+                s.masks[mask].parts.push(Part { how, inverted, shape });
             }
             None => {
                 mask = s.masks.len();
-                s.masks.push(Mask { name, parts: vec![shape.into()], ..Mask::default() });
+                let parts = vec![Part { inverted, ..shape.into() }];
+                s.masks.push(Mask { name, parts, ..Mask::default() });
             }
         });
         let plain = self.masks().get(mask).is_some_and(|m| m.adjust == Local::default());
@@ -557,17 +704,24 @@ impl Model {
         let Some(tool) = self.mask_tool() else { return };
         let (making, picking) = (tool.making, tool.picking);
         let Some(place) = self.lay().map(|l| l.place(at)) else { return };
-        let pick = match (making.map(|m| m.kind), self.selected_part().map(|p| &p.shape)) {
-            (Some(ShapeKind::Luminance), _) => Some(false),
-            (Some(ShapeKind::Colour), _) => Some(true),
-            (None, Some(Shape::Luminance { .. })) if picking => Some(false),
-            (None, Some(Shape::Colour { .. })) if picking => Some(true),
-            _ => None,
-        };
-        if let Some(colour) = pick {
+        let pick: Option<fn([f32; 2]) -> Action> =
+            match (making.map(|m| m.kind), self.selected_part().map(|p| &p.shape)) {
+                (Some(ShapeKind::Luminance), _) => Some(Action::PickLightness),
+                (Some(ShapeKind::Colour), _) => Some(Action::PickSample),
+                (None, Some(Shape::Luminance { .. })) if picking => Some(Action::PickLightness),
+                (None, Some(Shape::Colour { .. })) if picking => Some(Action::PickSample),
+                (None, Some(Shape::Depth { .. })) if picking => Some(Action::PickDepth),
+                _ => None,
+            };
+        if let Some(action) = pick {
             if let Some(at) = self.photo_at(at) {
-                let action = if colour { Action::PickSample } else { Action::PickLightness };
                 self.actions.push(action(at));
+            }
+            return;
+        }
+        if self.picks_object() {
+            if self.photo_at(at).is_some() {
+                self.add_pick(place, !self.held.alt);
             }
             return;
         }
@@ -638,6 +792,8 @@ impl Model {
                     self.set_stroke(dabs.iter().copied().collect());
                 }
             }
+            // The box is drawn along with the other marks.
+            Drag::New { kind: ShapeKind::Object, .. } => self.dirty = true,
             Drag::New { kind, from } if apart(*from, at) > SLACK * self.scale => {
                 let places = self.lay().map(|l| (l.place(*from), l.place(at), l.unit()));
                 let Some((from, to, unit)) = places else { return };
@@ -693,8 +849,60 @@ impl Model {
                 self.commit_mask(if erased { "erased" } else { "painted" });
             }
             Some(Drag::Shape { .. }) => self.commit_mask("shape"),
+            Some(Drag::New { kind: ShapeKind::Object, from }) => self.mark_object(from),
             // A click makes no shape.
             Some(Drag::New { .. }) | None => {}
+        }
+    }
+
+    /// What is being drawn around an object right now, in output pixels.
+    pub(super) fn object_box(&self) -> Option<[[f32; 2]; 2]> {
+        match self.mask_tool()?.drag {
+            Some(Drag::New { kind: ShapeKind::Object, from }) => {
+                (apart(from, self.pointer) > SLACK * self.scale).then_some([from, self.pointer])
+            }
+            _ => None,
+        }
+    }
+
+    /// An object was clicked, or something was drawn around it.
+    fn mark_object(&mut self, from: [f32; 2]) {
+        let (to, slack) = (self.pointer, SLACK * self.scale);
+        let Some(lay) = self.lay() else { return };
+        let shape = if apart(from, to) > slack {
+            // The box may lie askew on the photo as it was taken.
+            let corners = [from, [to[0], from[1]], to, [from[0], to[1]]].map(|p| lay.place(p));
+            let ends = |i: usize| {
+                let along = corners.map(|c| c[i].clamp(0.0, 1.0));
+                [along.into_iter().fold(1.0, f32::min), along.into_iter().fold(0.0, f32::max)]
+            };
+            let ([left, right], [top, bottom]) = (ends(0), ends(1));
+            if right - left < 0.002 || bottom - top < 0.002 {
+                return;
+            }
+            Shape::Object { area: Some([left, top, right, bottom]), picks: Vec::new() }
+        } else if self.photo_at(from).is_some() {
+            let pick = Pick { at: lay.place(from), inside: true };
+            Shape::Object { area: None, picks: vec![pick] }
+        } else {
+            return;
+        };
+        if self.add_shape(shape) {
+            self.commit_mask("added");
+        }
+    }
+
+    /// A distance from 0 to 100 was picked from the photo.
+    pub fn picked_depth(&mut self, at: f32) {
+        let around = [(at - 10.0).max(0.0).round(), (at + 10.0).min(100.0).round()];
+        self.change_shape(|shape| {
+            if let Shape::Depth { range, .. } = shape {
+                *range = around;
+            }
+        });
+        self.commit_mask("picked");
+        if let Tool::Mask(tool) = &mut self.tool {
+            tool.picking = false;
         }
     }
 
@@ -797,6 +1005,10 @@ impl Model {
                     Shape::Brush { strokes } => strokes.first()?.path.dabs().first()?.at(),
                     Shape::Linear { from, to } => middle(*from, *to),
                     Shape::Radial { centre, .. } => *centre,
+                    Shape::Object { area: Some([left, top, right, bottom]), .. } => {
+                        middle([*left, *top], [*right, *bottom])
+                    }
+                    Shape::Object { picks, .. } => picks.iter().find(|p| p.inside)?.at,
                     _ => return None,
                 };
                 Some((m, p, lay.on_screen(place)?))

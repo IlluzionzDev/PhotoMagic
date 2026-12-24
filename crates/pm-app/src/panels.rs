@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pm_edit::{Combine, Group, LocalSlider, Shape, Slider, SpotKind, UprightMode};
+use pm_edit::{Body, Combine, Group, LocalSlider, Shape, Slider, SpotKind, UprightMode};
 use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::commands::{Command, Shortcut};
@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
-use crate::{colours, exporting, folders, lightroom, merging, ui};
+use crate::{colours, exporting, folders, lightroom, merging, trained, ui};
 
 const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Off,
@@ -270,6 +270,16 @@ impl Panels {
             retouch.set_overlay(tool.overlay);
             let shape = model.selected_part().map(|p| &p.shape).filter(|_| tool.making.is_none());
             retouch.set_picks(shape.is_some_and(Shape::is_range));
+            let parts = model.body_parts().filter(|_| shape.is_some());
+            let body: Vec<bool> = parts.map_or_else(Vec::new, |parts| {
+                let each = Body::ALL.iter().map(|b| parts.contains(b));
+                std::iter::once(parts.is_empty()).chain(each).collect()
+            });
+            if !retouch.get_body().iter().eq(body.iter().copied()) {
+                retouch.set_body(model_of(body));
+            }
+            let finding = model.ai.busy.as_ref().filter(|(what, _)| what != "Removing noise");
+            retouch.set_finding(finding.map_or("", |(what, _)| what).into());
             let samples: Vec<_> = match shape {
                 Some(Shape::Colour { samples, .. }) => {
                     samples.iter().map(colours::sample).collect()
@@ -558,6 +568,14 @@ impl Panels {
                 merging::show(ui, model, *kind);
                 dialogs.set_current(ui::Dialog::Merge);
             }
+            Some(Dialog::GetModel(skill)) => {
+                trained::show_wanted(ui, model, *skill);
+                dialogs.set_current(ui::Dialog::GetModel);
+            }
+            Some(Dialog::Models) => {
+                trained::show(ui, model);
+                dialogs.set_current(ui::Dialog::Models);
+            }
             Some(Dialog::Lightroom) => {
                 lightroom::show(ui, model);
                 dialogs.set_current(ui::Dialog::Lightroom);
@@ -667,7 +685,8 @@ pub fn connect(
     on!(Retouch.on_duplicate_mask release, |m| m.duplicate_mask());
     on!(Retouch.on_reset_mask release, |m| m.reset_mask());
     on!(Retouch.on_join_shape release, |m, kind, how| {
-        m.start_shape(ShapeKind::ALL[(kind as usize).min(4)], Some(WAYS[(how as usize).min(2)]));
+        let kind = ShapeKind::ALL[(kind as usize).min(ShapeKind::ALL.len() - 1)];
+        m.start_shape(kind, Some(WAYS[(how as usize).min(2)]));
     });
     on!(Retouch.on_choose_part release, |m, i| {
         if let Some(mask) = m.mask_tool().map(|t| t.mask) {
@@ -679,6 +698,9 @@ pub fn connect(
     on!(Retouch.on_delete_part release, |m, i| m.delete_part(i as usize));
     on!(Retouch.on_set_erasing release, |m, on| m.brush.erase = on);
     on!(Retouch.on_toggle_picking release, |m| m.toggle_picking());
+    on!(Retouch.on_toggle_body release, |m, i| {
+        m.toggle_body(i.checked_sub(1).and_then(|i| Body::ALL.get(i as usize)).copied());
+    });
     on!(Retouch.on_remove_sample release, |m, i| m.remove_sample(i as usize));
     on!(Retouch.on_set_kind release, |m, i| m.set_heal_kind(HEALING[(i as usize).min(2)]));
     on!(Retouch.on_delete_spots release, |m| m.delete_spots());
@@ -743,6 +765,7 @@ pub fn connect(
     ui.on_pause_clicked(move || state.borrow_mut().actions.push(Action::PauseExports));
     exporting::connect(ui, model);
     merging::connect(ui, model);
+    trained::connect(ui, model);
     lightroom::connect(ui, model);
     let state = model.clone();
     ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));

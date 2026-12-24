@@ -1,6 +1,7 @@
 //! Ties the window, the engine and the interface together.
 
 mod actions;
+mod assist;
 mod editors;
 mod exports;
 mod library;
@@ -21,6 +22,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use pm_ai::Assistant;
 use pm_catalog::{
     Catalog, Facts, FileId, ImportEvent, OldEdits, Opened, PhotoId, PreviewCache, SmartPreviews,
     cache_folder,
@@ -39,10 +41,12 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::Window;
 
+use self::assist::{Assist, Refused};
 use self::exports::Exports;
 use crate::awake::Awake;
 use crate::commands::{Command, Keymap};
-use crate::loader::{Loaded, Loader};
+use crate::helpers::{Helped, Helpers};
+use crate::loader::{Known, Loaded, Loader};
 use crate::menu::MenuBar;
 use crate::model::{Compare, ExportList, Held, Model, Offer, ProofView, Screen, TakeOver};
 use crate::panels::{self, Panels};
@@ -60,6 +64,7 @@ pub enum Next {
 /// Results from background threads.
 enum Message {
     Loaded(Loaded),
+    Helped(Helped),
     Exported(Outcome),
     Import(i64, ImportEvent),
     Merge(u64, merges::MergeEvent),
@@ -87,6 +92,9 @@ struct Entry {
     millis: f32,
     /// Why there is nothing to show.
     failure: Option<String>,
+    /// The photo with all of its noise, to compare with.
+    noisy: Option<Box<Photo>>,
+    refused: Refused,
 }
 
 struct Status {
@@ -121,6 +129,8 @@ pub struct App {
     /// Only the filmstrip has to be drawn again.
     strip_due: bool,
     loader: Loader,
+    helpers: Helpers,
+    assist: Assist,
     send: Arc<dyn Fn(Message) + Send + Sync>,
     results: Receiver<Message>,
     pub ui: ui::App,
@@ -274,9 +284,20 @@ impl App {
         // Not with the caches, which the system or the user may empty: these
         // cannot be made again while the originals are away.
         let smart = SmartPreviews(start.data.join("Smart Previews"));
-        let loader = Loader::new(&gpu, develop.clone(), cache.clone(), smart.clone(), {
+        let assistant = Arc::new(Assistant::open(&start.data, &folder));
+        let known = Known {
+            develop: develop.clone(),
+            cache: cache.clone(),
+            smart: smart.clone(),
+            assistant: assistant.clone(),
+        };
+        let loader = Loader::new(&gpu, known, {
             let send = send.clone();
             move |loaded| send(Message::Loaded(loaded))
+        });
+        let helpers = Helpers::new(assistant, &develop, &smart, {
+            let send = send.clone();
+            move |helped| send(Message::Helped(helped))
         });
         let sidecars = Sidecars::new({
             let send = send.clone();
@@ -369,11 +390,14 @@ impl App {
             config,
             develop,
             loader,
+            helpers,
+            assist: Assist::default(),
             send,
             results,
             ui,
             ui_window,
         };
+        app.look_for_models();
         app.start(start.path.as_deref(), &session);
         if let Some(notice) = notice {
             app.say(notice, true);
@@ -563,6 +587,13 @@ impl App {
         if model.dialog == Some(crate::model::Dialog::Settings) {
             self.panels.cache_bytes = self.cache.bytes();
         }
+        let models_open = model.dialog == Some(crate::model::Dialog::Models);
+        if models_open != self.assist.listed {
+            self.assist.listed = models_open;
+            drop(model);
+            self.model.borrow_mut().ai.saved = self.helpers.assistant.saved.size();
+            return self.sync();
+        }
         self.presenter.surround = if model.light_theme { 0.62 } else { 0.115 };
         self.presenter.mark_changes = model.proof.marks;
         self.panels.show(&self.ui, &model);
@@ -595,6 +626,7 @@ impl App {
             match offer {
                 None => "",
                 Some(Offer::ShowExported) => "Show file",
+                Some(Offer::GetModel) => "Download…",
                 Some(_) => "Undo",
             }
             .into(),
@@ -797,6 +829,7 @@ impl App {
         let current = model.current();
         let entry = self.open_file(model).and_then(|f| self.entries.get(&f));
         let photo = entry.and_then(|e| e.photo.as_deref());
+        let noisy = entry.and_then(|e| e.noisy.as_deref());
         let (develop, target) = (&self.develop, &self.photo_target);
         if model.browse.is_some() {
             let (labels, missing) =
@@ -814,10 +847,11 @@ impl App {
                         let other = file.and_then(|f| self.entries.get(&f)?.photo.as_deref());
                         other.map(|photo| (photo, model.settings_of(id)))
                     }
-                    _ => Some((photo, model.before())),
+                    _ => Some((noisy.unwrap_or(photo), model.before())),
                 };
                 self.pictures.draw_pair(encoder, develop, model, photo, placement, other, target)
             } else {
+                let photo = noisy.filter(|_| model.compare == Compare::Before).unwrap_or(photo);
                 self.pictures.draw(encoder, develop, model, photo, placement, target);
                 target
             };
@@ -888,6 +922,7 @@ impl App {
         while let Ok(message) = self.results.try_recv() {
             match message {
                 Message::Loaded(loaded) => self.loaded(loaded),
+                Message::Helped(helped) => self.helped(helped),
                 Message::Exported(outcome) => self.exported(outcome),
                 Message::Import(id, event) => self.import_event(id, event),
                 Message::Lightroom(found) => self.lightroom_opened(*found),
@@ -917,6 +952,7 @@ impl App {
         };
         self.act()?;
         self.check_merge();
+        self.assist();
         let detail_due = self.add_detail();
         let photo_due = self.let_photo_go();
         let sidecars_due = self.write_sidecars();

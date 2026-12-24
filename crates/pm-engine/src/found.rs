@@ -51,12 +51,33 @@ impl Maps {
     pub fn place(&self, find: &Find) -> Option<u32> {
         self.all.iter().position(|(known, _)| known == find).map(|i| i as u32)
     }
+
+    /// The same, or while that is being worked out, how an object was before the
+    /// last clicks on it.
+    pub fn nearest(&self, find: &Find) -> Option<u32> {
+        let exact = self.place(find);
+        let Find::Object { area, picks } = find else { return exact };
+        exact.or_else(|| {
+            let same = |known: &Find| match known {
+                Find::Object { area: a, picks: p } => {
+                    a == area && (picks.starts_with(p) || p.starts_with(picks))
+                }
+                _ => false,
+            };
+            self.all.iter().position(|(known, _)| same(known)).map(|i| i as u32)
+        })
+    }
 }
 
 impl Photo {
     /// Whether the photo has the map for this.
     pub fn has_map(&self, find: &Find) -> bool {
         self.maps.as_ref().is_some_and(|maps| maps.place(find).is_some())
+    }
+
+    pub(crate) fn map(&self, find: &Find) -> Option<&Map> {
+        let maps = self.maps.as_ref()?;
+        Some(&maps.all[maps.place(find)? as usize].1)
     }
 
     /// The maps it has, to give them to another version of the same photo.
@@ -164,6 +185,21 @@ impl Develop {
 }
 
 impl Map {
+    /// Whether there is next to nothing in it.
+    pub fn is_blank(&self) -> bool {
+        self.texels.iter().all(|t| t.iter().all(|v| v.to_f32().abs() < 0.05))
+    }
+
+    /// How much is covered at a place, as a fraction of the photo, that has this
+    /// colour.
+    pub(crate) fn at(&self, place: [f32; 2], colour: [f32; 3]) -> f32 {
+        let spot = |v: f32, size: usize| ((v * size as f32).max(0.0) as usize).min(size - 1);
+        let (x, y) = (spot(place[0], self.width), spot(place[1], self.height));
+        let [r, g, b, more] = self.texels[y * self.width + x].map(f16::to_f32);
+        let [red, green, blue] = colour.map(|v| v.max(0.0).cbrt());
+        (r * red + g * green + b * blue + more).clamp(0.0, 1.0)
+    }
+
     /// The numbers one after the other, for keeping them in a file.
     pub fn to_bytes(&self) -> Vec<u8> {
         let size = [self.width as u32, self.height as u32];

@@ -202,21 +202,28 @@ impl Model {
                 contents.rows.extend([L::GradeBlending, L::GradeBalance].map(Row::Slider));
                 contents
             }
-            S::Detail => tabbed(
-                "Detail",
-                &["Sharpening", "Noise"],
-                &[
-                    &[L::SharpenAmount, L::SharpenRadius, L::SharpenDetail, L::SharpenMasking],
+            S::Detail => {
+                let mut contents = tabbed(
+                    "Detail",
+                    &["Sharpening", "Noise"],
                     &[
-                        L::NoiseLuminance,
-                        L::NoiseDetail,
-                        L::NoiseContrast,
-                        L::NoiseColour,
-                        L::NoiseColourDetail,
-                        L::NoiseColourSmoothness,
+                        &[L::SharpenAmount, L::SharpenRadius, L::SharpenDetail, L::SharpenMasking],
+                        &[
+                            L::Denoise,
+                            L::NoiseLuminance,
+                            L::NoiseDetail,
+                            L::NoiseContrast,
+                            L::NoiseColour,
+                            L::NoiseColourDetail,
+                            L::NoiseColourSmoothness,
+                        ],
                     ],
-                ],
-            ),
+                );
+                if !self.is_raw {
+                    contents.rows.retain(|r| *r != Row::Slider(L::Denoise));
+                }
+                contents
+            }
             S::Lens => tabbed(
                 "Lens",
                 &["Profile", "Fringes", "Manual"],

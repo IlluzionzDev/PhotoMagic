@@ -195,7 +195,7 @@ impl Shape {
 
     /// Whether it goes by what is in the photo rather than by place.
     pub fn is_range(&self) -> bool {
-        matches!(self, Self::Luminance { .. } | Self::Colour { .. })
+        matches!(self, Self::Luminance { .. } | Self::Colour { .. } | Self::Depth { .. })
     }
 
     /// The same shape with sensible values, or nothing if it has none.

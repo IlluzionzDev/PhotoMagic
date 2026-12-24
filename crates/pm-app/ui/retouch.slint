@@ -53,6 +53,12 @@ export global Retouch {
     callback set-erasing(bool);
     callback toggle-picking;
     callback remove-sample(int);
+    // Whether whole people are selected, and then each part of them. Empty if the
+    // selected shape is about something else.
+    in property <[bool]> body;
+    callback toggle-body(int);
+    // What a model is looking for in the photo right now.
+    in property <string> finding;
 
     // Heal, clone or red eye.
     in property <int> kind;
@@ -261,7 +267,7 @@ component MaskList inherits VerticalLayout {
                     min-width: 70px;
                     preferred-width: 70px;
                     height: 24px;
-                    model: ["Brush", "Linear", "Radial", "Luminance", "Colour"];
+                    model: ["Brush", "Linear", "Radial", "Luminance", "Colour", "Subject", "Background", "Sky", "People", "Object", "Depth"];
                     current: -1;
                     otherwise: way;
                     chosen(kind) => { Retouch.join-shape(kind, how); }
@@ -277,21 +283,49 @@ export component MaskPanel inherits VerticalLayout {
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
+        padding-bottom: 2px;
+        spacing: 2px;
+        alignment: space-between;
+        CommandButton { text: "Subject"; compact: true; command: "SubjectMask"; }
+        CommandButton { text: "Background"; compact: true; command: "BackgroundMask"; }
+        CommandButton { text: "Sky"; compact: true; command: "SkyMask"; }
+        CommandButton { text: "People"; compact: true; command: "PeopleMask"; }
+        CommandButton { text: "Object"; compact: true; active: Retouch.making == 9; command: "ObjectMask"; }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
         padding-bottom: 6px;
         spacing: 2px;
         alignment: space-between;
         CommandButton { text: "Brush"; compact: true; active: Retouch.making == 0; command: "BrushMask"; }
         CommandButton { text: "Linear"; compact: true; active: Retouch.making == 1; command: "LinearMask"; }
         CommandButton { text: "Radial"; compact: true; active: Retouch.making == 2; command: "RadialMask"; }
-        CommandButton { text: "Luminance"; compact: true; active: Retouch.making == 3; command: "LuminanceMask"; }
+        CommandButton { text: "Light"; compact: true; active: Retouch.making == 3; command: "LuminanceMask"; }
         CommandButton { text: "Colour"; compact: true; active: Retouch.making == 4; command: "ColourMask"; }
+        CommandButton { text: "Depth"; compact: true; command: "DepthMask"; }
     }
-    if Retouch.hint != "": Hint { text: Retouch.hint; }
+    if Retouch.finding != "": Hint { text: Retouch.finding + "…"; }
+    if Retouch.hint != "" && Retouch.finding == "": Hint { text: Retouch.hint; }
     MaskList { }
     if Retouch.brushing: Tabs {
         names: ["Paint", "Erase"];
         current: Retouch.erasing ? 1 : 0;
         chosen(index) => { Retouch.set-erasing(index == 1); }
+    }
+    if Retouch.body.length > 0: GridLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 2px;
+        for body[i] in ["Whole people", "Faces", "Body skin", "Hair", "Clothes", "Accessories"]: Tick {
+            row: i / 2;
+            col: mod(i, 2);
+            text: body;
+            on: Retouch.body[i];
+            toggled => { Retouch.toggle-body(i); }
+        }
     }
     if Retouch.picks: HorizontalLayout {
         padding-left: 14px;

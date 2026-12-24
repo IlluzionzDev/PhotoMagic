@@ -2,6 +2,7 @@
 //! screenshots: `photomagic --self-test <results> <photos>`. Edits made here go
 //! to a temporary folder, never to the user's own.
 
+mod assisted;
 mod batch;
 mod lightroom;
 mod merging;
@@ -211,6 +212,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "merge" {
         return merging::run(app, folder);
+    }
+    if part == "models" {
+        return assisted::run(app, folder);
     }
 
     sliders(app, folder)?;

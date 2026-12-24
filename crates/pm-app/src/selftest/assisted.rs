@@ -1,0 +1,142 @@
+//! The tools that need trained models. They have to be there already, in the
+//! folder that `PHOTOMAGIC_MODELS` names, so nothing is downloaded here.
+
+use pm_ai::Skill;
+use pm_edit::{Body, LocalSlider, Shape};
+
+use super::retouch::{click_on, drag_over, set};
+use super::*;
+use crate::model::{Held, Row};
+
+/// Models may take a while, above all on a busy computer.
+fn wait_for_models(app: &mut App, what: &str) -> Result<()> {
+    let start = Instant::now();
+    settle(app)?;
+    while !app.is_assisted() {
+        ensure!(start.elapsed() < Duration::from_secs(120), "{what} took too long");
+        app.idle()?;
+        app.draw()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
+    settle(app)
+}
+
+pub fn run(app: &mut App, folder: &Path) -> Result<()> {
+    let before = settings(app);
+    asking(app, folder)?;
+    masks(app, folder)?;
+    noise(app, folder)?;
+    memory(app, "with models at work")?;
+    app.model.borrow_mut().edit("Test", "over", |s| *s = before);
+    settle(app)
+}
+
+/// Without a model, its tool asks for it and changes nothing.
+fn asking(app: &mut App, folder: &Path) -> Result<()> {
+    let ready = std::mem::take(&mut app.model.borrow_mut().ai.ready);
+    let masks = settings(app).masks.len();
+    command(app, Command::Masks)?;
+    command(app, Command::SkyMask)?;
+    let asked = app.model.borrow().dialog == Some(Dialog::GetModel(Skill::Sky));
+    ensure!(asked, "nobody was asked about the model");
+    screenshot(app, folder, "90-asking")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    ensure!(app.model.borrow().dialog.is_none(), "the question stayed");
+    ensure!(settings(app).masks.len() == masks, "there is a mask without its model");
+    command(app, Command::Models)?;
+    screenshot(app, folder, "91-models")?;
+    key(app, Key::Escape);
+    app.model.borrow_mut().ai.ready = ready;
+    settle(app)
+}
+
+fn masks(app: &mut App, folder: &Path) -> Result<()> {
+    let missing = {
+        let model = app.model.borrow();
+        pm_ai::Models::all().iter().any(|m| !model.ai.has(m.skill))
+    };
+    ensure!(!missing, "not all models are there: set PHOTOMAGIC_MODELS");
+    command(app, Command::SkyMask)?;
+    ensure!(settings(app).masks.len() == 1, "no mask for the sky");
+    wait_for_models(app, "finding the sky")?;
+    screenshot(app, folder, "92-sky")?;
+    set(app, LocalSlider::Exposure, "-1.5");
+    screenshot(app, folder, "93-sky-darker")?;
+
+    command(app, Command::SubjectMask)?;
+    wait_for_models(app, "finding the subject")?;
+    screenshot(app, folder, "94-subject")?;
+
+    command(app, Command::ObjectMask)?;
+    click_on(app, 0.5, 0.75)?;
+    ensure!(settings(app).masks.len() == 3, "a click made no object");
+    wait_for_models(app, "finding an object")?;
+    screenshot(app, folder, "95-object")?;
+    app.model.borrow_mut().hold(Held { shift: true, ..Held::default() });
+    click_on(app, 0.3, 0.8)?;
+    app.model.borrow_mut().hold(Held::default());
+    let picks = match &settings(app).masks[2].parts[0].shape {
+        Shape::Object { picks, .. } => picks.len(),
+        _ => 0,
+    };
+    ensure!(picks == 2, "Shift and a click gave the object {picks} places");
+    wait_for_models(app, "finding more of it")?;
+    screenshot(app, folder, "96-more-of-it")?;
+    command(app, Command::ObjectMask)?;
+    drag_over(app, (0.2, 0.3), (0.6, 0.8))?;
+    wait_for_models(app, "finding an object in a box")?;
+    screenshot(app, folder, "97-object-in-a-box")?;
+
+    command(app, Command::PeopleMask)?;
+    app.model.borrow_mut().toggle_body(Some(Body::Hair));
+    wait_for_models(app, "finding hair")?;
+    screenshot(app, folder, "98-hair")?;
+
+    command(app, Command::DepthMask)?;
+    wait_for_models(app, "telling near from far")?;
+    app.model.borrow_mut().row_type(Row::DepthFar.id(), "30");
+    screenshot(app, folder, "99-near")?;
+    app.model.borrow_mut().toggle_picking();
+    click_on(app, 0.5, 0.3)?;
+    let range = match &settings(app).masks.last().context("no masks")?.parts[0].shape {
+        Shape::Depth { range, .. } => *range,
+        _ => [0.0; 2],
+    };
+    ensure!(range[1] - range[0] > 5.0 && range != [0.0, 30.0], "no distance was picked");
+    screenshot(app, folder, "100-as-far-as-that")?;
+    command(app, Command::Masks)
+}
+
+fn noise(app: &mut App, folder: &Path) -> Result<()> {
+    let row = Row::Slider(Slider::Denoise).id();
+    app.model.borrow_mut().open_sections = [Section::Detail].into();
+    app.model.borrow_mut().tabs.insert(Section::Detail, 1);
+    app.model.borrow_mut().row_type(row, "60");
+    settle(app)?;
+    screenshot(app, folder, "101-removing-noise")?;
+    wait_for_models(app, "removing noise")?;
+    command(app, Command::Zoom)?;
+    screenshot(app, folder, "102-without-noise")?;
+    // From now on it follows the slider.
+    let mut slide = Samples::new("denoise slider: event to GPU done");
+    app.model.borrow_mut().row_grab(row);
+    for i in 0..40 {
+        app.wait_for_frame();
+        std::thread::sleep(Duration::from_millis(17));
+        slide.time(|| {
+            app.model.borrow_mut().row_drag((i as f32 * 0.1).sin() * 0.3);
+            app.idle()?;
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+    }
+    app.model.borrow_mut().let_go();
+    slide.report();
+    command(app, Command::SideBySide)?;
+    screenshot(app, folder, "103-with-and-without")?;
+    command(app, Command::SideBySide)?;
+    command(app, Command::ZoomFit)
+}

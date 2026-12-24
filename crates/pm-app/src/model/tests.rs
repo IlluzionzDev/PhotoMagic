@@ -1359,7 +1359,7 @@ fn every_row_can_be_found_by_its_number() {
         assert_eq!(row.id(), id, "{row:?}");
         id += 1;
     }
-    assert_eq!(id, Slider::ALL.len() + 23 + LocalSlider::ALL.len());
+    assert_eq!(id, Slider::ALL.len() + 27 + LocalSlider::ALL.len());
     // The keyboard reaches them.
     press(&mut m, ".");
     press(&mut m, "Up");
@@ -1430,4 +1430,116 @@ fn ticked_export_presets_are_all_used() {
     model.exports.ticked.clear();
     model.export.watermark = Some(Default::default());
     assert!(model.export_example().is_err(), "a watermark without any text");
+}
+
+#[test]
+fn a_tool_without_its_model_asks_for_it_first() {
+    let mut m = model();
+    press(&mut m, "Shift+K");
+    assert_eq!(m.dialog, Some(Dialog::GetModel(Skill::Sky)));
+    assert!(m.masks().is_empty());
+    m.get_model(Skill::Sky);
+    m.get_model(Skill::Sky);
+    assert_eq!(m.actions, [Action::GetModel(Skill::Sky)], "one download is enough");
+    m.model_progress(Skill::Sky, 0.4);
+    assert_eq!(m.ai.coming(Skill::Sky).share, Some(0.4));
+    // It says why it did not work, and the question stays.
+    m.model_arrived(Skill::Sky, Some("no internet".into()));
+    assert_eq!(m.ai.coming(Skill::Sky).problem, "no internet");
+    assert!(m.dialog.is_some() && m.masks().is_empty());
+    m.get_model(Skill::Sky);
+    m.ai.ready.push(Skill::Sky);
+    m.model_arrived(Skill::Sky, None);
+    // Now the tool does what it was asked to.
+    assert!(m.dialog.is_none());
+    assert_eq!((m.masks()[0].name.as_str(), m.masks()[0].parts.len()), ("Sky", 1));
+    m.undo();
+
+    // Whoever does not wait for it only hears that it is there.
+    press(&mut m, "Shift+D");
+    m.get_model(Skill::Depth);
+    m.close_dialog();
+    m.actions.clear();
+    m.ai.ready.push(Skill::Depth);
+    m.model_arrived(Skill::Depth, None);
+    assert!(matches!(&m.actions[..], [Action::Say { .. }]) && m.masks().is_empty());
+
+    // Noise is only taken out with a model as well.
+    m.row_type(row(Slider::Denoise), "50");
+    assert_eq!(m.dialog, Some(Dialog::GetModel(Skill::Denoise)));
+}
+
+#[test]
+fn masks_that_models_find_need_no_drawing() {
+    let mut m = model();
+    m.ai.ready = pm_ai::Models::all().iter().map(|known| known.skill).collect();
+    press(&mut m, "Shift+S");
+    press(&mut m, "Shift+B");
+    press(&mut m, "Shift+K");
+    press(&mut m, "Shift+K");
+    let names: Vec<_> = m.masks().iter().map(|mask| mask.name.as_str()).collect();
+    assert_eq!(names, ["Subject", "Background", "Sky", "Sky 2"]);
+    let first = |m: &Model, at: usize| m.masks()[at].parts[0].clone();
+    assert_eq!((first(&m, 0).shape, first(&m, 0).inverted), (Shape::Subject, false));
+    assert_eq!((first(&m, 1).shape, first(&m, 1).inverted), (Shape::Subject, true));
+
+    // People, whole or in parts.
+    press(&mut m, "Shift+P");
+    assert_eq!(m.body_parts(), Some(&[][..]));
+    m.toggle_body(Some(pm_edit::Body::Hair));
+    m.toggle_body(Some(pm_edit::Body::Face));
+    assert_eq!(m.body_parts(), Some(&[pm_edit::Body::Face, pm_edit::Body::Hair][..]));
+    m.toggle_body(Some(pm_edit::Body::Face));
+    m.toggle_body(None);
+    assert_eq!(m.body_parts(), Some(&[][..]));
+
+    // The ends of a range of distances push each other along.
+    m.start_shape(ShapeKind::Depth, Some(Combine::Intersect));
+    assert_eq!((m.masks().len(), m.masks()[4].parts.len()), (5, 2));
+    m.row_type(Row::DepthNear.id(), "70");
+    assert_eq!(m.row_state(Row::DepthFar).text, "70");
+    m.toggle_picking();
+    lay_out(&mut m);
+    m.pressed(700.0, 500.0);
+    assert!(matches!(m.actions.last(), Some(Action::PickDepth(_))));
+    m.picked_depth(95.0);
+    assert_eq!(m.row_state(Row::DepthNear).text, "85");
+    assert_eq!(m.row_state(Row::DepthFar).text, "100");
+}
+
+#[test]
+fn objects_are_clicked_or_boxed() {
+    let mut m = model();
+    m.ai.ready.push(Skill::Objects);
+    press(&mut m, "Shift+C");
+    lay_out(&mut m);
+    let object = |m: &Model| match &m.selected_part().unwrap().shape {
+        Shape::Object { area, picks } => (*area, picks.clone()),
+        _ => panic!("not an object"),
+    };
+    m.pressed(500.0, 400.0);
+    assert!(m.masks().is_empty(), "it may still become a box");
+    m.let_go();
+    let (area, picks) = object(&m);
+    assert!(area.is_none() && picks.len() == 1 && picks[0].inside);
+    assert!(near(on_screen(&m, picks[0].at), [500.0, 400.0]));
+    // More of it, and less.
+    m.hold(Held { shift: true, ..Held::default() });
+    m.pressed(600.0, 400.0);
+    m.hold(Held { alt: true, ..Held::default() });
+    m.pressed(700.0, 450.0);
+    m.hold(Held::default());
+    let (_, picks) = object(&m);
+    assert_eq!(picks.iter().map(|p| p.inside).collect::<Vec<_>>(), [true, true, false]);
+    m.undo();
+    assert_eq!(object(&m).1.len(), 2);
+
+    // Backwards works as well.
+    press(&mut m, "Shift+C");
+    drag(&mut m, [900.0, 700.0], [600.0, 300.0]);
+    let (area, picks) = object(&m);
+    let [left, top, right, bottom] = area.expect("a box");
+    assert!(picks.is_empty() && m.masks().len() == 2);
+    assert!(near(on_screen(&m, [left, top]), [600.0, 300.0]));
+    assert!(near(on_screen(&m, [right, bottom]), [900.0, 700.0]));
 }

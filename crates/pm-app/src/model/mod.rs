@@ -1,6 +1,7 @@
 //! What the user is looking at and has changed. No drawing happens here, and
 //! anything slow is handed over as an [`Action`].
 
+mod ai;
 mod crop;
 mod details;
 mod dialogs;
@@ -26,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use pm_ai::Skill;
 use pm_catalog::{
     CollectionId, Edit, ImportPlan, InStack, KeywordId, Library, PhotoId, Query, Rules, look_of,
 };
@@ -38,6 +40,7 @@ use pm_profile::ProfileLibrary;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::Keymap;
+pub use ai::Ai;
 pub use crop::{CropTool, RATIOS};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::Item;
@@ -99,6 +102,7 @@ pub enum Action {
     /// Read a colour or a brightness for a mask from this spot.
     PickSample([f32; 2]),
     PickLightness([f32; 2]),
+    PickDepth([f32; 2]),
     /// Find the best source for a new spot, then add it.
     AddSpot(Box<Spot>),
     /// Another source for a spot, leaving out some of the best.
@@ -136,6 +140,12 @@ pub enum Action {
     PauseExports,
     /// Stop whatever is going on in the background.
     StopActivity,
+    /// Download a trained model, stop doing so, or delete it.
+    GetModel(Skill),
+    StopModel(Skill),
+    DeleteModel(Skill),
+    /// Delete what models have worked out so far.
+    ClearResults,
     /// A choice in the settings has changed.
     SettingsChanged,
     /// Make a backup of the catalog now.
@@ -160,6 +170,8 @@ pub enum Offer {
     PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
     PutBackPreset(Box<Entry>),
     ShowExported,
+    /// Ask for a model that the photo needs.
+    GetModel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +258,10 @@ pub enum Dialog {
     /// Several photos to one.
     Merge(Kind),
     Lightroom,
+    /// A tool needs a model that is not there yet.
+    GetModel(Skill),
+    /// All models.
+    Models,
 }
 
 /// Which list is shown on the left.
@@ -298,6 +314,9 @@ pub struct Model {
     pub is_grey: bool,
     /// The lens recognised from the photo.
     pub found_lens: Option<String>,
+    /// Whether the photo holds what the sensor saw, noise and all.
+    pub is_raw: bool,
+    pub ai: Ai,
 
     grabbed: Option<Grabbed>,
     selected: Option<Row>,
@@ -454,6 +473,8 @@ impl Model {
             warp: None,
             is_grey: false,
             found_lens: None,
+            is_raw: true,
+            ai: Ai::default(),
             grabbed: None,
             selected: None,
             last_nudge: None,

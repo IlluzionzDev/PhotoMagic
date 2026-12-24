@@ -70,6 +70,7 @@ commands! {
     ImportPresets "File" "Import Presets and Profiles…" [];
     SmartPreviews "File" "Make Smart Previews" [];
     Settings "File" "Settings…" ["Cmd+,"];
+    Models "File" "AI Models…" [];
     EditIn "File" "Edit in Another App" ["Cmd+E"];
     ChooseEditor "File" "Choose the App to Edit In…" [];
     Export "File" "Export…" ["Cmd+Shift+E"];
@@ -136,6 +137,12 @@ commands! {
     RadialMask "Retouch" "New Radial Gradient" ["Shift+M"] Develop;
     LuminanceMask "Retouch" "New Luminance Range" ["Shift+Q"] Develop;
     ColourMask "Retouch" "New Colour Range" ["Shift+J"] Develop;
+    SubjectMask "Retouch" "Mask the Subject" ["Shift+S"] Develop;
+    BackgroundMask "Retouch" "Mask the Background" ["Shift+B"] Develop;
+    SkyMask "Retouch" "Mask the Sky" ["Shift+K"] Develop;
+    PeopleMask "Retouch" "Mask People" ["Shift+P"] Develop;
+    ObjectMask "Retouch" "Mask an Object" ["Shift+C"] Develop;
+    DepthMask "Retouch" "New Depth Range" ["Shift+D"] Develop;
     InvertMask "Retouch" "Invert Mask" ["'"] Develop;
     ShowMask "Retouch" "Show What the Mask Covers" ["O"] Develop;
     MaskColour "Retouch" "Next Way to Show the Mask" ["Shift+O"] Develop;

@@ -200,7 +200,7 @@ impl<'a> Plan<'a> {
             if let Some(find) = part.shape.find() {
                 let maps = photo.maps.as_ref();
                 // Without its map, a part covers nothing.
-                extra = maps.and_then(|m| m.place(&find)).unwrap_or(NOT_FOUND);
+                extra = maps.and_then(|m| m.nearest(&find)).unwrap_or(NOT_FOUND);
                 // The shader has no use for this. It shows that the maps are new.
                 b[0] = f32::from_bits(maps.map_or(0, |m| m.id));
             };

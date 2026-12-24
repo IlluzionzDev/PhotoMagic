@@ -142,6 +142,13 @@ impl App {
                 app.model.borrow_mut().picked_lightness(lightness);
                 Ok(())
             }),
+            Action::PickDepth(at) => self.pick(|app, photo, settings| {
+                match app.develop.pick_depth(photo, settings, at)? {
+                    Some(depth) => app.model.borrow_mut().picked_depth(depth),
+                    None => app.say("The distances in this photo are not known yet.", false),
+                }
+                Ok(())
+            }),
             Action::AddSpot(mut spot) => self.pick(|app, photo, settings| {
                 spot.offset = app.develop.find_source(photo, &settings.spots, &spot, 0)?;
                 app.model.borrow_mut().add_spot(*spot);
@@ -221,6 +228,13 @@ impl App {
                 }
             }
             Action::PauseExports => self.pause_exports(),
+            Action::GetModel(skill) => self.helpers.download(skill),
+            Action::StopModel(skill) => self.helpers.stop_download(Some(skill)),
+            Action::DeleteModel(skill) => self.delete_model(skill),
+            Action::ClearResults => {
+                self.helpers.assistant.saved.clear();
+                self.model.borrow_mut().ai.saved = 0;
+            }
             Action::Warn(text) => self.say(text, true),
             Action::Say { text, offer } => {
                 self.say(text, false);
@@ -250,6 +264,7 @@ impl App {
                     self.say(format!("{e:#}"), true);
                 }
             }
+            Offer::GetModel => self.model.borrow_mut().ask_for_missing(),
             Offer::ShowExported => {
                 if let Some(Err(e)) = self.last_export.as_deref().map(folders::reveal) {
                     self.say(format!("{e:#}"), true);

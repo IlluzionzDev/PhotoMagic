@@ -1,0 +1,115 @@
+//! What needs a trained model: asking for the model before anything else, and
+//! what is known about the work that models do in the background.
+
+use pm_ai::Skill;
+use pm_edit::Combine;
+
+use super::masks::ShapeKind;
+use super::{Action, Dialog, Model};
+
+/// What to do once a model is there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Then {
+    Nothing,
+    Shape(ShapeKind, Option<Combine>),
+}
+
+/// A model on its way to this computer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Coming {
+    /// From 0 to 1, or nothing while it is not being downloaded.
+    pub share: Option<f32>,
+    /// Why it did not work the last time.
+    pub problem: String,
+}
+
+#[derive(Debug, Default)]
+pub struct Ai {
+    /// The models that are there.
+    pub ready: Vec<Skill>,
+    coming: Vec<(Skill, Coming)>,
+    /// What a dialog is waiting to do.
+    then: Option<(Skill, Then)>,
+    /// What is being worked out for the photo on screen, and how far it is.
+    pub busy: Option<(String, f32)>,
+    /// Models that the photo on screen needs and that are not there.
+    pub missing: Vec<Skill>,
+    /// Bytes that results take up on the disk.
+    pub saved: u64,
+}
+
+impl Ai {
+    pub fn has(&self, skill: Skill) -> bool {
+        self.ready.contains(&skill)
+    }
+
+    pub fn coming(&self, skill: Skill) -> Coming {
+        let found = self.coming.iter().find(|(s, _)| *s == skill);
+        found.map(|(_, coming)| coming.clone()).unwrap_or_default()
+    }
+
+    pub fn is_coming(&self, skill: Skill) -> bool {
+        self.coming(skill).share.is_some()
+    }
+
+    fn set(&mut self, skill: Skill, coming: Coming) {
+        self.coming.retain(|(s, _)| *s != skill);
+        self.coming.push((skill, coming));
+    }
+}
+
+impl Model {
+    /// Whether a model is there. If not, the user is asked for it, and `then` is
+    /// done as soon as it has arrived.
+    pub(super) fn has_or_ask(&mut self, skill: Skill, then: Then) -> bool {
+        if self.ai.has(skill) {
+            return true;
+        }
+        self.finish_drag();
+        self.ai.then = Some((skill, then));
+        self.dialog = Some(Dialog::GetModel(skill));
+        false
+    }
+
+    /// Asks for a model that the photo on screen needs.
+    pub fn ask_for_missing(&mut self) {
+        if let Some(skill) = self.ai.missing.first() {
+            self.has_or_ask(*skill, Then::Nothing);
+        }
+    }
+
+    pub fn get_model(&mut self, skill: Skill) {
+        if !self.ai.is_coming(skill) && !self.ai.has(skill) {
+            self.ai.set(skill, Coming { share: Some(0.0), problem: String::new() });
+            self.actions.push(Action::GetModel(skill));
+        }
+    }
+
+    pub fn model_progress(&mut self, skill: Skill, share: f32) {
+        if self.ai.is_coming(skill) {
+            self.ai.set(skill, Coming { share: Some(share), problem: String::new() });
+        }
+    }
+
+    /// A download has ended: well, because the user stopped it, or for a reason.
+    pub fn model_arrived(&mut self, skill: Skill, problem: Option<String>) {
+        let failed = problem.is_some() || !self.ai.has(skill);
+        self.ai.set(skill, Coming { share: None, problem: problem.unwrap_or_default() });
+        if failed {
+            return;
+        }
+        let waiting = self.dialog == Some(Dialog::GetModel(skill));
+        if !waiting {
+            return self.say(format!("“{}” is ready", skill.model().title));
+        }
+        let then = self.ai.then.take().filter(|(s, _)| *s == skill);
+        self.close_dialog();
+        if let Some((_, Then::Shape(kind, how))) = then {
+            self.start_shape(kind, how);
+        }
+    }
+
+    pub(super) fn forget_wish(&mut self) {
+        self.ai.then = None;
+    }
+}

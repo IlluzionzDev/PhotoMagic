@@ -11,17 +11,17 @@ fn spot(app: &App, x: f32, y: f32) -> (f32, f32) {
     (app.ui.get_photo_x() + width * x, app.ui.get_photo_y() + height * y)
 }
 
-fn drag_over(app: &mut App, from: (f32, f32), to: (f32, f32)) -> Result<()> {
+pub(super) fn drag_over(app: &mut App, from: (f32, f32), to: (f32, f32)) -> Result<()> {
     let (from, to) = (spot(app, from.0, from.1), spot(app, to.0, to.1));
     drag(app, from, to)
 }
 
-fn click_on(app: &mut App, x: f32, y: f32) -> Result<()> {
+pub(super) fn click_on(app: &mut App, x: f32, y: f32) -> Result<()> {
     let (x, y) = spot(app, x, y);
     click(app, x, y)
 }
 
-fn set(app: &mut App, slider: LocalSlider, value: &str) {
+pub(super) fn set(app: &mut App, slider: LocalSlider, value: &str) {
     app.model.borrow_mut().row_type(Row::Local(slider).id(), value);
 }
 

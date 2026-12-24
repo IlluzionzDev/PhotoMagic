@@ -269,5 +269,6 @@ impl Model {
     pub fn close_dialog(&mut self) {
         self.dialog = None;
         self.shortcuts = ShortcutEditor::default();
+        self.forget_wish();
     }
 }

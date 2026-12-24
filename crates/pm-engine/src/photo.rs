@@ -236,6 +236,11 @@ impl Photo {
         self.source.mosaic.map_or(0.0, |m| m.clean[0])
     }
 
+    /// Its samples without noise, if it has them.
+    pub fn clean(&self) -> Option<Clean> {
+        self.source.clean.clone()
+    }
+
     pub fn has_detail(&self) -> bool {
         self.detail.is_some()
     }

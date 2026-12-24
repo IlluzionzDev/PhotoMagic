@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use half::f16;
-use pm_edit::{Canvas, Placement, PointColour, Settings, WhiteBalance};
+use pm_edit::{Canvas, Find, Placement, PointColour, Settings, WhiteBalance};
 use pm_profile::ProfileLibrary;
 use pm_raw::{Finished, Mosaic, Pixels, Preview, RawPhoto};
 use rayon::prelude::*;
@@ -100,6 +100,18 @@ fn mip_view(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
         mip_level_count: Some(1),
         ..Default::default()
     })
+}
+
+/// Where something was before any correction. `at` is in pixels of the corrected,
+/// upright photo, and the answer a fraction of the photo as it was taken.
+fn source_place(photo: &Photo, settings: &Settings, at: [f32; 2]) -> [f32; 2] {
+    let (w, h) = photo.size(settings.turns);
+    let fraction =
+        [[0.0, 0.0, f64::from(at[0]) / f64::from(w)], [0.0, 0.0, f64::from(at[1]) / f64::from(h)]];
+    let (w, h) = photo.size(0);
+    let [[.., x], [.., y]] = scaled(unturned(fraction, settings.turns), f64::from(w), f64::from(h));
+    let [x, y] = photo.warp(settings).to_source([x as f32, y as f32]);
+    [x / w as f32, y / h as f32]
 }
 
 impl Develop {
@@ -566,6 +578,19 @@ impl Develop {
         Ok(masks::lightness(photo, self.camera_colour(photo, settings, at)?.0))
     }
 
+    /// How far away the thing at one spot is, from 0 to 100, if depth was found in
+    /// the photo. For clicks only.
+    pub fn pick_depth(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        at: [f32; 2],
+    ) -> anyhow::Result<Option<f32>> {
+        let Some(map) = photo.map(&Find::Depth) else { return Ok(None) };
+        let (colour, _) = self.camera_colour(photo, settings, at)?;
+        Ok(Some(map.at(source_place(photo, settings, at), colour) * 100.0))
+    }
+
     /// What the camera saw at one spot, before any adjustment, and whether the
     /// sensor was full there. `at` is in pixels of the corrected, upright photo.
     fn camera_colour(
@@ -575,18 +600,9 @@ impl Develop {
         at: [f32; 2],
     ) -> anyhow::Result<([f32; 3], bool)> {
         const SPOT: u32 = 6;
-        let (w, h) = photo.size(settings.turns);
-        let fraction = [
-            [0.0, 0.0, f64::from(at[0]) / f64::from(w)],
-            [0.0, 0.0, f64::from(at[1]) / f64::from(h)],
-        ];
-        let (w, h) = photo.size(0);
+        let [x, y] = source_place(photo, settings, at).map(f64::from);
         let [[.., x], [.., y]] =
-            scaled(unturned(fraction, settings.turns), f64::from(w), f64::from(h));
-        let [x, y] = photo.warp(settings).to_source([x as f32, y as f32]);
-        let fraction =
-            [[0.0, 0.0, f64::from(x) / f64::from(w)], [0.0, 0.0, f64::from(y) / f64::from(h)]];
-        let [[.., x], [.., y]] = unturned(fraction, photo.frame.quarter_turns);
+            unturned([[0.0, 0.0, x], [0.0, 0.0, y]], photo.frame.quarter_turns);
         let corner = |at: f64, size: u32| {
             let size = size / 2;
             ((at * f64::from(size)) as i64 - i64::from(SPOT / 2)).clamp(0, i64::from(size - SPOT))

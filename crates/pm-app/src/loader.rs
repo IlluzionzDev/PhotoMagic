@@ -12,6 +12,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use image::codecs::jpeg::JpegEncoder;
+use pm_ai::{Assistant, needed};
 use pm_catalog::{ContentId, FileId, PhotoId, PreviewCache, Small, SmartPreviews, open_either};
 use pm_edit::Settings;
 use pm_engine::{
@@ -79,6 +80,7 @@ pub struct RawJob {
     pub content: ContentId,
     /// Which photo is to be shown, and its look.
     pub shown: (PhotoId, u64),
+    pub settings: Settings,
 }
 
 /// A thumbnail to find.
@@ -144,6 +146,15 @@ impl Shared {
     }
 }
 
+/// What photos are found and drawn with.
+#[derive(Clone)]
+pub struct Known {
+    pub develop: Arc<Develop>,
+    pub cache: Arc<PreviewCache>,
+    pub smart: SmartPreviews,
+    pub assistant: Arc<Assistant>,
+}
+
 /// What the threads have in common.
 #[derive(Clone)]
 struct Tools {
@@ -151,6 +162,7 @@ struct Tools {
     develop: Arc<Develop>,
     cache: Arc<PreviewCache>,
     smart: SmartPreviews,
+    assistant: Arc<Assistant>,
     report: Arc<dyn Fn(Loaded) + Send + Sync>,
 }
 
@@ -159,16 +171,11 @@ pub struct Loader {
 }
 
 impl Loader {
-    pub fn new(
-        gpu: &Gpu,
-        develop: Arc<Develop>,
-        cache: Arc<PreviewCache>,
-        smart: SmartPreviews,
-        report: impl Fn(Loaded) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(gpu: &Gpu, known: Known, report: impl Fn(Loaded) + Send + Sync + 'static) -> Self {
         let shared = Arc::new(Shared::default());
-        let tools =
-            Tools { shared: shared.clone(), develop, cache, smart, report: Arc::new(report) };
+        let Known { develop, cache, smart, assistant } = known;
+        let report = Arc::new(report);
+        let tools = Tools { shared: shared.clone(), develop, cache, smart, assistant, report };
         let start = |name: &str, work: Box<dyn FnOnce(Tools) + Send>| {
             let tools = tools.clone();
             let thread = std::thread::Builder::new().name(name.into());
@@ -320,8 +327,14 @@ impl Tools {
         if !wanted() {
             return Ok(None);
         }
-        let photo = Box::new(self.develop.load_patiently(&raw));
+        let mut photo = self.develop.load_patiently(&raw);
         trace("sent to GPU");
+        if !needed(&job.settings).is_empty() {
+            let (assistant, content) = (&self.assistant, &job.content.0);
+            photo = assistant.add_saved(&self.develop, content, &raw, photo, &job.settings);
+            trace("masks and noise seen to");
+        }
+        let photo = Box::new(photo);
         let millis = start.elapsed().as_secs_f32() * 1000.0;
         Ok(Some(Loaded::Photo { file, photo, smart, millis }))
     }
@@ -477,13 +490,18 @@ impl Tools {
     }
 
     fn draw_one(&self, renderer: &StillRenderer, job: DrawJob) -> Result<()> {
-        let photo = match job.open {
+        let mut photo = match job.open {
             Some(photo) => photo,
             None => {
                 let (raw, _) = open_either(&job.path, job.content, &self.smart)?;
                 self.develop.load_patiently(&raw)
             }
         };
+        // Noise can hardly be seen at this size, so it is not worth the wait.
+        let finds = job.settings.finds();
+        let (develop, content) = (&self.develop, &job.content.0);
+        let found =
+            self.assistant.add_maps(develop, content, &mut photo, &finds, &|_| Ok(())).is_ok();
         let still = renderer.small(&photo, &job.settings, LARGE, DisplaySpace::Srgb)?;
         drop(photo);
         let (width, height) = (still.width, still.height);
@@ -493,8 +511,11 @@ impl Tools {
         let picture = Preview { width, height, rgba: rgba.collect() };
         let rgba = shrink(&picture, job.side as usize);
         self.send(job.photo.0, job.side, Some(job.look), rgba, aspect);
-        self.keep_small(job.photo, job.look, aspect, &picture);
-        self.cache.keep(job.photo, &Small { look: job.look, aspect, jpeg }, true);
+        // Without a model that it needs, it does not look right yet.
+        if found {
+            self.keep_small(job.photo, job.look, aspect, &picture);
+            self.cache.keep(job.photo, &Small { look: job.look, aspect, jpeg }, true);
+        }
         Ok(())
     }
 }

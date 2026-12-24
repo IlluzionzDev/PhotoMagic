@@ -4,11 +4,13 @@
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+use pm_ai::Skill;
 use pm_edit::{
     Crop, CurvePoint, LocalSlider, MOST_POINTS, PointColour, STRAIGHT, Settings, Shape, Slider,
     WhiteBalance, curve_table, region_points,
 };
 
+use super::ai::Then;
 use super::spots::{spot_radius, spot_size};
 use super::{Model, Tool};
 
@@ -38,6 +40,10 @@ pub enum Row {
     FadeLow,
     FadeHigh,
     ColourRange,
+    DepthNear,
+    DepthFar,
+    FadeNear,
+    FadeFar,
     /// The selected mask.
     MaskAmount,
     Local(LocalSlider),
@@ -50,7 +56,7 @@ pub enum Row {
 }
 
 /// Rows that are not simply a setting.
-const OTHERS: [Row; 23] = [
+const OTHERS: [Row; 27] = [
     Row::Angle,
     Row::ProfileAmount,
     Row::PointHue,
@@ -68,6 +74,10 @@ const OTHERS: [Row; 23] = [
     Row::FadeLow,
     Row::FadeHigh,
     Row::ColourRange,
+    Row::DepthNear,
+    Row::DepthFar,
+    Row::FadeNear,
+    Row::FadeFar,
     Row::MaskAmount,
     Row::SpotSize,
     Row::SpotFeather,
@@ -116,6 +126,10 @@ impl Row {
             Self::FadeLow => "Fade below",
             Self::FadeHigh => "Fade above",
             Self::ColourRange => "Range",
+            Self::DepthNear => "Nearest",
+            Self::DepthFar => "Farthest",
+            Self::FadeNear => "Fade in front",
+            Self::FadeFar => "Fade behind",
             Self::SpotOpacity => "Opacity",
             Self::SpotDarken => "Darken",
             Self::DustLevel => "Faint spots",
@@ -159,7 +173,16 @@ impl Row {
         use Row as R;
         matches!(
             self,
-            R::PartFeather | R::RangeLow | R::RangeHigh | R::FadeLow | R::FadeHigh | R::ColourRange
+            R::PartFeather
+                | R::RangeLow
+                | R::RangeHigh
+                | R::FadeLow
+                | R::FadeHigh
+                | R::ColourRange
+                | R::DepthNear
+                | R::DepthFar
+                | R::FadeNear
+                | R::FadeFar
         )
     }
 
@@ -319,6 +342,10 @@ fn shape_field(shape: &mut Shape, row: Row) -> Option<&mut f32> {
         (Shape::Luminance { falloff, .. }, Row::FadeLow) => Some(&mut falloff[0]),
         (Shape::Luminance { falloff, .. }, Row::FadeHigh) => Some(&mut falloff[1]),
         (Shape::Colour { range, .. }, Row::ColourRange) => Some(range),
+        (Shape::Depth { range, .. }, Row::DepthNear) => Some(&mut range[0]),
+        (Shape::Depth { range, .. }, Row::DepthFar) => Some(&mut range[1]),
+        (Shape::Depth { falloff, .. }, Row::FadeNear) => Some(&mut falloff[0]),
+        (Shape::Depth { falloff, .. }, Row::FadeFar) => Some(&mut falloff[1]),
         _ => None,
     }
 }
@@ -342,12 +369,7 @@ impl Model {
             Row::BrushFeather => Some(self.brush.feather),
             Row::BrushFlow => Some(self.brush.flow),
             Row::BrushDensity => Some(self.brush.density),
-            Row::PartFeather
-            | Row::RangeLow
-            | Row::RangeHigh
-            | Row::FadeLow
-            | Row::FadeHigh
-            | Row::ColourRange => {
+            row if row.shapes_mask() => {
                 let mut shape = self.selected_part()?.shape.clone();
                 shape_field(&mut shape, row).map(|v| *v)
             }
@@ -358,6 +380,7 @@ impl Model {
             Row::SpotOpacity => Some(spot.map_or(self.healing.opacity, |s| s.opacity)),
             Row::SpotDarken => Some(spot.map_or(self.healing.darken, |s| s.darken)),
             Row::DustLevel => Some(self.healing.dust_level),
+            _ => None,
         }
     }
 
@@ -372,7 +395,8 @@ impl Model {
             Row::BrushSize => Some(super::Brush::default().size),
             Row::BrushFeather => Some(super::Brush::default().feather),
             Row::BrushFlow | Row::BrushDensity | Row::RangeHigh | Row::SpotOpacity => Some(100.0),
-            Row::FadeLow | Row::FadeHigh => Some(15.0),
+            Row::FadeLow | Row::FadeHigh | Row::FadeNear | Row::FadeFar => Some(15.0),
+            Row::DepthFar => Some(40.0),
             Row::SpotSize => Some(super::Healing::default().size),
             Row::SpotFeather => Some(super::Healing::default().feather),
             Row::SpotDarken | Row::DustLevel => Some(50.0),
@@ -407,17 +431,14 @@ impl Model {
             Row::BrushFeather => self.brush.feather = whole,
             Row::BrushFlow => self.brush.flow = whole,
             Row::BrushDensity => self.brush.density = whole,
-            Row::PartFeather
-            | Row::RangeLow
-            | Row::RangeHigh
-            | Row::FadeLow
-            | Row::FadeHigh
-            | Row::ColourRange => self.change_shape(|shape| {
+            row if row.shapes_mask() => self.change_shape(|shape| {
                 // The two ends of a range push each other along.
-                if let Shape::Luminance { range: [below, above], .. } = shape {
+                if let Shape::Luminance { range: [below, above], .. }
+                | Shape::Depth { range: [below, above], .. } = shape
+                {
                     match row {
-                        Row::RangeLow => *above = above.max(whole),
-                        Row::RangeHigh => *below = below.min(whole),
+                        Row::RangeLow | Row::DepthNear => *above = above.max(whole),
+                        Row::RangeHigh | Row::DepthFar => *below = below.min(whole),
                         _ => {}
                     }
                 }
@@ -484,6 +505,9 @@ impl Model {
             return self.commit(&name, &detail, merge);
         }
         self.commit(&row.full_name(), &detail, merge);
+        if row == Row::Slider(Slider::Denoise) && self.value(row).is_some_and(|v| v > 0.0) {
+            self.has_or_ask(Skill::Denoise, Then::Nothing);
+        }
     }
 
     pub fn row_state(&self, row: Row) -> RowState {
