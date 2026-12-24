@@ -7,9 +7,12 @@ mod dialogs;
 mod import;
 mod input;
 mod library;
+mod marks;
+mod masks;
 mod presets;
 mod rows;
 mod sections;
+mod spots;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -23,8 +26,8 @@ use std::time::Instant;
 use pm_catalog::{
     CollectionId, Edit, ImportPlan, InStack, KeywordId, Library, PhotoId, Query, Rules, look_of,
 };
-use pm_edit::{Group, History, Patch, Settings, Snapshot, Warp, WhiteBalance};
-use pm_engine::Warnings;
+use pm_edit::{Group, History, Patch, Settings, Snapshot, Spot, Warp, WhiteBalance};
+use pm_engine::{Overlay, Warnings};
 use pm_export::ExportOptions;
 use pm_preset::{Entry, ImportReport, Preset, PresetLibrary};
 use pm_profile::ProfileLibrary;
@@ -39,11 +42,13 @@ pub use import::{Candidate, ImportFolder, ImportScreen};
 pub use input::{FOOTER, FRAME, Held, STRIP};
 use library::{Done, Log};
 pub use library::{MOST_SURVEYED, Screen, keyword_paths};
+pub use masks::{Brush, MaskTool, ShapeKind};
 use presets::{Applied, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
 use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
 pub use sections::Section;
+pub use spots::{HealTool, Healing};
 pub use view::Compare;
 
 /// Things that need the window, the disk or the GPU.
@@ -75,6 +80,16 @@ pub enum Action {
     PickNeutral([f32; 2]),
     PickColour([f32; 2]),
     AutoTone,
+    /// Read a colour or a brightness for a mask from this spot.
+    PickSample([f32; 2]),
+    PickLightness([f32; 2]),
+    /// Find the best source for a new spot, then add it.
+    AddSpot(Box<Spot>),
+    /// Another source for a spot, leaving out some of the best.
+    FindSource {
+        spot: usize,
+        skip: usize,
+    },
     /// Work out the perspective, then finish the change under this name.
     Measure(&'static str),
     /// Offer the lenses that fit the camera.
@@ -165,6 +180,8 @@ pub enum Tool {
     /// Drawing lines that should be upright or level. Holds the one being
     /// drawn, as fractions of the photo as it was taken.
     Guide(Option<[f32; 4]>),
+    Mask(MaskTool),
+    Heal(HealTool),
 }
 
 /// Something open on top of everything else.
@@ -235,7 +252,8 @@ pub struct Model {
     pub as_shot: Option<WhiteBalance>,
     /// Upright size before any extra turns, once known.
     pub frame: Option<(u32, u32)>,
-    /// Lens corrections, while lines are being drawn on the photo.
+    /// Lens and perspective corrections, while a tool that draws on the photo
+    /// is in use.
     pub warp: Option<Warp>,
     /// Whether the photo is black and white, also because of its profile.
     pub is_grey: bool,
@@ -255,6 +273,16 @@ pub struct Model {
     pub tabs: BTreeMap<Section, usize>,
 
     pub tool: Tool,
+    pub brush: Brush,
+    pub healing: Healing,
+    /// How masks are shown on the photo.
+    pub overlay: Overlay,
+    /// Leave handles and outlines out.
+    pub hide_marks: bool,
+    /// How hard a pen presses, from 0 to 1. A mouse always presses fully.
+    pub pressure: f32,
+    /// The space bar is held to move the photo, and whether it has been used.
+    space: Option<bool>,
     /// Output pixels per photo pixel, or `None` to fit the window.
     pub zoom: Option<f32>,
     /// The part of the picture in the middle, as a fraction.
@@ -384,6 +412,12 @@ impl Model {
             open_sections: Section::usual(),
             tabs: BTreeMap::new(),
             tool: Tool::None,
+            brush: Brush::default(),
+            healing: Healing::default(),
+            overlay: Overlay::default(),
+            hide_marks: false,
+            pressure: 1.0,
+            space: None,
             zoom: None,
             centre: [0.5, 0.5],
             pan: None,
@@ -473,7 +507,12 @@ impl Model {
 
     fn leave_photo(&mut self) {
         self.finish_drag();
-        self.tool = Tool::None;
+        // Retouching goes on with the next photo.
+        self.tool = match self.tool {
+            Tool::Mask(_) => Tool::Mask(MaskTool::default()),
+            Tool::Heal(_) => Tool::Heal(HealTool::default()),
+            _ => Tool::None,
+        };
         self.preview = None;
         self.applied = None;
         self.browse = None;
@@ -586,6 +625,8 @@ impl Model {
             self.commit("Crop", "", false);
         }
         self.guide_release();
+        self.mask_release();
+        self.heal_release();
     }
 
     /// The mouse button came up, wherever it is.
@@ -595,7 +636,9 @@ impl Model {
     }
 
     pub fn reset(&mut self) {
-        self.tool = Tool::None;
+        if !self.is_retouching() {
+            self.tool = Tool::None;
+        }
         let start = self.start();
         self.edit("Reset", "", |s| *s = start);
     }

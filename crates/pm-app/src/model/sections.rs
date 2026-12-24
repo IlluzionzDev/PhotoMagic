@@ -269,8 +269,12 @@ impl Model {
     /// Every slider in an open section, from top to bottom.
     pub fn rows_on_show(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        if let Tool::Crop(_) = self.tool {
-            rows.push(Row::Angle);
+        match self.tool {
+            Tool::Crop(_) => rows.push(Row::Angle),
+            // These take the place of the sections.
+            Tool::Mask(_) => return self.mask_rows().concat(),
+            Tool::Heal(_) => return self.heal_rows(),
+            _ => {}
         }
         let open = Section::ALL.into_iter().filter(|s| self.open_sections.contains(s));
         rows.extend(open.flat_map(|s| self.contents(s).rows));
@@ -279,6 +283,11 @@ impl Model {
 
     /// Opens whatever section and tab a row is in.
     pub(super) fn show_row(&mut self, row: Row) {
+        if self.is_retouching() {
+            self.finish_drag();
+            self.tool = Tool::None;
+            self.dirty = true;
+        }
         for (i, section) in Section::ALL.into_iter().enumerate() {
             let before = self.tab(section);
             for tab in 0..self.contents(section).tabs.len().max(1) {

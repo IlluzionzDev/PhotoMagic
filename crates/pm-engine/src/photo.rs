@@ -250,7 +250,7 @@ impl Photo {
     }
 
     /// Lens and perspective corrections, for the photo before extra turns.
-    pub(crate) fn warp(&self, settings: &Settings) -> Warp {
+    pub fn warp(&self, settings: &Settings) -> Warp {
         let lens = self.lens_curve(settings);
         Warp::new(settings, self.size(0), self.focal(), lens.as_deref())
     }

@@ -128,6 +128,30 @@ impl App {
                 app.model.borrow_mut().add_point(colour);
                 Ok(())
             }),
+            Action::PickSample(at) => self.pick(|app, photo, settings| {
+                let sample = app.develop.pick_sample(photo, settings, at)?;
+                app.model.borrow_mut().picked_sample(sample);
+                Ok(())
+            }),
+            Action::PickLightness(at) => self.pick(|app, photo, settings| {
+                let lightness = app.develop.pick_lightness(photo, settings, at)?;
+                app.model.borrow_mut().picked_lightness(lightness);
+                Ok(())
+            }),
+            Action::AddSpot(mut spot) => self.pick(|app, photo, settings| {
+                spot.offset = app.develop.find_source(photo, &settings.spots, &spot, 0)?;
+                app.model.borrow_mut().add_spot(*spot);
+                Ok(())
+            }),
+            Action::FindSource { spot, skip } => self.pick(|app, photo, settings| {
+                let mut others = settings.spots.clone();
+                if spot < others.len() {
+                    let wanted = others.remove(spot);
+                    let offset = app.develop.find_source(photo, &others, &wanted, skip)?;
+                    app.model.borrow_mut().set_source(spot, offset);
+                }
+                Ok(())
+            }),
             Action::AutoTone => {
                 let mut model = self.model.borrow_mut();
                 let photo = self.open_photo(&model);
@@ -274,11 +298,17 @@ impl App {
         self.measure();
         let mut model = self.model.borrow_mut();
         model.is_grey = self.develop.is_monochrome(&model.settings());
-        if !matches!(model.tool, Tool::Guide(_)) {
-            model.warp = None;
-        } else if model.warp.is_none() {
-            let photo = self.open_photo(&model);
-            model.warp = photo.map(|p| p.lens_warp(&model.settings()));
+        match model.tool {
+            Tool::Guide(_) if model.warp.is_some() => {}
+            Tool::Guide(_) => {
+                let photo = self.open_photo(&model);
+                model.warp = photo.map(|p| p.lens_warp(&model.settings()));
+            }
+            Tool::Mask(_) | Tool::Heal(_) => {
+                let photo = self.open_photo(&model);
+                model.warp = photo.map(|p| p.warp(&model.settings()));
+            }
+            _ => model.warp = None,
         }
     }
 

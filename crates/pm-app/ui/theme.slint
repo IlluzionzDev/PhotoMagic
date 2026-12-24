@@ -31,6 +31,7 @@ export global Tip {
 export global Keys {
     // Text, command, shift, alt, and whether the key is being held down.
     callback pressed(string, bool, bool, bool, bool) -> bool;
+    callback released(string);
     // Gives the keyboard back to the photo, after typing somewhere.
     callback release;
 }

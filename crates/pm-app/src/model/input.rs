@@ -2,9 +2,10 @@
 
 use pm_catalog::{Flag, Label};
 use pm_edit::Crop;
-use pm_engine::{Clipping, GridLayout, Warnings};
+use pm_engine::{Clipping, GridLayout, Show, Warnings};
 
 use super::crop::Grip;
+use super::masks::ShapeKind;
 use super::presets::Purpose;
 use super::rows::Row;
 use super::{Action, Change, Compare, Dialog, ExportScope, LeftTab, Model, Screen, Tool};
@@ -149,8 +150,20 @@ impl Model {
                 }
             }
             Tool::Guide(_) => self.guide_press(at),
-            Tool::None => self.pan = self.zoom.map(|_| (self.centre, at)),
+            Tool::Mask(_) | Tool::Heal(_)
+                if self.space.is_some() || self.compare == Compare::Before =>
+            {
+                self.space = self.space.map(|_| true);
+                self.start_pan(at);
+            }
+            Tool::Mask(_) => self.mask_press(at),
+            Tool::Heal(_) => self.heal_press(at),
+            Tool::None => self.start_pan(at),
         }
+    }
+
+    pub(super) fn start_pan(&mut self, at: [f32; 2]) {
+        self.pan = self.zoom.map(|_| (self.centre, at));
     }
 
     pub fn dragged(&mut self, x: f32, y: f32) {
@@ -160,6 +173,9 @@ impl Model {
             self.crop_drag(at);
         } else if let Tool::Guide(_) = self.tool {
             self.guide_drag(at);
+        } else if self.pan.is_none() && self.is_retouching() {
+            self.mask_drag(at);
+            self.heal_drag(at);
         } else if let (Some((centre, from)), Some(placed)) = (self.pan, self.placement()) {
             let shown = [placed.canvas.width * placed.zoom, placed.canvas.height * placed.zoom];
             self.centre = std::array::from_fn(|i| centre[i] - (at[i] - from[i]) / shown[i]);
@@ -178,6 +194,16 @@ impl Model {
         }
         let grip = match &self.tool {
             Tool::PickNeutral | Tool::PickColour | Tool::Guide(_) => return Pointer::Cross,
+            Tool::Mask(_) | Tool::Heal(_) => {
+                let moves = self.pan.is_some() || self.space.is_some();
+                return match (self.is_over_mark(), self.is_making()) {
+                    _ if moves && self.zoom.is_some() => Pointer::Hand,
+                    (true, _) => Pointer::Move,
+                    (_, true) => Pointer::Cross,
+                    _ if self.zoom.is_some() => Pointer::Hand,
+                    _ => Pointer::Arrow,
+                };
+            }
             Tool::None if self.zoom.is_some() => return Pointer::Hand,
             Tool::None => return Pointer::Arrow,
             Tool::Crop(tool) => tool.drag.map(|d| d.0).or_else(|| self.grip_at(self.pointer)),
@@ -212,6 +238,8 @@ impl Model {
             self.dirty = true;
         } else if command {
             self.zoom_by((dy / self.scale / 200.0).exp());
+        } else if self.held.alt && self.is_retouching() {
+            self.resize_brush((dy / self.scale / 300.0).exp());
         } else if let (Some(_), Some(placed)) = (self.zoom, self.placement())
             && !matches!(self.tool, Tool::Crop(_))
         {
@@ -452,7 +480,9 @@ impl Model {
     /// Clipping to mark on the photo. Holding Alt while dragging shows only the
     /// kind that the slider affects.
     pub fn warnings(&self) -> Warnings {
-        if self.screen != Screen::Develop || self.browse.is_some() {
+        // Clipping means nothing in a picture of a mask.
+        let plain = matches!(self.show_as(), Show::Picture | Show::WholePhoto);
+        if self.screen != Screen::Develop || self.browse.is_some() || !plain {
             return Warnings::default();
         }
         use pm_edit::Slider as S;
@@ -476,6 +506,18 @@ impl Model {
     pub fn hold(&mut self, held: Held) {
         self.dirty |= self.held.alt != held.alt && self.grabbed.is_some();
         self.held = held;
+    }
+
+    /// The space bar came up. Without moving the photo, it zooms.
+    pub fn space_released(&mut self) {
+        if self.space.take() == Some(false) {
+            self.toggle_zoom_at_pointer();
+        }
+    }
+
+    /// Whatever was held down may have been released elsewhere.
+    pub fn forget_keys(&mut self) {
+        self.space = None;
     }
 }
 
@@ -527,6 +569,12 @@ impl Model {
             ("up", _) if plain && self.screen == Screen::Compare => self.promote(),
             ("down", _) if plain && self.screen == Screen::Compare => self.swap_compared(),
             ("x", Tool::Crop(_)) if plain => self.swap_ratio(),
+            ("enter", Tool::Mask(_) | Tool::Heal(_)) if plain => {
+                self.finish_drag();
+                self.tool = Tool::None;
+                self.dirty = true;
+            }
+            ("space", Tool::Mask(_) | Tool::Heal(_)) if plain => self.space = Some(false),
             _ => {
                 return command.is_some_and(|command| match self.cull(command, advance) {
                     true => true,
@@ -545,7 +593,9 @@ impl Model {
             self.cancel_crop();
         } else if self.tool != Tool::None {
             self.finish_drag();
-            self.tool = Tool::None;
+            if !self.mask_escape() && !self.heal_escape() {
+                self.tool = Tool::None;
+            }
         } else if self.browse.is_some() {
             self.browse = None;
         } else if self.screen == Screen::Develop && self.compare != Compare::Nothing {
@@ -688,6 +738,35 @@ impl Model {
                 self.say(format!("Moving on after rating or flagging is {on}"));
             }
             C::Crop => self.toggle_crop(),
+            C::Heal => self.toggle_heal(),
+            C::ShowDust => self.toggle_dust(),
+            C::OtherSource if self.heal_tool().is_some() => self.next_source(),
+            C::Masks => self.toggle_masks(),
+            C::BrushMask => self.start_shape(ShapeKind::Brush, None),
+            C::LinearMask => self.start_shape(ShapeKind::Linear, None),
+            C::RadialMask => self.start_shape(ShapeKind::Radial, None),
+            C::LuminanceMask => self.start_shape(ShapeKind::Luminance, None),
+            C::ColourMask => self.start_shape(ShapeKind::Colour, None),
+            C::ShowMask if self.mask_tool().is_some() => self.toggle_overlay(),
+            C::MaskColour if self.mask_tool().is_some() => self.next_overlay(),
+            C::InvertMask if self.mask_tool().is_some() => self.invert_mask(),
+            C::Handles if self.is_retouching() => {
+                self.hide_marks = !self.hide_marks;
+                self.say(if self.hide_marks {
+                    "Handles are hidden. The same key brings them back"
+                } else {
+                    "Handles are on show"
+                });
+            }
+            C::LargerBrush if self.is_retouching() => self.resize_brush(1.18),
+            C::SmallerBrush if self.is_retouching() => self.resize_brush(1.0 / 1.18),
+            C::SofterBrush if self.is_retouching() => self.soften_brush(10.0),
+            C::HarderBrush if self.is_retouching() => self.soften_brush(-10.0),
+            C::DeleteSelected => match &self.tool {
+                Tool::Mask(tool) => self.delete_part(tool.part),
+                Tool::Heal(_) => self.delete_spot(),
+                _ => return false,
+            },
             C::PickWhite if develop => self.toggle_tool(Tool::PickNeutral),
             C::PickColour if develop => self.toggle_tool(Tool::PickColour),
             C::GuidedUpright if develop => self.toggle_tool(Tool::Guide(None)),

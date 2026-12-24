@@ -3,14 +3,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pm_edit::{Group, Slider, UprightMode};
+use pm_edit::{Combine, Group, LocalSlider, Shape, Slider, SpotKind, UprightMode};
 use pm_export::ColourSpace;
 use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::commands::{Command, Shortcut};
 use crate::model::{
     Action, Compare, Dialog, ExportScope, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS,
-    Row, RowState, Screen, Section, Tool,
+    Row, RowState, Screen, Section, ShapeKind, Tool,
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
@@ -34,6 +34,9 @@ const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Guided,
 ];
 
+const HEALING: [SpotKind; 3] = [SpotKind::Heal, SpotKind::Clone, SpotKind::RedEye];
+const WAYS: [Combine; 3] = [Combine::Add, Combine::Subtract, Combine::Intersect];
+
 const TABS: [LeftTab; 3] = [LeftTab::Library, LeftTab::Presets, LeftTab::History];
 
 /// What the list of presets was last made from.
@@ -44,6 +47,13 @@ pub struct Panels {
     sections: Rc<VecModel<ui::SectionRow>>,
     rows: Vec<Rc<VecModel<ui::SliderRow>>>,
     tracks: Vec<Option<Brush>>,
+    local_tracks: Vec<Option<Brush>>,
+    masks: Rc<VecModel<ui::MaskRow>>,
+    parts: Rc<VecModel<ui::PartRow>>,
+    knobs: Rc<VecModel<ui::Knob>>,
+    /// The sliders for the brush or shape, the mask, and its adjustments.
+    mask_rows: [Rc<VecModel<ui::SliderRow>>; 5],
+    spot_rows: Rc<VecModel<ui::SliderRow>>,
     presets: Rc<VecModel<ui::PresetRow>>,
     presets_from: Option<PresetsFrom>,
     /// Goes up whenever the library of presets has changed.
@@ -88,6 +98,12 @@ impl Panels {
             sections: Rc::default(),
             rows,
             tracks: Slider::ALL.iter().map(|s| colours::track(*s)).collect(),
+            local_tracks: LocalSlider::ALL.iter().map(|s| colours::local_track(*s)).collect(),
+            masks: Rc::default(),
+            parts: Rc::default(),
+            knobs: Rc::default(),
+            mask_rows: Default::default(),
+            spot_rows: Rc::default(),
             presets: Rc::default(),
             presets_from: None,
             library: 0,
@@ -102,6 +118,17 @@ impl Panels {
         adjust.set_ratios(names(RATIOS.map(|(name, _)| name)));
         adjust.set_lights(names(LIGHTS.map(|(name, _)| name)));
         adjust.set_wheel(colours::wheel());
+        let retouch = ui.global::<ui::Retouch>();
+        retouch.set_masks(panels.masks.clone().into());
+        retouch.set_parts(panels.parts.clone().into());
+        retouch.set_knobs(panels.knobs.clone().into());
+        let [own, amount, light, colour, detail] = panels.mask_rows.clone();
+        retouch.set_own_rows(own.into());
+        retouch.set_amount_rows(amount.into());
+        retouch.set_light_rows(light.into());
+        retouch.set_colour_rows(colour.into());
+        retouch.set_detail_rows(detail.into());
+        retouch.set_spot_rows(panels.spot_rows.clone().into());
         ui.global::<ui::Browse>().set_presets(panels.presets.clone().into());
         ui.global::<ui::Dialogs>().set_export_sizes(names(EXPORT_SIZES.map(|(name, _)| name)));
         panels
@@ -110,6 +137,7 @@ impl Panels {
     fn slider(&self, row: Row, state: RowState) -> ui::SliderRow {
         let track = match row {
             Row::Slider(slider) => self.tracks[slider.index()].clone(),
+            Row::Local(slider) => self.local_tracks[slider.index()].clone(),
             _ => None,
         };
         ui::SliderRow {
@@ -144,12 +172,16 @@ impl Panels {
         ui.set_bars(model.bars);
         ui.global::<ui::Theme>().set_light(model.light_theme);
         self.show_stage(ui, model);
+        self.show_retouch(ui, model);
         let mut shelf = self.shelf.borrow_mut();
         shelf.show_filters(ui, model);
         if model.side_panels {
             match model.screen {
                 Screen::Develop => {
-                    self.show_sections(ui, model);
+                    // The sections cannot be seen while masking or healing.
+                    if !matches!(model.tool, Tool::Mask(_) | Tool::Heal(_)) {
+                        self.show_sections(ui, model);
+                    }
                     self.show_adjust(ui, model);
                 }
                 Screen::Import => shelf.show_import(ui, model, self.library),
@@ -196,6 +228,83 @@ impl Panels {
         stage.set_left_name(left.into());
         stage.set_right_name(right.into());
         stage.set_right_from(model.pane_left() / model.scale);
+    }
+
+    /// Masks and healing: the panel, and what is drawn over the photo.
+    fn show_retouch(&self, ui: &ui::App, model: &Model) {
+        let retouch = ui.global::<ui::Retouch>();
+        let tool = match model.tool {
+            Tool::Mask(_) => 1,
+            Tool::Heal(_) => 2,
+            _ => 0,
+        };
+        retouch.set_tool(tool);
+        if tool == 0 {
+            return;
+        }
+        let marks = model.marks();
+        let knobs =
+            marks.knobs.iter().map(|([x, y], kind)| ui::Knob { x: *x, y: *y, kind: *kind as i32 });
+        update(&self.knobs, knobs.collect());
+        retouch.set_lines(marks.lines.into());
+        retouch.set_faint(marks.faint.into());
+        retouch.set_brush(model.brush_ring().into());
+        let (stroke, width) = marks.stroke.unwrap_or_default();
+        retouch.set_stroke(stroke.into());
+        retouch.set_stroke_width(width);
+
+        let rows = |rows: Vec<Row>| rows.into_iter().map(|r| self.slider(r, model.row_state(r)));
+        if let Some(tool) = model.mask_tool() {
+            let masks = model.masks().iter().map(|m| ui::MaskRow {
+                name: m.name.as_str().into(),
+                on: m.on,
+                inverted: m.inverted,
+            });
+            update(&self.masks, masks.collect());
+            let selected = model.selected_mask();
+            retouch.set_mask(selected.map_or(-1, |_| tool.mask as i32));
+            let parts = selected.iter().flat_map(|m| &m.parts).map(|p| ui::PartRow {
+                label: p.shape.label().into(),
+                how: WAYS.iter().position(|w| *w == p.how).unwrap_or_default() as i32,
+                inverted: p.inverted,
+            });
+            update(&self.parts, parts.collect());
+            retouch.set_part(tool.part as i32);
+            let new = tool.making.filter(|m| m.how.is_none());
+            let making = new.and_then(|m| ShapeKind::ALL.iter().position(|k| *k == m.kind));
+            retouch.set_making(making.map_or(-1, |i| i as i32));
+            retouch.set_hint(model.mask_hint().into());
+            retouch.set_brushing(model.is_brushing());
+            retouch.set_erasing(model.is_erasing());
+            retouch.set_overlay(tool.overlay);
+            let shape = model.selected_part().map(|p| &p.shape).filter(|_| tool.making.is_none());
+            retouch.set_picks(shape.is_some_and(Shape::is_range));
+            let samples: Vec<_> = match shape {
+                Some(Shape::Colour { samples, .. }) => {
+                    samples.iter().map(colours::sample).collect()
+                }
+                _ => Vec::new(),
+            };
+            if !retouch.get_samples().iter().eq(samples.iter().copied()) {
+                retouch.set_samples(model_of(samples));
+            }
+            for (list, group) in self.mask_rows.iter().zip(model.mask_rows()) {
+                update(list, rows(group).collect());
+            }
+        } else {
+            let kind = HEALING.iter().position(|k| *k == model.heal_kind());
+            retouch.set_kind(kind.unwrap_or_default() as i32);
+            retouch.set_hint(model.heal_hint().into());
+            let mut sliders = model.heal_rows();
+            sliders.retain(|r| *r != Row::DustLevel);
+            update(&self.spot_rows, rows(sliders).collect());
+            let spot = model.selected_spot().map(|(_, s)| s);
+            retouch.set_spots(model.spots().len() as i32);
+            retouch.set_spot_selected(spot.is_some());
+            retouch.set_has_source(spot.is_some_and(|s| s.has_source()));
+            retouch.set_dust(model.healing.dust);
+            retouch.set_dust_row(self.slider(Row::DustLevel, model.row_state(Row::DustLevel)));
+        }
     }
 
     /// The names under the pictures to choose from.
@@ -575,6 +684,29 @@ pub fn connect(
     on!(Adjust.on_set_ratio release, |m, i| m.set_ratio(i as usize));
     on!(Adjust.on_reset_crop release, |m| m.reset_crop());
 
+    on!(Retouch.on_choose_mask release, |m, i| m.choose_mask(i as usize));
+    on!(Retouch.on_toggle_mask release, |m, i| m.toggle_mask(i as usize));
+    on!(Retouch.on_rename_mask release, |m, i, name| m.rename_mask(i as usize, &name));
+    on!(Retouch.on_delete_mask release, |m, i| m.delete_mask(i as usize));
+    on!(Retouch.on_duplicate_mask release, |m| m.duplicate_mask());
+    on!(Retouch.on_reset_mask release, |m| m.reset_mask());
+    on!(Retouch.on_join_shape release, |m, kind, how| {
+        m.start_shape(ShapeKind::ALL[(kind as usize).min(4)], Some(WAYS[(how as usize).min(2)]));
+    });
+    on!(Retouch.on_choose_part release, |m, i| {
+        if let Some(mask) = m.mask_tool().map(|t| t.mask) {
+            m.choose_part(mask, i as usize);
+        }
+    });
+    on!(Retouch.on_turn_part release, |m, i| m.turn_part(i as usize));
+    on!(Retouch.on_invert_part release, |m, i| m.invert_part(i as usize));
+    on!(Retouch.on_delete_part release, |m, i| m.delete_part(i as usize));
+    on!(Retouch.on_set_erasing release, |m, on| m.brush.erase = on);
+    on!(Retouch.on_toggle_picking release, |m| m.toggle_picking());
+    on!(Retouch.on_remove_sample release, |m, i| m.remove_sample(i as usize));
+    on!(Retouch.on_set_kind release, |m, i| m.set_heal_kind(HEALING[(i as usize).min(2)]));
+    on!(Retouch.on_delete_spots release, |m| m.delete_spots());
+
     on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(2)]);
     on!(Browse.on_search keep, |m, text| {
         m.preset_search = text.into();
@@ -651,6 +783,11 @@ pub fn connect(
     ui.global::<ui::Keys>().on_release(move || {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_focus_photo();
+        }
+    });
+    on!(Keys.on_released keep, |m, text| {
+        if text == " " {
+            m.space_released();
         }
     });
     let state = model.clone();

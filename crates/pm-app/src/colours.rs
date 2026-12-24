@@ -1,7 +1,7 @@
 //! Small pictures and colours for the interface.
 
 use i_slint_core::graphics::{GradientStop, LinearGradientBrush};
-use pm_edit::{PointColour, Slider};
+use pm_edit::{LocalSlider, PointColour, Slider};
 use pm_engine::Histogram;
 use pm_engine::color::oklch_to_srgb;
 use slint::{Brush, Color, Image, Rgba8Pixel, SharedPixelBuffer};
@@ -70,6 +70,26 @@ pub fn track(slider: Slider) -> Option<Brush> {
         S::CalibrateBlueSaturation => blend([GREY, vivid(260.0)]),
         _ => return None,
     })
+}
+
+/// The same for the adjustments of a mask.
+pub fn local_track(slider: LocalSlider) -> Option<Brush> {
+    use LocalSlider as L;
+    match slider {
+        L::Temperature => track(Slider::Temperature),
+        L::Tint => track(Slider::Tint),
+        L::Saturation => track(Slider::Saturation),
+        L::ColourHue => track(Slider::GlobalHue),
+        // Every hue there is, starting and ending opposite the one in the middle.
+        L::Hue => Some(blend((0..=8).map(|i| vivid(i as f32 * 45.0 + 205.0)))),
+        _ => None,
+    }
+}
+
+/// A colour picked for a mask: lightness, and both colour axes relative to it.
+pub fn sample([lightness, a, b]: &[f32; 3]) -> Color {
+    let hue = b.atan2(*a).to_degrees();
+    colour(oklch_to_srgb([*lightness, a.hypot(*b) * lightness, hue]))
 }
 
 /// A picked colour as it was, and roughly as it will be.

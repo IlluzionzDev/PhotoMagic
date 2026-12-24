@@ -8,7 +8,7 @@ use pm_catalog::PhotoId;
 use pm_edit::{Canvas, Placement, Settings};
 use pm_engine::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
-use crate::model::{Choice, Model, Tool};
+use crate::model::{Choice, Model};
 
 /// Small pictures are drawn a few at a time, so scrolling stays smooth.
 const TILES_PER_FRAME: usize = 3;
@@ -82,11 +82,7 @@ impl Pictures {
     ) {
         self.panes = None;
         self.views[1] = View::default();
-        let show = match model.tool {
-            Tool::Crop(_) => Show::WholePhoto,
-            _ if model.shows_sharpening() => Show::SharpeningMask,
-            _ => Show::Picture,
-        };
+        let show = model.show_as();
         let settings = &model.shown();
         let scene = Scene { photo, settings, placement, space: self.space, show };
         develop.render(encoder, &mut self.views[0], &scene, target);
@@ -115,7 +111,7 @@ impl Pictures {
             self.panes.get_or_insert_with(|| [gpu.photo_target(size), gpu.photo_target(size)]);
         clear(encoder, target);
         let settings = &model.shown();
-        let show = if model.shows_sharpening() { Show::SharpeningMask } else { Show::Picture };
+        let show = model.show_as();
         let scene = Scene { photo, settings, placement, space: self.space, show };
         develop.render(encoder, &mut self.views[0], &scene, &panes[0]);
         copy(encoder, &panes[0], target, [target.width() as i32 - size.0 as i32, 0]);

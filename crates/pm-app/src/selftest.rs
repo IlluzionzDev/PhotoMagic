@@ -2,6 +2,8 @@
 //! screenshots: `photomagic --self-test <results> <photos>`. Edits made here go
 //! to a temporary folder, never to the user's own.
 
+mod retouch;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -195,6 +197,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     println!("histogram: shown {:.0} ms after the photo", start.elapsed().as_secs_f64() * 1e3);
     screenshot(app, folder, "01-develop")?;
     memory(app, "in Develop")?;
+    if part == "retouch" {
+        return retouch::run(app, folder);
+    }
 
     sliders(app, folder)?;
     presets(app, folder)?;
@@ -203,6 +208,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     dialogs(app, folder)?;
     panels(app, folder)?;
     crop(app, folder)?;
+    retouch::run(app, folder)?;
     export(app, folder)?;
     next_photo(app, folder)?;
     if part == "develop" {

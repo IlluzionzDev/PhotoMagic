@@ -5,10 +5,11 @@ use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 use pm_edit::{
-    Crop, CurvePoint, MOST_POINTS, PointColour, STRAIGHT, Settings, Slider, WhiteBalance,
-    curve_table, region_points,
+    Crop, CurvePoint, LocalSlider, MOST_POINTS, PointColour, STRAIGHT, Settings, Shape, Slider,
+    WhiteBalance, curve_table, region_points,
 };
 
+use super::spots::{spot_radius, spot_size};
 use super::{Model, Tool};
 
 /// Anything that looks and works like a slider.
@@ -25,10 +26,31 @@ pub enum Row {
     PointRange,
     /// How strongly the last preset was applied.
     PresetAmount,
+    /// The brush for masks. This and what follows up to the ranges belong to the
+    /// selected shape.
+    BrushSize,
+    BrushFeather,
+    BrushFlow,
+    BrushDensity,
+    PartFeather,
+    RangeLow,
+    RangeHigh,
+    FadeLow,
+    FadeHigh,
+    ColourRange,
+    /// The selected mask.
+    MaskAmount,
+    Local(LocalSlider),
+    /// The selected spot, and the next one.
+    SpotSize,
+    SpotFeather,
+    SpotOpacity,
+    SpotDarken,
+    DustLevel,
 }
 
 /// Rows that are not simply a setting.
-const OTHERS: [Row; 7] = [
+const OTHERS: [Row; 23] = [
     Row::Angle,
     Row::ProfileAmount,
     Row::PointHue,
@@ -36,13 +58,33 @@ const OTHERS: [Row; 7] = [
     Row::PointLuminance,
     Row::PointRange,
     Row::PresetAmount,
+    Row::BrushSize,
+    Row::BrushFeather,
+    Row::BrushFlow,
+    Row::BrushDensity,
+    Row::PartFeather,
+    Row::RangeLow,
+    Row::RangeHigh,
+    Row::FadeLow,
+    Row::FadeHigh,
+    Row::ColourRange,
+    Row::MaskAmount,
+    Row::SpotSize,
+    Row::SpotFeather,
+    Row::SpotOpacity,
+    Row::SpotDarken,
+    Row::DustLevel,
 ];
+
+/// Brush sizes feel even when small ones get most of the slider.
+const SIZE_CURVE: f32 = 2.5;
 
 impl Row {
     /// A number for the interface to refer to it by.
     pub fn id(self) -> usize {
         match self {
             Self::Slider(slider) => slider.index(),
+            Self::Local(slider) => Slider::ALL.len() + OTHERS.len() + slider.index(),
             other => {
                 let at = OTHERS.iter().position(|o| *o == other);
                 Slider::ALL.len() + at.unwrap_or_default()
@@ -51,9 +93,11 @@ impl Row {
     }
 
     pub fn at(id: usize) -> Option<Self> {
-        Slider::at(id)
-            .map(Self::Slider)
-            .or_else(|| OTHERS.get(id.checked_sub(Slider::ALL.len())?).copied())
+        let Some(other) = id.checked_sub(Slider::ALL.len()) else {
+            return Slider::at(id).map(Self::Slider);
+        };
+        let local = || LocalSlider::ALL.get(other.checked_sub(OTHERS.len())?);
+        OTHERS.get(other).copied().or_else(|| local().copied().map(Self::Local))
     }
 
     /// The name next to the slider.
@@ -61,7 +105,20 @@ impl Row {
         match self {
             Self::Slider(slider) => slider.label(),
             Self::Angle => "Straighten",
-            Self::ProfileAmount | Self::PresetAmount => "Amount",
+            Self::Local(slider) => slider.label(),
+            Self::ProfileAmount | Self::PresetAmount | Self::MaskAmount => "Amount",
+            Self::BrushSize | Self::SpotSize => "Size",
+            Self::BrushFeather | Self::PartFeather | Self::SpotFeather => "Feather",
+            Self::BrushFlow => "Flow",
+            Self::BrushDensity => "Density",
+            Self::RangeLow => "Darkest",
+            Self::RangeHigh => "Brightest",
+            Self::FadeLow => "Fade below",
+            Self::FadeHigh => "Fade above",
+            Self::ColourRange => "Range",
+            Self::SpotOpacity => "Opacity",
+            Self::SpotDarken => "Darken",
+            Self::DustLevel => "Faint spots",
             Self::PointHue => "Hue",
             Self::PointSaturation => "Saturation",
             Self::PointLuminance => "Luminance",
@@ -87,17 +144,42 @@ impl Row {
             Self::Angle => "Straighten".into(),
             Self::ProfileAmount => "Profile amount".into(),
             Self::PresetAmount => "Preset amount".into(),
-            _ => "Point colour".into(),
+            Self::SpotSize => "Spot size".into(),
+            Self::SpotFeather => "Spot feather".into(),
+            Self::SpotOpacity => "Spot opacity".into(),
+            Self::PointHue | Self::PointSaturation | Self::PointLuminance | Self::PointRange => {
+                "Point colour".into()
+            }
+            other => other.label().into(),
         }
+    }
+
+    /// Whether it changes what a mask covers.
+    pub(super) fn shapes_mask(self) -> bool {
+        use Row as R;
+        matches!(
+            self,
+            R::PartFeather | R::RangeLow | R::RangeHigh | R::FadeLow | R::FadeHigh | R::ColourRange
+        )
+    }
+
+    fn belongs_to_mask(self) -> bool {
+        self.shapes_mask() || matches!(self, Self::MaskAmount | Self::Local(_))
+    }
+
+    fn is_size(self) -> bool {
+        matches!(self, Self::BrushSize | Self::SpotSize)
     }
 
     fn range(self) -> (f32, f32) {
         match self {
             Self::Slider(slider) => slider.range(),
+            Self::Local(slider) => slider.range(),
             Self::Angle => (-Crop::MAX_ANGLE, Crop::MAX_ANGLE),
-            Self::ProfileAmount | Self::PresetAmount => (0.0, 200.0),
-            Self::PointRange => (0.0, 100.0),
-            _ => (-100.0, 100.0),
+            Self::ProfileAmount | Self::PresetAmount | Self::MaskAmount => (0.0, 200.0),
+            Self::PointHue | Self::PointSaturation | Self::PointLuminance => (-100.0, 100.0),
+            Self::BrushSize | Self::SpotSize => (0.3, 100.0),
+            _ => (0.0, 100.0),
         }
     }
 
@@ -106,7 +188,8 @@ impl Row {
             return slider.position(value);
         }
         let (low, high) = self.range();
-        ((value - low) / (high - low)).clamp(0.0, 1.0)
+        let share = ((value - low) / (high - low)).clamp(0.0, 1.0);
+        if self.is_size() { share.powf(1.0 / SIZE_CURVE) } else { share }
     }
 
     fn value_at(self, position: f32) -> f32 {
@@ -114,12 +197,13 @@ impl Row {
             return slider.value_at(position);
         }
         let (low, high) = self.range();
-        low + (high - low) * position
+        low + (high - low) * if self.is_size() { position.powf(SIZE_CURVE) } else { position }
     }
 
     fn step(self) -> f32 {
         match self {
             Self::Slider(slider) => slider.step(),
+            Self::Local(slider) => slider.step(),
             Self::Angle => 0.1,
             _ => 1.0,
         }
@@ -128,11 +212,14 @@ impl Row {
     fn text(self, value: f32) -> String {
         match self {
             Self::Slider(slider) => slider.text(value),
+            Self::Local(slider) => slider.text(value),
             Self::Angle => format!("{:.1}°", value + 0.0),
-            Self::ProfileAmount | Self::PresetAmount => format!("{value:.0}%"),
-            Self::PointRange => format!("{value:.0}"),
-            _ if value == 0.0 => "0".into(),
-            _ => format!("{value:+.0}"),
+            Self::ProfileAmount | Self::PresetAmount | Self::MaskAmount => format!("{value:.0}%"),
+            Self::BrushSize | Self::SpotSize if value < 10.0 => format!("{value:.1}"),
+            Self::PointHue | Self::PointSaturation | Self::PointLuminance if value != 0.0 => {
+                format!("{value:+.0}")
+            }
+            _ => format!("{value:.0}"),
         }
     }
 }
@@ -218,11 +305,30 @@ pub const LIGHTS: [(&str, Option<WhiteBalance>); 7] = {
     ]
 };
 
+/// Rounded to what is shown for a size.
+fn fine(value: f32) -> f32 {
+    if value < 10.0 { (value * 10.0).round() / 10.0 } else { value.round() }
+}
+
+/// The number that a row stands for in a shape, if it has one.
+fn shape_field(shape: &mut Shape, row: Row) -> Option<&mut f32> {
+    match (shape, row) {
+        (Shape::Radial { feather, .. }, Row::PartFeather) => Some(feather),
+        (Shape::Luminance { range, .. }, Row::RangeLow) => Some(&mut range[0]),
+        (Shape::Luminance { range, .. }, Row::RangeHigh) => Some(&mut range[1]),
+        (Shape::Luminance { falloff, .. }, Row::FadeLow) => Some(&mut falloff[0]),
+        (Shape::Luminance { falloff, .. }, Row::FadeHigh) => Some(&mut falloff[1]),
+        (Shape::Colour { range, .. }, Row::ColourRange) => Some(range),
+        _ => None,
+    }
+}
+
 // Sliders.
 impl Model {
     fn value(&self, row: Row) -> Option<f32> {
         let settings = self.settings();
         let point = || settings.point_colours.get(self.point);
+        let spot = self.selected_spot().map(|(_, spot)| spot);
         match row {
             Row::Slider(slider) => slider.get(&settings).or_else(|| self.unchanged(row)),
             Row::Angle => Some(settings.crop.map_or(0.0, |c| c.angle)),
@@ -232,6 +338,26 @@ impl Model {
             Row::PointLuminance => point().map(|p| p.luminance_shift),
             Row::PointRange => point().map(|p| p.range),
             Row::PresetAmount => self.applied().map(|a| a.amount),
+            Row::BrushSize => Some(self.brush.size),
+            Row::BrushFeather => Some(self.brush.feather),
+            Row::BrushFlow => Some(self.brush.flow),
+            Row::BrushDensity => Some(self.brush.density),
+            Row::PartFeather
+            | Row::RangeLow
+            | Row::RangeHigh
+            | Row::FadeLow
+            | Row::FadeHigh
+            | Row::ColourRange => {
+                let mut shape = self.selected_part()?.shape.clone();
+                shape_field(&mut shape, row).map(|v| *v)
+            }
+            Row::MaskAmount => self.selected_mask().map(|m| m.amount),
+            Row::Local(slider) => self.selected_mask().map(|m| slider.get(&m.adjust)),
+            Row::SpotSize => Some(spot.map_or(self.healing.size, |s| spot_size(s.size))),
+            Row::SpotFeather => Some(spot.map_or(self.healing.feather, |s| s.feather)),
+            Row::SpotOpacity => Some(spot.map_or(self.healing.opacity, |s| s.opacity)),
+            Row::SpotDarken => Some(spot.map_or(self.healing.darken, |s| s.darken)),
+            Row::DustLevel => Some(self.healing.dust_level),
         }
     }
 
@@ -241,8 +367,15 @@ impl Model {
             Row::Slider(Slider::Temperature) => self.as_shot.map(|wb| wb.kelvin),
             Row::Slider(Slider::Tint) => self.as_shot.map(|wb| wb.tint),
             Row::Slider(slider) => Some(slider.default_value()),
-            Row::ProfileAmount | Row::PresetAmount => Some(100.0),
-            Row::PointRange => Some(50.0),
+            Row::ProfileAmount | Row::PresetAmount | Row::MaskAmount => Some(100.0),
+            Row::PointRange | Row::PartFeather | Row::ColourRange => Some(50.0),
+            Row::BrushSize => Some(super::Brush::default().size),
+            Row::BrushFeather => Some(super::Brush::default().feather),
+            Row::BrushFlow | Row::BrushDensity | Row::RangeHigh | Row::SpotOpacity => Some(100.0),
+            Row::FadeLow | Row::FadeHigh => Some(15.0),
+            Row::SpotSize => Some(super::Healing::default().size),
+            Row::SpotFeather => Some(super::Healing::default().feather),
+            Row::SpotDarken | Row::DustLevel => Some(50.0),
             _ => Some(0.0),
         }
     }
@@ -270,6 +403,61 @@ impl Model {
                 }
             }),
             Row::PresetAmount => self.set_preset_amount(whole),
+            Row::BrushSize => self.brush.size = fine(value).clamp(low, high),
+            Row::BrushFeather => self.brush.feather = whole,
+            Row::BrushFlow => self.brush.flow = whole,
+            Row::BrushDensity => self.brush.density = whole,
+            Row::PartFeather
+            | Row::RangeLow
+            | Row::RangeHigh
+            | Row::FadeLow
+            | Row::FadeHigh
+            | Row::ColourRange => self.change_shape(|shape| {
+                // The two ends of a range push each other along.
+                if let Shape::Luminance { range: [below, above], .. } = shape {
+                    match row {
+                        Row::RangeLow => *above = above.max(whole),
+                        Row::RangeHigh => *below = below.min(whole),
+                        _ => {}
+                    }
+                }
+                if let Some(field) = shape_field(shape, row) {
+                    *field = whole;
+                }
+            }),
+            Row::MaskAmount | Row::Local(_) => {
+                let Tool::Mask(tool) = &mut self.tool else { return };
+                // Adjusting is easier without colour over the photo.
+                tool.overlay = false;
+                let at = tool.mask;
+                self.change(|s| {
+                    let Some(mask) = s.masks.get_mut(at) else { return };
+                    match row {
+                        Row::Local(slider) => slider.set(&mut mask.adjust, value),
+                        _ => mask.amount = whole,
+                    }
+                });
+            }
+            Row::SpotSize | Row::SpotFeather | Row::SpotOpacity | Row::SpotDarken => {
+                let value = if row == Row::SpotSize { fine(value).clamp(low, high) } else { whole };
+                *match row {
+                    Row::SpotSize => &mut self.healing.size,
+                    Row::SpotFeather => &mut self.healing.feather,
+                    Row::SpotOpacity => &mut self.healing.opacity,
+                    _ => &mut self.healing.darken,
+                } = value;
+                let Some(at) = self.selected_spot().map(|(at, _)| at) else { return };
+                self.change(|s| match row {
+                    Row::SpotSize => s.spots[at].size = spot_radius(value),
+                    Row::SpotFeather => s.spots[at].feather = value,
+                    Row::SpotOpacity => s.spots[at].opacity = value,
+                    _ => s.spots[at].darken = value,
+                });
+            }
+            Row::DustLevel => {
+                self.healing.dust_level = whole;
+                self.dirty = true;
+            }
             _ => self.change(|s| {
                 let Some(p) = s.point_colours.get_mut(at) else { return };
                 let field = match row {
@@ -289,6 +477,11 @@ impl Model {
         if let (Row::PresetAmount, Some(applied)) = (row, self.applied()) {
             let label = applied.label();
             return self.commit(&label, &detail, true);
+        }
+        let mask = self.selected_mask().map(|m| m.name.clone());
+        if let (Some(name), true) = (mask, row.belongs_to_mask()) {
+            let detail = format!("{} {detail}", row.label().to_lowercase());
+            return self.commit(&name, &detail, merge);
         }
         self.commit(&row.full_name(), &detail, merge);
     }
@@ -385,6 +578,30 @@ impl Model {
         let Some(value) = self.value(row) else { return };
         let step = if coarse { row.step() * 5.0 } else { row.step() };
         self.nudge(row, value + direction * step);
+    }
+
+    pub(super) fn resize_brush(&mut self, factor: f32) {
+        let row = match &self.tool {
+            Tool::Heal(_) => Row::SpotSize,
+            Tool::Mask(_) if self.is_brushing() => Row::BrushSize,
+            _ => return,
+        };
+        let Some(now) = self.value(row) else { return };
+        // Even the smallest step has to do something.
+        let next = now * factor;
+        let next = if factor > 1.0 { next.max(now + 0.1) } else { next.min(now - 0.1) };
+        self.nudge(row, next);
+    }
+
+    pub(super) fn soften_brush(&mut self, by: f32) {
+        let row = match &self.tool {
+            Tool::Heal(_) => Row::SpotFeather,
+            Tool::Mask(_) if self.is_brushing() => Row::BrushFeather,
+            _ => Row::PartFeather,
+        };
+        if let Some(now) = self.value(row) {
+            self.nudge(row, now + by);
+        }
     }
 
     pub fn use_light(&mut self, choice: usize) {

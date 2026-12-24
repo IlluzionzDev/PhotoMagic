@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use pm_catalog::{
     Arrival, ContentId, Facts, Flag, Handling, ImportPlan, Kind, Label, Sort, SortBy, Source, Write,
 };
-use pm_edit::{CurvePoint, PointColour, Slider, UprightMode};
+use pm_edit::{
+    Combine, CurvePoint, LocalSlider, Mask, PointColour, Shape, Slider, SpotKind, UprightMode,
+};
+use pm_engine::Show;
 
 use super::input::Pointer;
 use super::*;
@@ -1090,4 +1093,275 @@ fn only_ticked_photos_are_imported() {
     assert_eq!(plan.files, ["/card/x.cr3", "/card/y.cr3"].map(PathBuf::from));
     assert!(plan.skip_known);
     assert_eq!(m.screen, Screen::Grid);
+}
+
+/// Moves the mouse with its button held, in several steps.
+fn drag(model: &mut Model, from: [f32; 2], to: [f32; 2]) {
+    model.pressed(from[0], from[1]);
+    for i in 1..=10 {
+        let t = i as f32 / 10.0;
+        let [x, y] = [0, 1].map(|i| from[i] + (to[i] - from[i]) * t);
+        model.dragged(x, y);
+    }
+    model.let_go();
+}
+
+/// Tells the model where things are, as the app would once a tool is open.
+fn lay_out(model: &mut Model) {
+    let settings = model.settings();
+    model.warp = Some(Warp::new(&settings, (6000, 4000), None, None));
+}
+
+fn on_screen(model: &Model, place: [f32; 2]) -> [f32; 2] {
+    model.lay().unwrap().on_screen(place).unwrap()
+}
+
+fn near(a: [f32; 2], b: [f32; 2]) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < 1.5
+}
+
+#[test]
+fn painting_makes_a_mask_and_each_stroke_is_a_step() {
+    let mut m = model();
+    assert!(press(&mut m, "K"));
+    lay_out(&mut m);
+    assert!(m.is_brushing() && m.masks().is_empty());
+    drag(&mut m, [300.0, 500.0], [900.0, 500.0]);
+    let strokes = |m: &Model| match &m.masks()[0].parts[0].shape {
+        Shape::Brush { strokes } => strokes.clone(),
+        other => panic!("{other:?}"),
+    };
+    let stroke = strokes(&m).remove(0);
+    // A straight line only needs its two ends.
+    let ends: Vec<_> = stroke.path.dabs().iter().map(|d| on_screen(&m, d.at())).collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert!(near(ends[0], [300.0, 500.0]) && near(ends[1], [900.0, 500.0]), "{ends:?}");
+    // It can be seen before it does anything, and not once it does.
+    assert!(matches!(m.show_as(), Show::Mask(0, _)));
+    m.row_type(Row::Local(LocalSlider::Exposure).id(), "1.5");
+    assert_eq!((m.masks()[0].adjust.exposure, m.show_as()), (1.5, Show::Picture));
+
+    // The brush stays ready. Alt turns it into an eraser for a moment.
+    m.hold(Held { alt: true, ..Held::default() });
+    drag(&mut m, [600.0, 400.0], [600.0, 600.0]);
+    m.hold(Held::default());
+    assert!(m.masks().len() == 1 && strokes(&m).len() == 2 && strokes(&m)[1].erase);
+    for left in [2, 1, 1] {
+        assert_eq!(m.masks().first().map_or(0, |_| strokes(&m).len()), left);
+        press(&mut m, "Cmd+Z");
+    }
+    assert!(m.masks().is_empty());
+}
+
+#[test]
+fn the_brush_stays_the_same_size_on_screen() {
+    let mut m = model();
+    press(&mut m, "K");
+    lay_out(&mut m);
+    let size = |m: &Model| m.lay().unwrap().pixels([0.5, 0.5], m.brush_radius()).unwrap();
+    let fitted = size(&m);
+    press(&mut m, "Z");
+    assert_eq!(m.zoom, Some(1.0));
+    assert!((size(&m) / fitted - 1.0).abs() < 0.02, "{} {fitted}", size(&m));
+    let before = m.brush.size;
+    press(&mut m, "]");
+    assert!(m.brush.size > before);
+    // Alt and scrolling do the same.
+    m.hold(Held { alt: true, ..Held::default() });
+    m.scrolled(0.0, -200.0, false);
+    assert!(m.brush.size < before);
+    assert!(m.library.writes.is_empty(), "a brush is not part of the photo");
+}
+
+#[test]
+fn gradients_are_drawn_and_adjusted_by_their_handles() {
+    let mut m = model();
+    // Turned, straightened and corrected, they are still under the pointer.
+    m.edit("Test", "", |s| {
+        s.turn(1);
+        s.perspective_vertical = -40.0;
+        s.distortion = 20.0;
+    });
+    press(&mut m, "M");
+    lay_out(&mut m);
+    m.pressed(700.0, 300.0);
+    m.let_go();
+    assert!(m.masks().is_empty(), "a click is not a gradient");
+    drag(&mut m, [700.0, 300.0], [760.0, 600.0]);
+    let ends = |m: &Model| match m.masks()[0].parts[0].shape {
+        Shape::Linear { from, to } => [on_screen(m, from), on_screen(m, to)],
+        _ => panic!("not a gradient"),
+    };
+    let [a, b] = ends(&m);
+    assert!(near(a, [700.0, 300.0]) && near(b, [760.0, 600.0]), "{a:?} {b:?}");
+    drag(&mut m, b, [820.0, 640.0]);
+    let [a, b] = ends(&m);
+    assert!(near(a, [700.0, 300.0]) && near(b, [820.0, 640.0]), "{a:?} {b:?}");
+    let steps = m.open_document().unwrap().history.position();
+    assert_eq!(steps, 3, "one for each drag");
+
+    press(&mut m, "Shift+M");
+    m.hold(Held { shift: true, ..Held::default() });
+    drag(&mut m, [650.0, 500.0], [750.0, 500.0]);
+    m.hold(Held::default());
+    let Shape::Radial { centre, radius, .. } = m.masks()[1].parts[0].shape else { panic!() };
+    assert!(near(on_screen(&m, centre), [650.0, 500.0]));
+    assert!((radius[0] - radius[1]).abs() < 1e-6, "Shift makes a circle: {radius:?}");
+    // The other one can be selected again on the photo.
+    let [a, b] = ends(&m);
+    m.pressed((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+    m.let_go();
+    assert_eq!(m.mask_tool().unwrap().mask, 0);
+}
+
+#[test]
+fn an_ellipse_keeps_its_middle_while_it_is_stretched_and_turned() {
+    let mut m = model();
+    press(&mut m, "Shift+M");
+    lay_out(&mut m);
+    drag(&mut m, [700.0, 500.0], [900.0, 600.0]);
+    let shape = |m: &Model| match m.masks()[0].parts[0].shape {
+        Shape::Radial { centre, radius, angle, .. } => (on_screen(m, centre), radius, angle),
+        _ => panic!("not an ellipse"),
+    };
+    let (_, before, _) = shape(&m);
+    drag(&mut m, [900.0, 500.0], [1000.0, 500.0]);
+    let (middle, radius, angle) = shape(&m);
+    assert!(near(middle, [700.0, 500.0]) && angle == 0.0);
+    assert!((radius[0] / before[0] - 1.5).abs() < 0.02 && radius[1] == before[1], "{radius:?}");
+    // The handle above the top turns it. To the right is a quarter turn.
+    let (_, top) = m.grips().into_iter().find(|g| format!("{:?}", g.0) == "Turn").unwrap();
+    drag(&mut m, top, [900.0, 500.0]);
+    let (middle, _, angle) = shape(&m);
+    assert!(near(middle, [700.0, 500.0]) && (angle - 90.0).abs() < 1.0, "{angle}");
+}
+
+#[test]
+fn shapes_join_a_mask_and_leave_it_again() {
+    let mut m = model();
+    m.start_shape(ShapeKind::Linear, None);
+    lay_out(&mut m);
+    drag(&mut m, [300.0, 300.0], [300.0, 600.0]);
+    m.start_shape(ShapeKind::Luminance, Some(Combine::Intersect));
+    m.pressed(400.0, 400.0);
+    let picks = m.actions.iter().any(|a| matches!(a, Action::PickLightness(_)));
+    assert!(picks, "{:?}", m.actions);
+    m.picked_lightness(95.0);
+    m.start_shape(ShapeKind::Radial, Some(Combine::Subtract));
+    drag(&mut m, [700.0, 500.0], [800.0, 600.0]);
+    let how = |m: &Model| m.masks()[0].parts.iter().map(|p| p.how).collect::<Vec<_>>();
+    assert_eq!(how(&m), [Combine::Add, Combine::Intersect, Combine::Subtract]);
+    let Shape::Luminance { range, .. } = m.masks()[0].parts[1].shape else { panic!() };
+    assert_eq!(range, [83.0, 100.0]);
+    // One end of a range cannot pass the other.
+    m.choose_part(0, 1);
+    m.row_type(Row::RangeHigh.id(), "40");
+    assert_eq!(m.row_state(Row::RangeLow).text, "40");
+
+    m.turn_part(0);
+    m.turn_part(2);
+    assert_eq!(how(&m), [Combine::Add, Combine::Intersect, Combine::Intersect]);
+    // Whatever is first can only add.
+    m.delete_part(0);
+    assert_eq!(how(&m), [Combine::Add, Combine::Intersect]);
+    press(&mut m, "Backspace");
+    press(&mut m, "Delete");
+    assert!(m.masks().is_empty());
+    m.undo();
+    assert_eq!(how(&m).len(), 1);
+    m.duplicate_mask();
+    assert_eq!((m.masks()[1].name.as_str(), m.mask_tool().unwrap().mask), ("Mask 1 copy", 1));
+}
+
+#[test]
+fn escape_and_space_step_back_and_move_while_masking() {
+    let mut m = model();
+    press(&mut m, "Shift+W");
+    lay_out(&mut m);
+    press(&mut m, "Shift+Q");
+    assert!(press(&mut m, "Escape") && m.mask_tool().is_some_and(|t| t.making.is_none()));
+    // The space bar zooms by itself, and moves the photo along with the mouse.
+    press(&mut m, "Space");
+    m.space_released();
+    assert_eq!(m.zoom, Some(1.0));
+    press(&mut m, "K");
+    let before = on_screen(&m, [0.5, 0.5]);
+    press(&mut m, "Space");
+    drag(&mut m, [700.0, 500.0], [650.0, 480.0]);
+    m.space_released();
+    let after = on_screen(&m, [0.5, 0.5]);
+    assert!(near(after, [before[0] - 50.0, before[1] - 20.0]), "{before:?} {after:?}");
+    assert!(m.masks().is_empty() && m.zoom == Some(1.0));
+    press(&mut m, "Escape");
+    assert!(press(&mut m, "Escape") && m.tool == Tool::None);
+}
+
+#[test]
+fn spots_are_made_moved_and_removed() {
+    let mut m = model();
+    press(&mut m, "Q");
+    lay_out(&mut m);
+    m.row_type(Row::SpotSize.id(), "8");
+    m.pressed(500.0, 400.0);
+    m.let_go();
+    let Some(Action::AddSpot(spot)) = m.actions.pop() else { panic!("no spot") };
+    assert!(m.spots().is_empty(), "it waits for its source");
+    m.add_spot(pm_edit::Spot { offset: [0.1, 0.0], ..*spot });
+    let at = |m: &Model| on_screen(m, m.spots()[0].path.dabs()[0].at());
+    let source = |m: &Model| {
+        let ([x, y], offset) = (m.spots()[0].path.dabs()[0].at(), m.spots()[0].offset);
+        on_screen(m, [x + offset[0], y + offset[1]])
+    };
+    assert!(near(at(&m), [500.0, 400.0]) && near(source(&m), [650.0, 400.0]));
+    // Moving the spot leaves the source alone, and the other way round.
+    drag(&mut m, [500.0, 400.0], [520.0, 450.0]);
+    assert!(near(at(&m), [520.0, 450.0]) && near(source(&m), [650.0, 400.0]));
+    drag(&mut m, [650.0, 400.0], [700.0, 300.0]);
+    assert!(near(at(&m), [520.0, 450.0]) && near(source(&m), [700.0, 300.0]));
+
+    // Sliders change the selected spot, and the next one.
+    m.row_type(Row::SpotOpacity.id(), "60");
+    assert_eq!((m.spots()[0].opacity, m.healing.opacity), (60.0, 60.0));
+    press(&mut m, "/");
+    press(&mut m, "/");
+    assert_eq!(m.actions.pop(), Some(Action::FindSource { spot: 0, skip: 2 }));
+
+    // A line heals all along it.
+    drag(&mut m, [200.0, 200.0], [400.0, 200.0]);
+    let Some(Action::AddSpot(line)) = m.actions.pop() else { panic!("no line") };
+    assert_eq!((line.path.dabs().len(), line.opacity), (2, 60.0));
+
+    m.set_heal_kind(SpotKind::RedEye);
+    assert!(m.selected_spot().is_none(), "a healed spot does not become a red eye");
+    m.pressed(900.0, 700.0);
+    m.let_go();
+    assert_eq!((m.spots().len(), m.spots()[1].kind), (2, SpotKind::RedEye));
+    press(&mut m, "Backspace");
+    assert_eq!(m.spots().len(), 1);
+    press(&mut m, "A");
+    assert!(matches!(m.show_as(), Show::Dust(_)));
+    // The next photo can be healed right away.
+    go(&mut m, 1);
+    assert!(m.heal_tool().is_some() && m.spots().is_empty());
+}
+
+#[test]
+fn every_row_can_be_found_by_its_number() {
+    let mut m = model();
+    m.edit("Test", "", |s| s.masks.push(Mask::default()));
+    press(&mut m, "Shift+W");
+    let rows = m.mask_rows().concat();
+    for slider in LocalSlider::ALL {
+        assert!(rows.contains(&Row::Local(*slider)), "{slider:?} is nowhere to be found");
+    }
+    let mut id = 0;
+    while let Some(row) = Row::at(id) {
+        assert_eq!(row.id(), id, "{row:?}");
+        id += 1;
+    }
+    assert_eq!(id, Slider::ALL.len() + 23 + LocalSlider::ALL.len());
+    // The keyboard reaches them.
+    press(&mut m, ".");
+    press(&mut m, "Up");
+    assert_eq!(m.masks()[0].amount, 101.0);
 }

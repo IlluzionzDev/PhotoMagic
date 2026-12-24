@@ -23,8 +23,8 @@ use pm_catalog::{
 };
 use pm_edit::Settings;
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Strip,
-    choose_surface, memory_in_use_mb,
+    Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Show,
+    Strip, choose_surface, memory_in_use_mb,
 };
 use pm_export::{Exporter, Outcome};
 use pm_preset::PresetLibrary;
@@ -477,6 +477,7 @@ impl App {
             }
             // Nothing reached the screen while the window was hidden.
             WindowEvent::Occluded(false) => self.window.request_redraw(),
+            WindowEvent::Focused(false) => self.model.borrow_mut().forget_keys(),
             WindowEvent::DroppedFile(path) if actions::can_import(path) => {
                 self.import(std::slice::from_ref(path));
             }
@@ -703,7 +704,8 @@ impl App {
                 self.pictures.draw(encoder, develop, model, photo, placement, target);
                 target
             };
-            if model.shows_sharpening() {
+            // Only the picture itself is worth measuring.
+            if !matches!(model.show_as(), Show::Picture | Show::WholePhoto) {
                 return false;
             }
             let size = (measured.width(), measured.height());

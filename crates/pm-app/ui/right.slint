@@ -5,6 +5,7 @@ import {
     Tick, TurnButton,
 } from "controls.slint";
 import { DetailsPanel, ImportPanel } from "library.slint";
+import { HealPanel, MaskPanel, Retouch } from "retouch.slint";
 
 export struct SectionRow {
     title: string,
@@ -359,8 +360,20 @@ export component RightPanel inherits Rectangle {
     background: Theme.panel;
     clip: true;
 
+    // Masks and healing take the place of the sections.
+    private property <bool> retouching: root.mode == 0 && Retouch.tool > 0;
+    private property <bool> sectioned: root.mode == 0 && !root.retouching;
+
     // Scrolls just enough to show a row chosen with the keyboard.
     public function reveal(top: length, height: length) {
+        if (root.retouching) {
+            if (top < tools.absolute-position.y) {
+                tools.content-y += tools.absolute-position.y - top;
+            } else if (top + height > tools.absolute-position.y + tools.height) {
+                tools.content-y -= top + height - tools.absolute-position.y - tools.height;
+            }
+            return;
+        }
         if (top < scroll.absolute-position.y) {
             scroll.content-y += scroll.absolute-position.y - top;
         } else if (top + height > scroll.absolute-position.y + scroll.height) {
@@ -378,18 +391,38 @@ export component RightPanel inherits Rectangle {
             padding-bottom: 6px;
             spacing: 2px;
             alignment: space-between;
-            CommandButton { text: "Crop"; active: Adjust.cropping; enabled: Adjust.can-edit; command: "Crop"; }
-            CommandButton { text: "Auto"; enabled: Adjust.can-edit; command: "AutoTone"; }
-            CommandButton { text: "Before"; enabled: Adjust.can-edit; command: "Before"; }
-            CommandButton { text: "Compare"; enabled: Adjust.can-edit; command: "SideBySide"; }
+            CommandButton {
+                text: "Crop";
+                compact: true;
+                active: Adjust.cropping;
+                enabled: Adjust.can-edit;
+                command: "Crop";
+            }
+            CommandButton {
+                text: "Heal";
+                compact: true;
+                active: Retouch.tool == 2;
+                enabled: Adjust.can-edit;
+                command: "Heal";
+            }
+            CommandButton {
+                text: "Masks";
+                compact: true;
+                active: Retouch.tool == 1;
+                enabled: Adjust.can-edit;
+                command: "Masks";
+            }
+            CommandButton { text: "Auto"; compact: true; enabled: Adjust.can-edit; command: "AutoTone"; }
+            CommandButton { text: "Before"; compact: true; enabled: Adjust.can-edit; command: "Before"; }
+            CommandButton { text: "Split"; compact: true; enabled: Adjust.can-edit; command: "SideBySide"; }
         }
         crop := CropPanel { }
         scroll := ScrollView {
             // Kept while hidden, so that it stays where it was scrolled to.
-            visible: root.mode == 0;
-            vertical-stretch: root.mode == 0 ? 1 : 0;
-            min-height: root.mode == 0 ? 60px : 0px;
-            max-height: root.mode == 0 ? 100000px : 0px;
+            visible: root.sectioned;
+            vertical-stretch: root.sectioned ? 1 : 0;
+            min-height: root.sectioned ? 60px : 0px;
+            max-height: root.sectioned ? 100000px : 0px;
             content-width: self.visible-width;
             enabled: Adjust.can-edit;
             sections := VerticalLayout {
@@ -407,6 +440,19 @@ export component RightPanel inherits Rectangle {
                         for row in section.rows: AdjustmentSlider { data: row; }
                     }
                 }
+            }
+        }
+        tools := ScrollView {
+            visible: root.retouching;
+            vertical-stretch: root.retouching ? 1 : 0;
+            min-height: root.retouching ? 60px : 0px;
+            max-height: root.retouching ? 100000px : 0px;
+            content-width: self.visible-width;
+            enabled: Adjust.can-edit;
+            VerticalLayout {
+                alignment: start;
+                if Retouch.tool == 1: MaskPanel { }
+                if Retouch.tool == 2: HealPanel { }
             }
         }
         if root.mode == 0 && Adjust.selected-count > 1: HorizontalLayout {

@@ -1,0 +1,454 @@
+import { Commands, Theme } from "theme.slint";
+import {
+    AdjustmentSlider, Choice, CommandButton, Field, PanelTitle, SliderRow, Tabs, TextButton, Tick,
+} from "controls.slint";
+
+export struct MaskRow { name: string, on: bool, inverted: bool }
+export struct PartRow {
+    label: string,
+    // Add, subtract or intersect.
+    how: int,
+    inverted: bool,
+}
+// A round mark on the photo: a handle, the selected shape, or another one.
+export struct Knob { x: length, y: length, kind: int }
+
+// Masks and spots. While one of them is open it takes the place of the sections.
+export global Retouch {
+    // Nothing, masks or healing.
+    in property <int> tool;
+    // What to do next.
+    in property <string> hint;
+
+    in property <[MaskRow]> masks;
+    in property <int> mask: -1;
+    in property <[PartRow]> parts;
+    in property <int> part;
+    // The shape being made, in the order of the buttons.
+    in property <int> making: -1;
+    in property <bool> brushing;
+    in property <bool> erasing;
+    in property <bool> picking;
+    // The selected shape goes by brightness or by colour.
+    in property <bool> picks;
+    in property <[color]> samples;
+    in property <bool> overlay;
+    in property <[SliderRow]> own-rows;
+    in property <[SliderRow]> amount-rows;
+    in property <[SliderRow]> light-rows;
+    in property <[SliderRow]> colour-rows;
+    in property <[SliderRow]> detail-rows;
+    callback choose-mask(int);
+    callback toggle-mask(int);
+    callback rename-mask(int, string);
+    callback delete-mask(int);
+    callback duplicate-mask;
+    callback reset-mask;
+    // A shape, and how it joins the mask.
+    callback join-shape(int, int);
+    callback choose-part(int);
+    callback turn-part(int);
+    callback invert-part(int);
+    callback delete-part(int);
+    callback set-erasing(bool);
+    callback toggle-picking;
+    callback remove-sample(int);
+
+    // Heal, clone or red eye.
+    in property <int> kind;
+    in property <[SliderRow]> spot-rows;
+    in property <int> spots;
+    in property <bool> spot-selected;
+    in property <bool> has-source;
+    in property <bool> dust;
+    in property <SliderRow> dust-row;
+    callback set-kind(int);
+    callback delete-spots;
+
+    // On the photo, in interface units.
+    in property <string> lines;
+    in property <string> faint;
+    in property <string> brush;
+    in property <string> stroke;
+    in property <length> stroke-width;
+    in property <[Knob]> knobs;
+}
+
+component Hint inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 14px;
+    padding-right: 14px;
+    padding-top: 2px;
+    padding-bottom: 8px;
+    Text { text: root.text; color: Theme.quiet; wrap: word-wrap; }
+}
+
+component Title inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> command;
+    padding-right: 8px;
+    PanelTitle { text: root.text; horizontal-stretch: 1; }
+    VerticalLayout {
+        alignment: center;
+        CommandButton { text: "Done"; compact: true; active: true; command: root.command; }
+    }
+}
+
+component Eye inherits Rectangle {
+    in property <bool> on;
+    in property <string> name;
+    callback clicked;
+    width: 26px;
+    accessible-role: checkbox;
+    accessible-label: "Show " + root.name;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    Path {
+        width: 15px;
+        height: 9px;
+        viewbox-width: 15;
+        viewbox-height: 9;
+        stroke: root.on ? Theme.text : Theme.faint;
+        stroke-width: 1.3px;
+        commands: root.on
+            ? "M 0.7 4.5 Q 7.5 -3.4 14.3 4.5 Q 7.5 12.4 0.7 4.5 Z M 5.4 4.5 A 2.1 2.1 0 1 0 9.6 4.5 A 2.1 2.1 0 1 0 5.4 4.5"
+            : "M 0.7 3 Q 7.5 10.9 14.3 3";
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// How a shape joins the ones before it. Click for the next way.
+component Sign inherits Rectangle {
+    in property <int> how;
+    in property <bool> enabled;
+    callback clicked;
+    width: 18px;
+    height: 18px;
+    border-radius: 3px;
+    background: root.enabled && touch.has-hover ? Theme.strong : transparent;
+    accessible-role: button;
+    accessible-label: root.how == 0 ? "Added" : root.how == 1 ? "Subtracted" : "Intersected";
+    accessible-action-default => { root.clicked(); }
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: Theme.text;
+        stroke-width: 1.4px;
+        commands: root.how == 0 ? "M 5 1 L 5 9 M 1 5 L 9 5"
+            : root.how == 1 ? "M 1 5 L 9 5"
+            : "M 1.5 9 L 1.5 4.5 A 3.5 3.5 0 0 1 8.5 4.5 L 8.5 9";
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component RowButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    out property <bool> hovered: touch.has-hover;
+    width: label.preferred-width + 12px;
+    height: 20px;
+    border-radius: 3px;
+    background: touch.has-hover ? Theme.strong : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: root.active ? Theme.bright : Theme.quiet;
+        font-size: Theme.small;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component MaskList inherits VerticalLayout {
+    private property <int> renaming: -1;
+    for mask[index] in Retouch.masks: VerticalLayout {
+        private property <bool> selected: index == Retouch.mask;
+        Rectangle {
+            height: 30px;
+            background: selected ? Theme.chosen : touch.has-hover || remove.hovered ? Theme.hover : transparent;
+            accessible-role: list-item;
+            accessible-label: mask.name;
+            touch := TouchArea {
+                clicked => { Retouch.choose-mask(index); }
+                double-clicked => { root.renaming = index; }
+            }
+            Eye {
+                x: 8px;
+                on: mask.on;
+                name: mask.name;
+                clicked => { Retouch.toggle-mask(index); }
+            }
+            if root.renaming != index: Text {
+                x: 40px;
+                width: parent.width - 100px;
+                text: mask.name;
+                overflow: elide;
+                color: selected ? Theme.bright : mask.on ? Theme.text : Theme.quiet;
+            }
+            if root.renaming != index && mask.inverted && !remove.visible: Text {
+                x: parent.width - self.width - 14px;
+                text: "Inverted";
+                color: Theme.quiet;
+                font-size: Theme.small;
+            }
+            remove := RowButton {
+                x: parent.width - self.width - 8px;
+                visible: root.renaming != index && (touch.has-hover || self.hovered);
+                text: "Delete";
+                clicked => { Retouch.delete-mask(index); }
+            }
+            if root.renaming == index: Field {
+                x: 34px;
+                width: parent.width - 42px;
+                height: 24px;
+                text: mask.name;
+                focus-at-start: true;
+                accepted(text) => {
+                    root.renaming = -1;
+                    Retouch.rename-mask(index, text);
+                }
+                left => { root.renaming = -1; }
+            }
+        }
+        // What the selected one is made of.
+        if selected: VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 6px;
+            for part[at] in Retouch.parts: Rectangle {
+                height: 26px;
+                background: at == Retouch.part ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: part.label;
+                over := TouchArea { clicked => { Retouch.choose-part(at); } }
+                Sign {
+                    x: 32px;
+                    how: part.how;
+                    enabled: at > 0;
+                    clicked => { Retouch.turn-part(at); }
+                }
+                Text {
+                    x: 56px;
+                    width: parent.width - 170px;
+                    text: part.label;
+                    overflow: elide;
+                    color: at == Retouch.part ? Theme.bright : Theme.text;
+                }
+                invert := RowButton {
+                    x: drop.x - self.width;
+                    visible: part.inverted || over.has-hover || self.hovered || drop.hovered;
+                    text: part.inverted ? "Inverted" : "Invert";
+                    active: part.inverted;
+                    clicked => { Retouch.invert-part(at); }
+                }
+                drop := RowButton {
+                    x: parent.width - self.width - 8px;
+                    visible: over.has-hover || self.hovered || invert.hovered;
+                    text: "Delete";
+                    clicked => { Retouch.delete-part(at); }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 32px;
+                padding-right: 14px;
+                padding-top: 4px;
+                spacing: 4px;
+                for way[how] in ["Add", "Subtract", "Intersect"]: Choice {
+                    horizontal-stretch: 1;
+                    min-width: 70px;
+                    preferred-width: 70px;
+                    height: 24px;
+                    model: ["Brush", "Linear", "Radial", "Luminance", "Colour"];
+                    current: -1;
+                    otherwise: way;
+                    chosen(kind) => { Retouch.join-shape(kind, how); }
+                }
+            }
+        }
+    }
+}
+
+export component MaskPanel inherits VerticalLayout {
+    alignment: start;
+    Title { text: "Masks"; command: "Masks"; }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        alignment: space-between;
+        CommandButton { text: "Brush"; compact: true; active: Retouch.making == 0; command: "BrushMask"; }
+        CommandButton { text: "Linear"; compact: true; active: Retouch.making == 1; command: "LinearMask"; }
+        CommandButton { text: "Radial"; compact: true; active: Retouch.making == 2; command: "RadialMask"; }
+        CommandButton { text: "Luminance"; compact: true; active: Retouch.making == 3; command: "LuminanceMask"; }
+        CommandButton { text: "Colour"; compact: true; active: Retouch.making == 4; command: "ColourMask"; }
+    }
+    if Retouch.hint != "": Hint { text: Retouch.hint; }
+    MaskList { }
+    if Retouch.brushing: Tabs {
+        names: ["Paint", "Erase"];
+        current: Retouch.erasing ? 1 : 0;
+        chosen(index) => { Retouch.set-erasing(index == 1); }
+    }
+    if Retouch.picks: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 6px;
+        alignment: start;
+        for sample[at] in Retouch.samples: Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.edge;
+            background: sample;
+            if swatch.has-hover && Retouch.samples.length > 1: Path {
+                width: 8px;
+                height: 8px;
+                viewbox-width: 8;
+                viewbox-height: 8;
+                stroke: white;
+                stroke-width: 1.5px;
+                commands: "M 1 1 L 7 7 M 7 1 L 1 7";
+            }
+            swatch := TouchArea { clicked => { Retouch.remove-sample(at); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            TextButton {
+                text: Retouch.samples.length > 0 ? "Pick another" : "Pick again";
+                compact: true;
+                active: true;
+                clicked => { Retouch.toggle-picking(); }
+            }
+        }
+    }
+    for row in Retouch.own-rows: AdjustmentSlider { data: row; }
+    if Retouch.mask >= 0: VerticalLayout {
+        Rectangle {
+            height: 34px;
+            Rectangle { y: 0px; height: 1px; background: Theme.sunken; }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 2px;
+                Tick {
+                    horizontal-stretch: 1;
+                    text: "Invert";
+                    on: Retouch.masks[Retouch.mask].inverted;
+                    toggled => { Commands.run("InvertMask"); }
+                }
+                CommandButton { text: "Show"; compact: true; active: Retouch.overlay; command: "ShowMask"; }
+                TextButton { text: "Duplicate"; compact: true; clicked => { Retouch.duplicate-mask(); } }
+                TextButton { text: "Reset"; compact: true; clicked => { Retouch.reset-mask(); } }
+            }
+        }
+        for row in Retouch.amount-rows: AdjustmentSlider { data: row; }
+        PanelTitle { text: "Light"; }
+        for row in Retouch.light-rows: AdjustmentSlider { data: row; }
+        PanelTitle { text: "Colour"; }
+        for row in Retouch.colour-rows: AdjustmentSlider { data: row; }
+        PanelTitle { text: "Detail"; }
+        for row in Retouch.detail-rows: AdjustmentSlider { data: row; }
+        Rectangle { height: 8px; }
+    }
+}
+
+export component HealPanel inherits VerticalLayout {
+    alignment: start;
+    Title { text: "Retouching"; command: "Heal"; }
+    Tabs {
+        names: ["Heal", "Clone", "Red eye"];
+        current: Retouch.kind;
+        chosen(index) => { Retouch.set-kind(index); }
+    }
+    Hint { text: Retouch.hint; }
+    for row in Retouch.spot-rows: AdjustmentSlider { data: row; }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 4px;
+        padding-bottom: 6px;
+        alignment: start;
+        spacing: 4px;
+        CommandButton {
+            text: "Another source";
+            compact: true;
+            active: Retouch.has-source;
+            enabled: Retouch.has-source;
+            command: "OtherSource";
+        }
+        CommandButton {
+            text: "Delete";
+            compact: true;
+            enabled: Retouch.spot-selected;
+            command: "DeleteSelected";
+        }
+        TextButton {
+            text: "Delete all";
+            compact: true;
+            enabled: Retouch.spots > 0;
+            clicked => { Retouch.delete-spots(); }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.sunken; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 4px;
+        Tick { text: "Show dust"; on: Retouch.dust; toggled => { Commands.run("ShowDust"); } }
+    }
+    if Retouch.dust: AdjustmentSlider { data: Retouch.dust-row; }
+}
+
+component Outline inherits Path {
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+}
+
+// Outlines, handles and the brush, on top of the photo.
+export component PhotoMarks inherits Rectangle {
+    // The pointer is over the photo.
+    in property <bool> pointed;
+    if Retouch.stroke != "": Outline {
+        stroke: #ffffff66;
+        stroke-width: Retouch.stroke-width;
+        stroke-line-cap: round;
+        commands: Retouch.stroke;
+    }
+    // A dark line under a light one shows up on any photo.
+    if Retouch.faint != "": Outline { stroke: #00000060; stroke-width: 2.5px; commands: Retouch.faint; }
+    if Retouch.faint != "": Outline { stroke: #ffffffa0; stroke-width: 1px; commands: Retouch.faint; }
+    if Retouch.lines != "": Outline { stroke: #00000090; stroke-width: 3.5px; commands: Retouch.lines; }
+    if Retouch.lines != "": Outline { stroke: #ffffff; stroke-width: 1.5px; commands: Retouch.lines; }
+    if root.pointed && Retouch.brush != "": Outline {
+        stroke: #00000080;
+        stroke-width: 2.5px;
+        commands: Retouch.brush;
+    }
+    if root.pointed && Retouch.brush != "": Outline {
+        stroke: #ffffffe0;
+        stroke-width: 1px;
+        commands: Retouch.brush;
+    }
+    for knob in Retouch.knobs: Rectangle {
+        private property <length> size: knob.kind == 0 ? 10px : 14px;
+        x: knob.x - size / 2;
+        y: knob.y - size / 2;
+        width: size;
+        height: size;
+        border-radius: size / 2;
+        border-width: knob.kind == 0 ? 1px : 2px;
+        border-color: knob.kind == 0 ? #00000090 : white;
+        background: knob.kind == 0 ? white : knob.kind == 1 ? #202020 : #808080a0;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #000000a0;
+    }
+}

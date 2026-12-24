@@ -1,7 +1,7 @@
 //! Which part of which photo is on screen.
 
 use pm_catalog::PhotoId;
-use pm_edit::{Canvas, Placement, Settings, Upright, UprightMode};
+use pm_edit::{Canvas, Placement, Settings, Upright, UprightMode, Warp};
 
 use super::{Model, Screen, Tool};
 
@@ -16,6 +16,58 @@ pub enum Compare {
     SideBySide,
     /// Another photo on the left.
     Reference(PhotoId),
+}
+
+/// Where things in the photo are on screen. Places are fractions of the photo as
+/// it was taken, like those of masks and spots.
+pub(super) struct Lay<'a> {
+    placed: Placement,
+    /// The photo's size as shown and as it was taken.
+    size: [f32; 2],
+    frame: [f32; 2],
+    turns: u32,
+    warp: &'a Warp,
+    /// Where the picture starts, when there are two.
+    left: f32,
+}
+
+impl Lay<'_> {
+    /// In output pixels. Nothing if a strong perspective puts it out of sight.
+    pub fn on_screen(&self, place: [f32; 2]) -> Option<[f32; 2]> {
+        let [fw, fh] = self.frame;
+        let [x, y] = self.warp.shown_at([place[0] * fw, place[1] * fh])?;
+        let [x, y] = turn([x / fw, y / fh], self.turns);
+        let photo = [x * self.size[0], y * self.size[1]];
+        let [x, y] = self.placed.canvas_to_output(self.placed.canvas.photo_to_canvas(photo));
+        Some([x + self.left, y])
+    }
+
+    /// What is under a point in output pixels, which may be outside the photo.
+    pub fn place(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [x, y] = self.placed.to_photo([if x >= self.left { x - self.left } else { x }, y]);
+        let [x, y] = turn([x / self.size[0], y / self.size[1]], 4 - self.turns % 4);
+        let [fw, fh] = self.frame;
+        let [x, y] = self.warp.to_source([x * fw, y * fh]);
+        [x / fw, y / fh]
+    }
+
+    /// Turns a difference between two places into lengths.
+    pub fn unit(&self) -> [f32; 2] {
+        let half = self.frame[0].hypot(self.frame[1]) / 2.0;
+        self.frame.map(|v| v / half)
+    }
+
+    /// How many output pixels a length covers around a place.
+    pub fn pixels(&self, place: [f32; 2], length: f32) -> Option<f32> {
+        let step = 0.004;
+        let [ux, uy] = self.unit();
+        let ends = [[step / ux, 0.0], [0.0, step / uy]].map(|[x, y]| {
+            let a = self.on_screen([place[0] - x, place[1] - y])?;
+            let b = self.on_screen([place[0] + x, place[1] + y])?;
+            Some((b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * step))
+        });
+        Some((ends[0]? * ends[1]?).sqrt() * length)
+    }
 }
 
 /// Space between two pictures side by side, in interface units.
@@ -171,7 +223,8 @@ impl Model {
 
     /// Zooms smoothly about the pointer. Zooming right out returns to fit.
     pub fn zoom_by(&mut self, factor: f32) {
-        if !self.screen.shows_photo() || self.browse.is_some() || !matches!(self.tool, Tool::None) {
+        let fixed = matches!(self.tool, Tool::Crop(_) | Tool::Guide(_));
+        if !self.screen.shows_photo() || self.browse.is_some() || fixed {
             return;
         }
         let Some(fit) = self.fit_zoom() else { return };
@@ -197,7 +250,10 @@ impl Model {
             return;
         }
         self.finish_drag();
-        self.tool = Tool::None;
+        // Masks and spots stay open, to see what they do.
+        if !self.is_retouching() {
+            self.tool = Tool::None;
+        }
         self.browse = None;
         self.compare = if self.compare == compare { Compare::Nothing } else { compare };
         self.keep_in_view();
@@ -216,6 +272,20 @@ impl Model {
             self.say("This photo is now the reference. Move to another one to match it.");
             self.actions.push(super::Action::ViewChanged);
         }
+    }
+
+    /// Where things are on screen right now. Only known while a tool needs it.
+    pub(super) fn lay(&self) -> Option<Lay<'_>> {
+        let (placed, (w, h), (fw, fh)) = (self.placement()?, self.photo_size()?, self.frame?);
+        let turns = self.now()?.turns;
+        let [size, frame] = [[w as f32, h as f32], [fw as f32, fh as f32]];
+        Some(Lay { placed, size, frame, turns, warp: self.warp.as_ref()?, left: self.pane_left() })
+    }
+
+    /// How much closer the photo is than when it fits the window.
+    pub(super) fn closeness(&self) -> f32 {
+        let fit = self.fit_zoom().unwrap_or(1.0);
+        self.zoom.map_or(1.0, |zoom| zoom / fit)
     }
 
     /// A point in the photo being edited, in pixels of the corrected photo.
@@ -269,28 +339,14 @@ impl Model {
 
     /// From output pixels to fractions of the photo as it was taken.
     fn guide_point(&self, at: [f32; 2]) -> Option<[f32; 2]> {
-        let (placed, (w, h), warp) = (self.placement()?, self.photo_size()?, self.warp.as_ref()?);
-        let (fw, fh) = self.frame?;
-        let [x, y] = placed.to_photo(self.in_pane(at));
-        let turns = self.settings().turns;
-        let [x, y] = turn([x / w as f32, y / h as f32], 4 - turns % 4);
-        let [x, y] = warp.to_source([x * fw as f32, y * fh as f32]);
-        Some([x / fw as f32, y / fh as f32].map(|v| v.clamp(0.0, 1.0)))
+        Some(self.lay()?.place(at).map(|v| v.clamp(0.0, 1.0)))
     }
 
     /// Lines to draw over the photo, in interface units.
     pub fn guide_lines(&self) -> Vec<[f32; 4]> {
         let Tool::Guide(drawing) = &self.tool else { return Vec::new() };
-        let settings = self.settings();
-        let place = |[x, y]: [f32; 2]| -> Option<[f32; 2]> {
-            let (placed, (w, h)) = (self.placement()?, self.photo_size()?);
-            let (fw, fh) = self.frame?;
-            let [x, y] = self.warp.as_ref()?.shown_at([x * fw as f32, y * fh as f32]);
-            let [x, y] = turn([x / fw as f32, y / fh as f32], settings.turns);
-            let on_canvas = placed.canvas.photo_to_canvas([x * w as f32, y * h as f32]);
-            let [x, y] = placed.canvas_to_output(on_canvas);
-            Some([(x + self.pane_left()) / self.scale, y / self.scale])
-        };
+        let (Some(lay), Some(settings)) = (self.lay(), self.now()) else { return Vec::new() };
+        let place = |at: [f32; 2]| Some(lay.on_screen(at)?.map(|v| v / self.scale));
         let lines = settings.upright.guides.iter().chain(drawing);
         lines
             .filter_map(|l| {

@@ -29,6 +29,25 @@ impl LensCurve {
         std::array::from_fn(|c| self.0[i][c] + (self.0[i + 1][c] - self.0[i][c]) * f)
     }
 
+    /// How far from the centre light is shown that landed at a distance from it.
+    fn shown_radius(&self, landed: f32) -> f32 {
+        let mut before = [0.0, 0.0];
+        for i in 1..LENS_STEPS {
+            let radius = i as f32 / (LENS_STEPS - 1) as f32 * LENS_REACH;
+            let now = radius * self.0[i][1];
+            if now >= landed {
+                let along = (landed - before[1]) / (now - before[1]);
+                return before[0] + (radius - before[0]) * along;
+            }
+            // A strong correction never shows the outermost parts.
+            if now <= before[1] {
+                break;
+            }
+            before = [radius, now];
+        }
+        landed * before[0] / before[1].max(1e-6)
+    }
+
     /// Adds the manual sliders on top of a profile, if there is one.
     pub fn build(settings: &Settings, profile: Option<&LensCurve>) -> Option<Self> {
         let profile = profile.filter(|_| settings.lens_corrections || settings.remove_fringes);
@@ -59,6 +78,16 @@ type Mat3 = [[f64; 3]; 3];
 
 fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..3).map(|k| a[r][k] * b[k][c]).sum()))
+}
+
+fn inverse(m: &Mat3) -> Option<Mat3> {
+    let minor = |r: usize, c: usize| {
+        let ([r1, r2], [c1, c2]) = ([(r + 1) % 3, (r + 2) % 3], [(c + 1) % 3, (c + 2) % 3]);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let whole: f64 = (0..3).map(|c| m[0][c] * minor(0, c)).sum();
+    let turned = std::array::from_fn(|r| std::array::from_fn(|c| minor(c, r) / whole));
+    (whole.abs() > 1e-9).then_some(turned)
 }
 
 fn project(m: &Mat3, [x, y]: [f64; 2]) -> Option<[f64; 2]> {
@@ -211,15 +240,18 @@ impl Warp {
         ]
     }
 
-    /// From pixels of the original photo to pixels of the corrected one, for
-    /// corrections as gentle as a lens needs.
-    pub fn shown_at(&self, source: [f32; 2]) -> [f32; 2] {
-        let mut at = source;
-        for _ in 0..30 {
-            let landed = self.to_source(at);
-            at = [at[0] + source[0] - landed[0], at[1] + source[1] - landed[1]];
-        }
-        at
+    /// From pixels of the original photo to pixels of the corrected one. Nothing
+    /// if a strong perspective put the place behind the camera.
+    pub fn shown_at(&self, [x, y]: [f32; 2]) -> Option<[f32; 2]> {
+        let landed =
+            [f64::from(x) / self.unit - self.half[0], f64::from(y) / self.unit - self.half[1]];
+        let far = landed[0].hypot(landed[1]) as f32;
+        let ratio = match &self.lens {
+            Some(lens) if far > 1e-6 => f64::from(lens.shown_radius(far) / far),
+            _ => 1.0,
+        };
+        let [x, y] = project(&inverse(&self.matrix)?, landed.map(|v| v * ratio))?;
+        Some([((x + self.half[0]) * self.unit) as f32, ((y + self.half[1]) * self.unit) as f32])
     }
 
     /// From pixels of the corrected photo, before the lens, given an affine map
@@ -331,12 +363,27 @@ mod tests {
     }
 
     #[test]
-    fn a_lens_correction_can_be_followed_backwards() {
-        let settings = Settings { distortion: 30.0, ..Settings::untouched() };
-        let warp = Warp::new(&settings, (6000, 4000), None, None);
-        for source in [[3000.0, 2000.0], [700.0, 3500.0], [5600.0, 300.0]] {
-            let back = warp.to_source(warp.shown_at(source));
-            assert!((0..2).all(|i| (back[i] - source[i]).abs() < 0.1), "{source:?} {back:?}");
+    fn corrections_can_be_followed_backwards() {
+        let measured = Upright {
+            mode: UprightMode::Full,
+            angles: Some([14.0, -9.0, 3.0]),
+            guides: Vec::new(),
+        };
+        for settings in [
+            Settings { distortion: 30.0, ..Settings::untouched() },
+            Settings { perspective_vertical: -70.0, perspective_x: 20.0, ..Default::default() },
+            Settings { upright: measured, distortion: -40.0, ..Default::default() },
+        ] {
+            let warp = Warp::new(&settings, SIZE, None, Some(&barrel()));
+            for source in [[3000.0, 2000.0], [700.0, 3500.0], [5000.0, 600.0]] {
+                let back = warp.to_source(warp.shown_at(source).unwrap());
+                assert!((0..2).all(|i| (back[i] - source[i]).abs() < 0.2), "{source:?} {back:?}");
+            }
         }
+        // Places outside the photo still have somewhere to go.
+        let warp =
+            Warp::new(&Settings { distortion: 100.0, ..Default::default() }, SIZE, None, None);
+        let [x, y] = warp.shown_at([-1500.0, 2000.0]).unwrap();
+        assert!(x < -100.0 && (y - 2000.0).abs() < 1.0, "{x} {y}");
     }
 }

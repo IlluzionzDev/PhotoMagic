@@ -6,12 +6,13 @@ import { Browse, LeftPanel, PresetRow, StepRow } from "left.slint";
 import {
     Column, Details, Fact, FilterBar, Filters, Importing, RowKind, SourceRow, Sources, Tag, ValueRow,
 } from "library.slint";
+import { Knob, MaskRow, PartRow, PhotoMarks, Retouch } from "retouch.slint";
 import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow } from "dialogs.slint";
 
 export {
     Adjust, Browse, Column, Commands, Details, Dialog, Dialogs, Fact, Filters, Frame, GroupRow, Handle,
-    Importing, ItemRow, Keys, PresetRow, RowKind, Rows, RuleRow, SectionRow, ShortcutRow, SliderRow,
-    SourceRow, Sources, StepRow, Swatch, Tag, Theme, ValueRow,
+    Importing, ItemRow, Keys, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow,
+    SectionRow, ShortcutRow, SliderRow, SourceRow, Sources, StepRow, Swatch, Tag, Theme, ValueRow,
 }
 
 // The name under a picture to choose from.
@@ -69,6 +70,7 @@ component PhotoArea inherits Rectangle {
             commands: Stage.guide-path;
         }
     }
+    if Retouch.tool > 0: PhotoMarks { pointed: touch.has-hover || touch.pressed; }
     for tile in Stage.tiles: Text {
         x: tile.x;
         y: tile.y;
@@ -90,7 +92,7 @@ component PhotoArea inherits Rectangle {
         info := Text { text: Stage.info; color: #e8e8e8; font-size: Theme.body; }
     }
     if Stage.right-name != "": PictureName { x: Stage.right-from + 10px; text: Stage.right-name; }
-    TouchArea {
+    touch := TouchArea {
         mouse-cursor: Stage.pointer == 1 ? MouseCursor.crosshair
             : Stage.pointer == 2 ? MouseCursor.grab
             : Stage.pointer == 3 ? MouseCursor.move
@@ -192,6 +194,7 @@ export component App inherits Window {
                 event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt, event.repeat)
                 ? accept : reject
         }
+        key-released(event) => { Keys.released(event.text); reject }
 
         VerticalLayout {
             Rectangle {

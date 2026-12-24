@@ -122,6 +122,24 @@ commands! {
     AutoTone "Photo" "Auto Tone" ["Cmd+U"];
     BlackAndWhite "Photo" "Black and White" ["V"];
     PickColour "Photo" "Pick a Colour to Change" [];
+    Heal "Retouch" "Heal, Clone and Red Eye" ["Q"];
+    OtherSource "Retouch" "Another Source for This Spot" ["/"] Develop;
+    ShowDust "Retouch" "Show Dust" ["A"] Develop;
+    Masks "Retouch" "Masks" ["Shift+W"];
+    BrushMask "Retouch" "New Brush Mask" ["K"] Develop;
+    LinearMask "Retouch" "New Linear Gradient" ["M"] Develop;
+    RadialMask "Retouch" "New Radial Gradient" ["Shift+M"] Develop;
+    LuminanceMask "Retouch" "New Luminance Range" ["Shift+Q"] Develop;
+    ColourMask "Retouch" "New Colour Range" ["Shift+J"] Develop;
+    InvertMask "Retouch" "Invert Mask" ["'"] Develop;
+    ShowMask "Retouch" "Show What the Mask Covers" ["O"] Develop;
+    MaskColour "Retouch" "Next Way to Show the Mask" ["Shift+O"] Develop;
+    Handles "Retouch" "Hide or Show Handles" ["H"] Develop;
+    LargerBrush "Retouch" "Larger Brush" ["]"] Develop;
+    SmallerBrush "Retouch" "Smaller Brush" ["["] Develop;
+    SofterBrush "Retouch" "Softer Brush" ["Shift+]"] Develop;
+    HarderBrush "Retouch" "Harder Brush" ["Shift+["] Develop;
+    DeleteSelected "Retouch" "Delete Spot or Shape" ["Backspace", "Delete"] Develop;
     GuidedUpright "Photo" "Draw Upright Lines" ["Shift+T"];
     RotateLeft "Photo" "Rotate Left" ["Cmd+["];
     RotateRight "Photo" "Rotate Right" ["Cmd+]"];
@@ -220,6 +238,11 @@ impl Command {
                 | Self::DecreaseMore
                 | Self::LargerThumbnails
                 | Self::SmallerThumbnails
+                | Self::OtherSource
+                | Self::LargerBrush
+                | Self::SmallerBrush
+                | Self::SofterBrush
+                | Self::HarderBrush
         )
     }
 
