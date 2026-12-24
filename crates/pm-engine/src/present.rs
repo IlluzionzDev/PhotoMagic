@@ -48,6 +48,57 @@ pub fn choose_surface(
     find(wgpu::SurfaceColorSpaces::SRGB).map(|f| (f, Space::Srgb, DisplaySpace::Srgb))
 }
 
+/// What the window has to be set to for highlights brighter than white, if it can.
+/// The rest of the screen then looks as before.
+pub fn choose_bright_surface(
+    capabilities: &wgpu::SurfaceCapabilities,
+    display: DisplaySpace,
+) -> Option<(wgpu::TextureFormat, Space)> {
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let spaces = capabilities.format_capabilities.iter().find(|c| c.format == format)?;
+    let (wanted, space) = match display {
+        DisplaySpace::DisplayP3 => {
+            (wgpu::SurfaceColorSpaces::EXTENDED_DISPLAY_P3, Space::ExtendedDisplayP3)
+        }
+        DisplaySpace::Srgb => {
+            (wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR, Space::ExtendedSrgbLinear)
+        }
+    };
+    spaces.color_spaces.contains(wanted).then_some((format, space))
+}
+
+/// How much brighter than white a screen can be, in stops.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenRange {
+    /// At this moment. It changes with the brightness that the user sets.
+    pub now: f32,
+    /// At best.
+    pub most: f32,
+    /// The number for white in a window that takes light rather than encoded
+    /// colours, where 1 is 80 nits.
+    pub white: f32,
+}
+
+impl ScreenRange {
+    pub fn of(screen: &wgpu::DisplayHdrInfo) -> Self {
+        let stops = |v: Option<f32>| v.filter(|v| *v > 1.0).map_or(0.0, f32::log2);
+        if let Some(headroom) = screen.headroom {
+            let [now, most] = [headroom.current, headroom.potential].map(stops);
+            return Self { now, most: most.max(now), white: 1.0 };
+        }
+        let is_on = screen.coarse.and_then(|c| c.high_dynamic_range) == Some(true);
+        let light = screen.luminance.filter(|_| is_on);
+        let Some((most, white)) = light.and_then(|l| l.max_nits.zip(l.sdr_white_nits)) else {
+            return Self { white: 1.0, ..Self::default() };
+        };
+        if white <= 0.0 {
+            return Self { white: 1.0, ..Self::default() };
+        }
+        let range = stops(Some(most / white));
+        Self { now: range, most: range, white: white / 80.0 }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
@@ -59,6 +110,8 @@ struct Params {
     /// Steps along each side of the proof's table, or 0 without one, and whether
     /// to mark what does not fit.
     proof: [f32; 4],
+    /// The number for white if the window takes light, or 0.
+    light: [f32; 4],
 }
 
 /// Which clipped areas to mark on the photo.
@@ -94,36 +147,48 @@ pub struct Presenter {
     smooth: wgpu::Sampler,
     gpu: Gpu,
     display: DisplaySpace,
+    shader: wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
+    /// The number for white, if the window takes light and not encoded colours.
+    pub light: Option<f32>,
     params: wgpu::Buffer,
     /// Stands in for the strip when there is none.
     nothing: wgpu::Texture,
 }
 
+fn pipeline(
+    gpu: &Gpu,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("present"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Presenter {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, display: DisplaySpace) -> Self {
         let shader = gpu.shader("present", include_str!("shaders/present.wgsl"));
-        let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("present"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = pipeline(gpu, &shader, format);
         Self {
             surround: 0.115,
             proof: None,
@@ -136,9 +201,20 @@ impl Presenter {
             }),
             params: gpu.uniform(&Params::zeroed()),
             nothing: gpu.photo_target((1, 1)),
+            shader,
+            format,
+            light: None,
             pipeline,
             display,
             gpu: gpu.clone(),
+        }
+    }
+
+    /// For when the window is set up in another way.
+    pub fn set_format(&mut self, format: wgpu::TextureFormat) {
+        if format != self.format {
+            self.pipeline = pipeline(&self.gpu, &self.shader, format);
+            self.format = format;
         }
     }
 
@@ -175,6 +251,7 @@ impl Presenter {
                     Some(_) => [output::STEPS as f32, self.mark_changes.into(), 0.0, 0.0],
                     None => [0.0; 4],
                 },
+                light: [self.light.unwrap_or(0.0), 0.0, 0.0, 0.0],
             }),
         );
         let strip = strip.map_or(&self.nothing, |s| s.texture).create_view(&Default::default());

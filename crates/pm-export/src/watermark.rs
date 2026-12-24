@@ -14,11 +14,17 @@ use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Format, Vector};
 
-use crate::picture::Picture;
+use crate::picture::{Picture, decode, encode};
 use crate::{ColourSpace, MarkKind, Watermark};
 
-/// Draws the mark. `space` is what the picture's numbers mean at this point.
-pub(crate) fn apply(picture: &mut Picture, mark: &Watermark, space: &ColourSpace) -> Result<()> {
+/// Draws the mark. `space` is what the picture's numbers mean at this point, and
+/// `peak` how much brighter than white the largest is.
+pub(crate) fn apply(
+    picture: &mut Picture,
+    mark: &Watermark,
+    space: &ColourSpace,
+    peak: f32,
+) -> Result<()> {
     let short = picture.width.min(picture.height) as f32;
     let width = (short * mark.size.clamp(1.0, 100.0) / 100.0).max(8.0);
     let mut drawn = match &mark.kind {
@@ -48,6 +54,12 @@ pub(crate) fn apply(picture: &mut Picture, mark: &Watermark, space: &ColourSpace
     let top = place(position / 3, picture.height, drawn.height());
     let opacity = mark.opacity.clamp(0.0, 100.0) / 100.0;
 
+    let levels: Vec<f32> = (0..=255u8)
+        .map(|v| match peak {
+            1.0 => f32::from(v) * 257.0,
+            _ => encode(decode(f32::from(v) / 255.0) / peak) * 65535.0,
+        })
+        .collect();
     let row = picture.width as usize * 3;
     picture.rgb.par_chunks_exact_mut(row).enumerate().for_each(|(y, line)| {
         let Ok(from_y) = u32::try_from(y as i64 - top) else { return };
@@ -62,7 +74,7 @@ pub(crate) fn apply(picture: &mut Picture, mark: &Watermark, space: &ColourSpace
             let Rgba([r, g, b, a]) = *drawn.get_pixel(from_x, from_y);
             let cover = f32::from(a) / 255.0 * opacity;
             for (v, m) in p.iter_mut().zip([r, g, b]) {
-                let mixed = f32::from(*v) * (1.0 - cover) + f32::from(m) * 257.0 * cover;
+                let mixed = f32::from(*v) * (1.0 - cover) + levels[usize::from(m)] * cover;
                 *v = mixed.round() as u16;
             }
         }
@@ -208,7 +220,7 @@ mod tests {
         };
         let mut picture = grey();
         // A computer without any font has nothing to draw with.
-        if apply(&mut picture, &mark, &ColourSpace::Srgb).is_err() {
+        if apply(&mut picture, &mark, &ColourSpace::Srgb, 1.0).is_err() {
             return;
         }
         let [left, top, right, bottom] = changed(&picture);
@@ -218,8 +230,13 @@ mod tests {
         assert!(picture.rgb.iter().any(|v| *v > 45_000), "light letters");
 
         let mut picture = grey();
-        apply(&mut picture, &Watermark { position: 0, dark: true, ..mark }, &ColourSpace::Srgb)
-            .unwrap();
+        apply(
+            &mut picture,
+            &Watermark { position: 0, dark: true, ..mark },
+            &ColourSpace::Srgb,
+            1.0,
+        )
+        .unwrap();
         let [left, top, ..] = changed(&picture);
         assert!(left < 40 && top < 60, "{left} {top}");
     }
@@ -239,7 +256,7 @@ mod tests {
             ..Default::default()
         };
         let mut picture = grey();
-        let result = apply(&mut picture, &mark, &ColourSpace::Srgb);
+        let result = apply(&mut picture, &mark, &ColourSpace::Srgb, 1.0);
         std::fs::remove_file(&path).unwrap();
         result.unwrap();
         let [left, top, right, bottom] = changed(&picture);
@@ -249,7 +266,7 @@ mod tests {
         assert_eq!(picture.rgb[at..at + 3], [65535, 0, 0]);
 
         let gone = Watermark { kind: MarkKind::Image("/no/such.png".into()), ..mark };
-        let error = apply(&mut picture, &gone, &ColourSpace::Srgb).unwrap_err();
+        let error = apply(&mut picture, &gone, &ColourSpace::Srgb, 1.0).unwrap_err();
         assert!(error.to_string().contains("such.png"));
     }
 }

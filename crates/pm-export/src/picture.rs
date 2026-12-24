@@ -10,6 +10,7 @@ use moxcms::{ColorProfile, DataColorSpace};
 use pm_engine::{Output, Still};
 use rayon::prelude::*;
 
+use crate::formats::gain::OFFSET;
 use crate::{ColourSpace, ExportOptions, Medium, Sharpen, Strength};
 
 /// With 16 bits for each colour, encoded like sRGB until it is converted.
@@ -47,12 +48,11 @@ pub(crate) fn resized(
     resize::Resizer::new().resize(&light, &mut small, &options)?;
     drop(light);
     let rgb = if deep {
-        let encode = |v: &[u8]| {
+        let number = |v: &[u8]| {
             let v = f32::from_ne_bytes(v.try_into().expect("four bytes")).clamp(0.0, 1.0);
-            let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-            (v * 65535.0).round() as u16
+            (encode(v) * 65535.0).round() as u16
         };
-        small.buffer().par_chunks_exact(4).map(encode).collect()
+        small.buffer().par_chunks_exact(4).map(number).collect()
     } else {
         let mut out = Image::new(width, height, PixelType::U16x3);
         encoding.backward_map(&small, &mut out)?;
@@ -66,8 +66,65 @@ fn as_image(picture: &Picture) -> Result<Image<'static>> {
     Ok(Image::from_vec_u8(picture.width, picture.height, bytes, PixelType::U16x3)?)
 }
 
+pub(crate) fn decode(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+pub(crate) fn encode(v: f32) -> f32 {
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// How much brighter than an ordinary picture each part may shine.
+pub struct Gain {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    /// What 255 means, in stops. 0 is no change.
+    pub(crate) most: f32,
+    pub(crate) map: Vec<u8>,
+}
+
+/// Compares two drawings of a photo, of which the second goes up to `peak` times
+/// white. `None` if there is nothing to gain. The map is no larger than they are.
+pub(crate) fn gain(
+    plain: &Picture,
+    bright: &Picture,
+    peak: f32,
+    (width, height): (u32, u32),
+) -> Option<Gain> {
+    let light = decoder();
+    let brightness = |p: &[u16], i: usize| -> f32 {
+        (0..3).map(|c| light[usize::from(p[i * 3 + c])] * BRIGHTNESS[c]).sum()
+    };
+    // The pixels that one of the map stands for.
+    let span = |i: u32, of: u32, all: u32| {
+        let edge = |i: u32| (u64::from(i) * u64::from(all) / u64::from(of)) as usize;
+        edge(i)..edge(i + 1).max(edge(i) + 1)
+    };
+    let row = |y: u32| -> Vec<f32> {
+        let rows = span(y, height, plain.height);
+        let one = |x: u32| {
+            let columns = span(x, width, plain.width);
+            let count = (rows.len() * columns.len()) as f32;
+            let of = |y: usize| y * plain.width as usize;
+            let all = rows.clone().flat_map(|y| columns.clone().map(move |x| of(y) + x));
+            let (a, b) = all.fold((0.0, 0.0), |(a, b), i| {
+                (a + brightness(&plain.rgb, i), b + brightness(&bright.rgb, i) * peak)
+            });
+            let stops = ((b / count + OFFSET) / (a / count + OFFSET)).log2();
+            stops.max(0.0)
+        };
+        (0..width).map(one).collect()
+    };
+    let stops: Vec<f32> = (0..height).into_par_iter().flat_map_iter(row).collect();
+    let most = stops.iter().copied().fold(0.0, f32::max);
+    if most < 0.05 {
+        return None;
+    }
+    let map = stops.iter().map(|v| (v / most * 255.0).round() as u8).collect();
+    Some(Gain { width, height, most, map })
+}
+
 fn decoder() -> Vec<f32> {
-    let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     (0..=u16::MAX).map(|v| decode(f32::from(v) / 65535.0)).collect()
 }
 

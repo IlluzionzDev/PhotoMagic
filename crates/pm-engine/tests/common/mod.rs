@@ -123,7 +123,8 @@ pub fn showing(
     let room = [area.0 as f32, area.1 as f32];
     let placement = Placement::fitted(photo.canvas(settings), room, margin as f32);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let scene = Scene { photo, settings, placement, space: DisplaySpace::Srgb, show };
+    let scene =
+        Scene { photo, settings, placement, space: DisplaySpace::Srgb, show, headroom: 0.0 };
     studio.stills.develop.render(&mut encoder, view, &scene, &target);
     gpu.queue.submit([encoder.finish()]);
     let value = |p: &[u8], i: usize| f16::from_le_bytes([p[i], p[i + 1]]).to_f32();

@@ -25,7 +25,7 @@ use pm_catalog::{
 use pm_edit::Settings;
 use pm_engine::{
     Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Proof,
-    ProofLook, Show, Strip, choose_surface, memory_in_use_mb,
+    ProofLook, ScreenRange, Show, Strip, choose_bright_surface, choose_surface, memory_in_use_mb,
 };
 use pm_export::{Exporter, Outcome};
 use pm_preset::PresetLibrary;
@@ -94,6 +94,13 @@ pub struct App {
     pub display: DisplaySpace,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// How the window is set up as a rule, and for photos with HDR.
+    ordinary: (wgpu::TextureFormat, wgpu::SurfaceColorSpace),
+    bright: Option<(wgpu::TextureFormat, wgpu::SurfaceColorSpace)>,
+    /// When the screen was last asked how bright it can be.
+    screen_asked: Instant,
+    /// It was said that this screen has no HDR.
+    told_no_hdr: bool,
     develop: Arc<Develop>,
     presenter: Presenter,
     histogram: HistogramReader,
@@ -201,6 +208,7 @@ impl App {
         let capabilities = surface.get_capabilities(&gpu.adapter);
         let (format, color_space, display) =
             choose_surface(&capabilities).context("the window has no usable colour format")?;
+        let bright = choose_bright_surface(&capabilities, display);
         let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -286,6 +294,10 @@ impl App {
         shelf::connect(&ui, &model, &app_panels.shelf);
         let mut app = Self {
             presenter: Presenter::new(&gpu, format, display),
+            ordinary: (format, color_space),
+            bright,
+            screen_asked: Instant::now(),
+            told_no_hdr: false,
             histogram: HistogramReader::new(&gpu),
             histogram_due: false,
             pictures: Pictures::new(&gpu, display),
@@ -583,6 +595,59 @@ impl App {
         self.proof_of = wanted;
     }
 
+    /// How much brighter than white the screen can be.
+    pub fn screen_range(&self) -> ScreenRange {
+        ScreenRange::of(&self.surface.display_hdr_info(&self.gpu.adapter))
+    }
+
+    /// Whether the window can show anything brighter than white.
+    pub fn is_bright(&self) -> bool {
+        Some((self.config.format, self.config.color_space)) == self.bright
+    }
+
+    /// Lets highlights shine while an HDR photo is open, as far as the screen can
+    /// right now. That depends on how bright the user has set it, so the screen is
+    /// asked again from time to time. Returns when.
+    fn follow_screen(&mut self) -> Option<Duration> {
+        const AGAIN: Duration = Duration::from_millis(200);
+        let wanted = self.model.borrow().wants_hdr();
+        if wanted
+            && self.is_bright()
+            && let Some(left) = AGAIN.checked_sub(self.screen_asked.elapsed())
+        {
+            return Some(left);
+        }
+        let screen = match self.bright.filter(|_| wanted) {
+            Some(_) => self.screen_range(),
+            None => ScreenRange::default(),
+        };
+        self.screen_asked = Instant::now();
+        let shines = screen.most > 0.1;
+        if wanted && !shines && !std::mem::replace(&mut self.told_no_hdr, true) {
+            self.say(
+                "This screen has no HDR, so the photo looks the same here. Exports have it.",
+                false,
+            );
+        }
+        let (format, space) = self.bright.filter(|_| shines).unwrap_or(self.ordinary);
+        if (format, space) != (self.config.format, self.config.color_space) {
+            (self.config.format, self.config.color_space) = (format, space);
+            self.surface.configure(&self.gpu.device, &self.config);
+            self.presenter.set_format(format);
+            self.model.borrow_mut().dirty = true;
+        }
+        let takes_light = space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear;
+        self.presenter.light = takes_light.then_some(screen.white);
+        let mut model = self.model.borrow_mut();
+        let headroom = if shines { screen.now } else { 0.0 };
+        if (headroom - model.headroom).abs() > 0.02 || (headroom == 0.0) != (model.headroom == 0.0)
+        {
+            model.headroom = headroom;
+            model.dirty = true;
+        }
+        shines.then_some(AGAIN)
+    }
+
     /// The photo area in physical window pixels.
     fn photo_rect(&self) -> [f32; 4] {
         let scale = self.window.scale_factor() as f32;
@@ -825,6 +890,7 @@ impl App {
         let detail_due = self.add_detail();
         let photo_due = self.let_photo_go();
         let sidecars_due = self.write_sidecars();
+        let screen_due = self.follow_screen();
         if let Some(histogram) = self.histogram.poll() {
             if self.model.borrow().screen.shows_photo() {
                 self.show_histogram(&histogram);
@@ -854,6 +920,7 @@ impl App {
             detail_due,
             photo_due,
             sidecars_due,
+            screen_due,
             more.then_some(Duration::ZERO),
             self.list_due(),
             status_ends.map(|t| t.saturating_duration_since(Instant::now())),
@@ -872,6 +939,13 @@ impl App {
         let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index, timeout: None });
     }
 
+    /// The largest number in the photo as drawn, where 1 is white. For the self-test.
+    pub fn brightest(&self) -> Result<f32> {
+        let pixels = self.gpu.read_texture(&self.photo_target)?;
+        let numbers = pixels.as_chunks::<2>().0.iter().map(|b| half::f16::from_le_bytes(*b));
+        Ok(numbers.map(half::f16::to_f32).fold(0.0, f32::max))
+    }
+
     /// Everything on screen as sRGB pixels, for the self-test.
     pub fn screenshot(&self) -> Result<image::RgbImage> {
         let size = (self.config.width, self.config.height);
@@ -881,6 +955,8 @@ impl App {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let mut presenter = Presenter::new(&self.gpu, format, self.display);
         presenter.surround = self.presenter.surround;
+        presenter.proof = self.presenter.proof.clone();
+        presenter.mark_changes = self.presenter.mark_changes;
         presenter.render(
             &mut encoder,
             &self.photo_target.create_view(&Default::default()),

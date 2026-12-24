@@ -27,7 +27,10 @@ pub use histogram::{Histogram, HistogramReader};
 pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use output::{Output, Proof, ProofLook};
 pub use photo::{Photo, PreviewImage};
-pub use present::{Clipping, DisplaySpace, Presenter, Strip, Warnings, choose_surface};
+pub use present::{
+    Clipping, DisplaySpace, Presenter, ScreenRange, Strip, Warnings, choose_bright_surface,
+    choose_surface,
+};
 pub use still::{Still, StillRenderer};
 pub use view::{Overlay, Scene, Show, View};
 

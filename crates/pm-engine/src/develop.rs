@@ -555,6 +555,7 @@ impl Develop {
             placement: Placement { canvas, zoom, origin },
             space: DisplaySpace::DisplayP3,
             show: Show::Probe,
+            headroom: 0.0,
         };
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.render(&mut encoder, &mut View::default(), &scene, &target);

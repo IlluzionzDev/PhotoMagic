@@ -253,9 +253,9 @@ export component App inherits Window {
                         visible: root.filter-bar;
                         height: root.filter-bar ? 36px + (Filters.has-columns ? 170px : 0px) : 0px;
                     }
-                    ProofBar {
+                    proof := ProofBar {
                         visible: root.proofing;
-                        height: root.proofing ? 36px : 0px;
+                        height: root.proofing ? proof.needed : 0px;
                     }
                     middle := PhotoArea { vertical-stretch: 1; }
                     strip := Rectangle {

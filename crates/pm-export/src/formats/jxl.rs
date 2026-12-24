@@ -13,7 +13,9 @@ pub(super) fn encode(pixels: &Pixels, extras: &Extras) -> Result<Vec<u8>> {
     let (width, height) = pixels.size();
     let (bytes, depth): (&[u8], _) = match pixels {
         Pixels::Eight(still) => (&still.rgb, BitDepth::Eight),
-        Pixels::Sixteen(picture) => (bytemuck::cast_slice(&picture.rgb), BitDepth::Sixteen),
+        Pixels::Sixteen(picture) | Pixels::Shining(picture, _) | Pixels::Bright(picture, _) => {
+            (bytemuck::cast_slice(&picture.rgb), BitDepth::Sixteen)
+        }
     };
     let options = EncoderOptions::new(width as usize, height as usize, ColorSpace::RGB, depth);
     let mut encoder = JxlSimpleEncoder::new(bytes, options);

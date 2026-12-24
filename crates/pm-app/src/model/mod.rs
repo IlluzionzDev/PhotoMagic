@@ -386,6 +386,9 @@ pub struct Model {
     pub exports: ExportList,
     pub proof: ProofView,
     pub proofing: bool,
+    /// How much brighter than white the photo may be drawn, in stops.
+    pub headroom: f32,
+    pub without_hdr: bool,
     pub import: ImportScreen,
 
     pub actions: Vec<Action>,
@@ -499,6 +502,8 @@ impl Model {
             exports: ExportList::default(),
             proof: ProofView::default(),
             proofing: false,
+            headroom: 0.0,
+            without_hdr: false,
             import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,

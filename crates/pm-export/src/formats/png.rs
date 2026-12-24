@@ -16,7 +16,7 @@ pub(super) fn encode(pixels: &Pixels, extras: &Extras) -> Result<Vec<u8>> {
     info.pixel_dims = Some(PixelDimensions { xppu: per_metre, yppu: per_metre, unit: Unit::Meter });
     let samples: Cow<'_, [u8]> = match pixels {
         Pixels::Eight(still) => Cow::Borrowed(&still.rgb),
-        Pixels::Sixteen(picture) => {
+        Pixels::Sixteen(picture) | Pixels::Shining(picture, _) | Pixels::Bright(picture, _) => {
             info.bit_depth = BitDepth::Sixteen;
             let mut bytes = vec![0u8; picture.rgb.len() * 2];
             let pairs = bytes.par_chunks_exact_mut(2).zip(&picture.rgb);

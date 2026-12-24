@@ -1,6 +1,7 @@
 //! One file for each kind of file.
 
 mod avif;
+pub(crate) mod gain;
 #[cfg(target_os = "macos")]
 mod heic;
 mod jpeg;
@@ -12,27 +13,31 @@ use anyhow::{Result, bail};
 use pm_engine::Still;
 
 use crate::exif::Details;
-use crate::picture::{Picture, rounded};
+use crate::picture::{Gain, Picture, rounded};
 use crate::{ColourSpace, ExportOptions, Format};
 
 /// The finished picture, with as many bits as the file needs.
 pub enum Pixels {
     Eight(Still),
     Sixteen(Picture),
+    /// An ordinary picture, and how much brighter each part may shine.
+    Shining(Picture, Gain),
+    /// All of its light. The largest number is this many times as bright as white.
+    Bright(Picture, f32),
 }
 
 impl Pixels {
     pub fn size(&self) -> (u32, u32) {
         match self {
             Self::Eight(p) => (p.width, p.height),
-            Self::Sixteen(p) => (p.width, p.height),
+            Self::Sixteen(p) | Self::Shining(p, _) | Self::Bright(p, _) => (p.width, p.height),
         }
     }
 
     fn into_eight(self) -> Still {
         match self {
             Self::Eight(p) => p,
-            Self::Sixteen(p) => rounded(&p),
+            Self::Sixteen(p) | Self::Shining(p, _) | Self::Bright(p, _) => rounded(&p),
         }
     }
 
@@ -43,12 +48,13 @@ impl Pixels {
                 height: p.height,
                 rgb: p.rgb.iter().map(|v| u16::from(*v) * 257).collect(),
             },
-            Self::Sixteen(p) => p,
+            Self::Sixteen(p) | Self::Shining(p, _) | Self::Bright(p, _) => p,
         }
     }
 }
 
 /// Everything about a file apart from its pixels.
+#[derive(Clone)]
 pub(crate) struct Extras {
     pub exif: Option<Vec<u8>>,
     pub xmp: Option<String>,
@@ -67,6 +73,10 @@ pub(crate) fn encode(
     let deep = options.is_deep();
     match options.format {
         Format::Jpeg => {
+            if let Pixels::Shining(picture, gain) = &pixels {
+                let still = rounded(picture);
+                return fitting(options, |quality| gain::encode(&still, gain, quality, extras));
+            }
             let still = pixels.into_eight();
             fitting(options, |quality| jpeg::encode(&still, quality, extras))
         }
@@ -79,8 +89,12 @@ pub(crate) fn encode(
         Format::JpegXl if deep => jxl::encode(&Pixels::Sixteen(pixels.into_sixteen()), extras),
         Format::JpegXl => jxl::encode(&Pixels::Eight(pixels.into_eight()), extras),
         Format::Avif => {
+            let spread = match &pixels {
+                Pixels::Bright(_, peak) => avif::Spread::Light(*peak),
+                _ => avif::Spread::Srgb,
+            };
             let picture = pixels.into_sixteen();
-            fitting(options, |quality| avif::encode(&picture, quality, extras))
+            fitting(options, |quality| avif::encode(&picture, quality, extras, spread))
         }
         #[cfg(target_os = "macos")]
         Format::Heic => {
@@ -128,7 +142,7 @@ mod tests {
     use pm_raw::{Capture, Finished, PhotoFile, PhotoInfo, Place, RawPhoto};
 
     use super::*;
-    use crate::{About, Metadata, Sharpen, Size, write};
+    use crate::{About, Metadata, Sharpen, Size, picture, write};
 
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 200;
@@ -279,6 +293,52 @@ mod tests {
             // 8 bits have been rounded with noise.
             assert!(most <= if deep { 0.01 } else { 1.01 }, "{most}");
             assert!(bytes.windows(4).any(|w| w == b"Exif"));
+        }
+    }
+
+    /// Twice as much light on the right half.
+    fn shining() -> Pixels {
+        let half = |c: &u16| {
+            (picture::encode(picture::decode(f32::from(*c) / 65535.0) / 2.0) * 65535.0) as u16
+        };
+        let plain = colours();
+        let mut bright = colours();
+        for (i, c) in bright.rgb.iter_mut().enumerate() {
+            if i as u32 / 3 % WIDTH < WIDTH / 2 {
+                *c = half(c);
+            }
+        }
+        let gain = picture::gain(&plain, &bright, 2.0, (WIDTH / 2, HEIGHT / 2)).unwrap();
+        assert!((gain.most - 1.0).abs() < 0.05, "{}", gain.most);
+        assert!(picture::gain(&plain, &plain, 1.0, (WIDTH / 2, HEIGHT / 2)).is_none());
+        Pixels::Shining(plain, gain)
+    }
+
+    #[test]
+    fn a_shining_jpeg_is_an_ordinary_one_with_a_map_behind_it() {
+        for details in [Metadata::All, Metadata::Nothing] {
+            let options = ExportOptions { quality: 98, hdr: true, details, ..Default::default() };
+            let pixels = shining();
+            let Pixels::Shining(_, Gain { most: most_gain, .. }) = pixels else { panic!() };
+            let file = write::encode(pixels, &info(), &about(), &options).unwrap();
+            let (most, average) = difference(&read(&file, "jpg", &format!("shining-{details:?}")));
+            assert!(most <= 5.0 && average <= 0.9, "{most} {average}");
+
+            let find = |text: &[u8]| file.windows(text.len()).position(|w| w == text).unwrap();
+            let number = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap());
+            assert_eq!(&file[20..24], b"AMPF");
+            // The index: 50 bytes, then 16 for each picture.
+            let index = find(b"MPF\0") + 4;
+            let [first, length, place] =
+                [index + 54, index + 70, index + 74].map(|at| number(at) as usize);
+            let map = &file[index + place..];
+            assert_eq!((first, map.len()), (file.len() - length, length));
+            assert!(file[..first].ends_with(&[0xFF, 0xD9]) && map.starts_with(&[0xFF, 0xD8]));
+            find(format!("Item:Length=\"{length}\"").as_bytes());
+            find(format!("hdrgm:GainMapMax=\"{most_gain:.6}\"").as_bytes());
+            let map = image::load_from_memory(map).unwrap().into_luma8();
+            assert_eq!(map.dimensions(), (WIDTH / 2, HEIGHT / 2));
+            assert!(map.get_pixel(20, 50).0[0] < 6 && map.get_pixel(140, 50).0[0] > 249);
         }
     }
 

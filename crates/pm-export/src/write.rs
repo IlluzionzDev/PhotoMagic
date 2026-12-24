@@ -45,6 +45,20 @@ pub fn draw(
     let canvas = photo.canvas(settings);
     let whole = (canvas.width as u32, canvas.height as u32);
     let size = options.size.of(whole, options.enlarge);
+    if options.hdr && options.format.has_hdr() && settings.hdr > 0.0 {
+        let peak = settings.hdr.exp2();
+        let bright = renderer.render_bright(photo, settings, space.drawn_in())?;
+        if options.format == Format::Avif {
+            return Ok(Pixels::Bright(bright, peak));
+        }
+        let plain = renderer.render_deep(photo, settings, space.drawn_in())?;
+        let half = |a: u32, b: u32| (a.min(b) / 2).max(1);
+        let map = (half(size.0, whole.0), half(size.1, whole.1));
+        return Ok(match picture::gain(&plain, &bright, peak, map) {
+            Some(gain) => Pixels::Shining(plain, gain),
+            None => Pixels::Sixteen(plain),
+        });
+    }
     // The engine's own rounding is what the screen shows, so nothing else is done
     // where nothing else is asked for.
     let plain = matches!(space, ColourSpace::Srgb | ColourSpace::DisplayP3)
@@ -69,7 +83,13 @@ pub fn encode(
     let space = options.colours();
     let pixels = match pixels {
         Pixels::Eight(still) => Pixels::Eight(still),
-        Pixels::Sixteen(picture) => Pixels::Sixteen(worked_on(picture, &space, options)?),
+        Pixels::Sixteen(picture) => Pixels::Sixteen(worked_on(picture, 1.0, &space, options)?),
+        Pixels::Shining(picture, gain) => {
+            Pixels::Shining(worked_on(picture, 1.0, &space, options)?, gain)
+        }
+        Pixels::Bright(picture, peak) => {
+            Pixels::Bright(worked_on(picture, peak, &space, options)?, peak)
+        }
     };
     let mut details = Details::new(info, about, options);
     details.size = pixels.size();
@@ -84,7 +104,13 @@ pub fn encode(
     formats::encode(pixels, &details, &extras, options)
 }
 
-fn worked_on(drawn: Picture, space: &ColourSpace, options: &ExportOptions) -> Result<Picture> {
+/// `peak` is what the largest number stands for, where 1 is white.
+fn worked_on(
+    drawn: Picture,
+    peak: f32,
+    space: &ColourSpace,
+    options: &ExportOptions,
+) -> Result<Picture> {
     let whole = (drawn.width, drawn.height);
     let size = options.size.of(whole, options.enlarge);
     let deep = options.is_deep() || options.format == Format::Avif;
@@ -93,7 +119,7 @@ fn worked_on(drawn: Picture, space: &ColourSpace, options: &ExportOptions) -> Re
         picture::sharpened(&mut picture, sharpen, options.resolution);
     }
     if let Some(mark) = &options.watermark {
-        watermark::apply(&mut picture, mark, space)?;
+        watermark::apply(&mut picture, mark, space, peak)?;
     }
     picture::convert(&mut picture, options)?;
     Ok(picture)

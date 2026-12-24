@@ -67,6 +67,15 @@ pub struct Scene<'a> {
     pub placement: Placement,
     pub space: DisplaySpace,
     pub show: Show,
+    /// How many stops brighter than white the screen or file can go.
+    pub headroom: f32,
+}
+
+impl Scene<'_> {
+    /// As far as the photo makes use of it.
+    fn headroom(&self) -> f32 {
+        self.headroom.min(self.settings.hdr).max(0.0)
+    }
 }
 
 /// The unfinished stages of one picture on screen. Letting go of it frees the
@@ -299,7 +308,8 @@ struct ToneParams {
     grading: [f32; 4],
     shadow_tint: f32,
     probe: u32,
-    pad: [f32; 2],
+    headroom: f32,
+    pad: f32,
 }
 
 #[repr(C)]
@@ -322,7 +332,7 @@ struct EffectsParams {
     sharper: f32,
     limit: f32,
     mask: u32,
-    pad: u32,
+    peak: f32,
 }
 
 impl NoiseParams {
@@ -452,7 +462,7 @@ impl Develop {
 
         let kelvin = settings.white_balance.unwrap_or_else(|| photo.as_shot()).kelvin;
         let look = self.looks.get(settings.profile.as_ref(), kelvin);
-        let tone = tone_params(photo, settings, &look, scene.show == Show::Probe);
+        let tone = tone_params(scene, &look);
         let curves = curves(settings, &look);
         let name = settings.profile.as_ref().map_or("", |p| p.name.as_str());
         let detail = noise.last().map_or(&[][..], bytes_of);
@@ -777,7 +787,8 @@ fn noise_layers(
     layers
 }
 
-fn tone_params(photo: &Photo, settings: &Settings, look: &GpuLook, probe: bool) -> ToneParams {
+fn tone_params(scene: &Scene<'_>, look: &GpuLook) -> ToneParams {
+    let Scene { photo, settings, .. } = *scene;
     let camera_to_work =
         look.camera_to_work.unwrap_or_else(|| color::camera_to_work(&photo.xyz_to_cam));
     let primaries = [settings.calibrate_red, settings.calibrate_green, settings.calibrate_blue];
@@ -856,8 +867,9 @@ fn tone_params(photo: &Photo, settings: &Settings, look: &GpuLook, probe: bool) 
         grades: grades.map(|g| grade(g, luma_look)),
         grading: [0.34 - balance_ends, 0.66 - balance_ends, blending, f32::from(u8::from(grading))],
         shadow_tint: unit(settings.calibrate_shadows),
-        probe: u32::from(probe),
-        pad: [0.0; 2],
+        probe: u32::from(scene.show == Show::Probe),
+        headroom: scene.headroom(),
+        pad: 0.0,
     }
 }
 
@@ -962,6 +974,6 @@ fn effects_params(
         sharper: if plan.locals.sharpens() { 1.2 * visible } else { 0.0 },
         limit,
         mask: plan.shown.unwrap_or_default(),
-        pad: 0,
+        peak: crate::curve::encode(scene.headroom().exp2()),
     }
 }

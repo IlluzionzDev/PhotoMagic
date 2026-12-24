@@ -210,6 +210,8 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     crop(app, folder)?;
     retouch::run(app, folder)?;
     export(app, folder)?;
+    soft_proof(app, folder)?;
+    hdr(app, folder)?;
     next_photo(app, folder)?;
     if part == "develop" {
         return Ok(());
@@ -674,6 +676,66 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
     let tiff = app.last_export.clone().context("nothing was exported")?;
     ensure!(tiff.extension().is_some_and(|e| e == "tif"), "the last one is not a TIFF");
     app.model.borrow_mut().exports.ticked.clear();
+    Ok(())
+}
+
+fn soft_proof(app: &mut App, folder: &Path) -> Result<()> {
+    command(app, Command::SoftProof)?;
+    let plain = app.screenshot()?;
+    let ui = app.ui.clone_strong();
+    let proofing = || ui.global::<ui::Proofing>();
+    // To the printer's profile that every Mac has, if this is one.
+    let printer = Path::new("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc");
+    if printer.exists() {
+        app.model.borrow_mut().proof.space = pm_export::ColourSpace::Profile(printer.into());
+        app.model.borrow_mut().dirty = true;
+        proofing().invoke_toggle_paper();
+    }
+    let start = Instant::now();
+    screenshot(app, folder, "29-proof")?;
+    println!("soft proof: {:.0} ms, screenshot included", start.elapsed().as_secs_f64() * 1000.0);
+    proofing().invoke_toggle_marks();
+    screenshot(app, folder, "29b-proof-marks")?;
+    ensure!(app.screenshot()? != plain, "the proof looks like the photo");
+    command(app, Command::SoftProof)?;
+    ensure!(!app.model.borrow().is_proofing(), "the proof did not close");
+    Ok(())
+}
+
+/// Pictures of the screen hold nothing brighter than white, so this looks at what
+/// is behind them too.
+fn hdr(app: &mut App, folder: &Path) -> Result<()> {
+    let plain = app.brightest()?;
+    let before = app.model.borrow().settings().hdr;
+    app.model.borrow_mut().edit("HDR", "", |s| s.hdr = 2.0);
+    settle(app)?;
+    // The screen takes a moment to make room.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        app.idle()?;
+        app.draw()?;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    screenshot(app, folder, "29c-hdr")?;
+    let headroom = app.model.borrow().headroom;
+    let bright = app.brightest()?;
+    let most = app.screen_range().most;
+    println!("HDR: the screen has room for {headroom:.2} stops now, {most:.2} at best");
+    println!("HDR: brightest {plain:.2}, now {bright:.2}");
+    ensure!(plain <= 1.0 && (bright > 1.0) == (headroom > 0.05), "HDR does not follow the screen");
+    ensure!(app.is_bright() == (most > 0.1), "the window is not set up for the screen");
+    if most > 0.1 {
+        // However bright the screen is set, see what would be drawn with more room.
+        app.model.borrow_mut().headroom = 1.0;
+        app.model.borrow_mut().dirty = true;
+        app.draw()?;
+        let bright = app.brightest()?;
+        println!("HDR: brightest {bright:.2} with room for one stop");
+        ensure!(bright > 1.05, "highlights do not shine");
+    }
+    app.model.borrow_mut().edit("HDR", "", |s| s.hdr = before);
+    settle(app)?;
+    ensure!(app.brightest()? <= 1.0, "HDR did not end");
     Ok(())
 }
 

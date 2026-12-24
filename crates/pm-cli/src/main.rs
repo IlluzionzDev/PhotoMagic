@@ -39,6 +39,7 @@ pm export <raw>... --to <folder>    export with the edits made in PhotoMagic
     --overwrite, --skip             if a file is there already, instead of a new name
     --no-metadata                   leave out all details
     --with-place                    include where it was taken
+    --hdr                           bright highlights for photos that have them, in jpeg and avif
     --settings <file>               use a preset or settings file instead of the saved edits
 pm render <raw> <out.png> [file]    a quick look with a preset or settings file, next to the
                                     camera's own version
@@ -159,6 +160,7 @@ fn export_all(args: &[String]) -> Result<()> {
             "--skip" => options.existing = Existing::Skip,
             "--no-metadata" => options.details = Metadata::Nothing,
             "--with-place" => options.without_place = false,
+            "--hdr" => options.hdr = true,
             "--settings" => preset = Some(preset_from(Path::new(value()?))?),
             other if other.starts_with("--") => bail!("unknown option {other}\n\n{HELP}"),
             _ => photos.push(PathBuf::from(arg)),
@@ -258,8 +260,14 @@ fn on_screen(
 ) -> Result<Still> {
     let target = gpu.photo_target(size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let scene =
-        Scene { photo, settings, placement, space: DisplaySpace::Srgb, show: Show::Picture };
+    let scene = Scene {
+        photo,
+        settings,
+        placement,
+        space: DisplaySpace::Srgb,
+        show: Show::Picture,
+        headroom: 0.0,
+    };
     develop.render(&mut encoder, &mut View::default(), &scene, &target);
     gpu.queue.submit([encoder.finish()]);
     let rgb = gpu
@@ -658,7 +666,14 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                 };
                 let space = DisplaySpace::DisplayP3;
                 let show = Show::Picture;
-                let scene = Scene { photo: &photo, settings: &settings, placement, space, show };
+                let scene = Scene {
+                    photo: &photo,
+                    settings: &settings,
+                    placement,
+                    space,
+                    show,
+                    headroom: 0.0,
+                };
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
                 develop.render(&mut encoder, &mut drawing, &scene, &target);
                 histogram.record(&mut encoder, &target_view, SCREEN);
@@ -804,7 +819,14 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                 };
                 let space = DisplaySpace::DisplayP3;
                 let show = Show::Picture;
-                let scene = Scene { photo: &photo, settings: &settings, placement, space, show };
+                let scene = Scene {
+                    photo: &photo,
+                    settings: &settings,
+                    placement,
+                    space,
+                    show,
+                    headroom: 0.0,
+                };
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
                 develop.render(&mut encoder, &mut drawing, &scene, &target);
                 histogram.record(&mut encoder, &target_view, SCREEN);

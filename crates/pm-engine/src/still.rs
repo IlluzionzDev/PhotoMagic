@@ -19,6 +19,7 @@ pub struct Still<T = u8> {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
     offset: [u32; 4],
+    peak: [f32; 4],
 }
 
 /// Large enough to be efficient, small enough not to hold up the window, which
@@ -57,7 +58,7 @@ impl StillRenderer {
     }
 
     pub fn render(&self, photo: &Photo, settings: &Settings, space: DisplaySpace) -> Result<Still> {
-        self.whole(photo, settings, space, Depth::Eight)
+        self.whole(photo, settings, space, Depth::Eight, 0.0)
     }
 
     /// The same with 16 bits, and without the noise that hides rounding to 8.
@@ -67,7 +68,18 @@ impl StillRenderer {
         settings: &Settings,
         space: DisplaySpace,
     ) -> Result<Still<u16>> {
-        self.whole(photo, settings, space, Depth::Sixteen)
+        self.whole(photo, settings, space, Depth::Sixteen, 0.0)
+    }
+
+    /// With highlights as bright as the photo's own limit for HDR. The largest
+    /// number stands for light that is `settings.hdr` stops brighter than white.
+    pub fn render_bright(
+        &self,
+        photo: &Photo,
+        settings: &Settings,
+        space: DisplaySpace,
+    ) -> Result<Still<u16>> {
+        self.whole(photo, settings, space, Depth::Sixteen, settings.hdr.max(0.0))
     }
 
     fn whole<T: Pod>(
@@ -76,6 +88,7 @@ impl StillRenderer {
         settings: &Settings,
         space: DisplaySpace,
         depth: Depth,
+        headroom: f32,
     ) -> Result<Still<T>> {
         let mut settings = settings.clone();
         photo.measure_upright(&mut settings);
@@ -92,7 +105,7 @@ impl StillRenderer {
                 let origin = [margin - left as f32, margin - top as f32];
                 let placement = Placement { canvas, zoom: 1.0, origin };
                 let show = Show::Picture;
-                let scene = Scene { photo, settings, placement, space, show };
+                let scene = Scene { photo, settings, placement, space, show, headroom };
                 let tile = self.tile(&mut view, &scene, [left, top], size, depth)?;
                 let tile: Vec<T> = bytemuck::pod_collect_to_vec(&tile);
                 let rows = tile.chunks_exact(size.0 as usize * 4);
@@ -126,7 +139,8 @@ impl StillRenderer {
         let side = |length: f32| ((length * zoom).round() as u32).max(1);
         let (width, height) = (side(canvas.width), side(canvas.height));
         let placement = Placement { canvas, zoom, origin: [MARGIN as f32; 2] };
-        let scene = Scene { photo, settings, placement, space, show: Show::Picture };
+        let show = Show::Picture;
+        let scene = Scene { photo, settings, placement, space, show, headroom: 0.0 };
         let rgba =
             self.tile(&mut View::default(), &scene, [0, 0], (width, height), Depth::Eight)?;
         let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -150,7 +164,10 @@ impl StillRenderer {
             self.gpu.texture("tile", size, 1, format, Use::STORAGE_BINDING | Use::COPY_SRC);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.develop.render(&mut encoder, view, scene, &target);
-        let params = self.gpu.uniform(&Params { offset: [offset[0], offset[1], MARGIN, 0] });
+        let params = self.gpu.uniform(&Params {
+            offset: [offset[0], offset[1], MARGIN, 0],
+            peak: [scene.headroom.exp2(), 0.0, 0.0, 0.0],
+        });
         let group = self.gpu.bind(
             &pipeline.get_bind_group_layout(0),
             &[

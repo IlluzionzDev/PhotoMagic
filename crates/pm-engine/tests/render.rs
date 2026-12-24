@@ -4,7 +4,7 @@ mod common;
 
 use common::{SIZE, difference, gradient, on_screen, photo_of, pixel, samples, studio};
 use pm_edit::{Crop, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance};
-use pm_engine::{Still, View};
+use pm_engine::{DisplaySpace, Still, View};
 use pm_raw::RawPhoto;
 
 #[test]
@@ -244,6 +244,10 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
         if matches!(slider, Slider::LensDistortion | Slider::LensVignetting) {
             continue;
         }
+        // And this one a screen with room above white.
+        if *slider == Slider::Hdr {
+            continue;
+        }
         let is_grey = format!("{slider:?}").starts_with("Grey");
         let (from, before) = if is_grey { (&grey, &before_grey) } else { (&ready, &before) };
         let (low, high) = slider.range();
@@ -455,4 +459,40 @@ fn auto_light_brings_a_dark_photo_up() {
     let (up, down) =
         (dark.auto_light(&Settings::default()), bright.auto_light(&Settings::default()));
     assert!(up.exposure > 1.0 && down.exposure < -0.2, "{} {}", up.exposure, down.exposure);
+}
+
+#[test]
+fn highlights_shine_only_where_there_is_room() {
+    let Some(studio) = studio() else { return };
+    let photo = studio.load(&photo_of(|x, _| [x as f32 / SIZE.0 as f32 * 1.1; 3], 0));
+    let plain = Settings::default();
+    let hdr = Settings { hdr: 2.0, ..Default::default() };
+    // Everywhere else it is the photo it was.
+    assert!(difference(&studio.still(&photo, &plain), &studio.still(&photo, &hdr)) < 0.01);
+
+    let deep = |settings: &Settings, bright: bool| {
+        let space = DisplaySpace::Srgb;
+        let still = if bright {
+            studio.stills.render_bright(&photo, settings, space).unwrap()
+        } else {
+            studio.stills.render_deep(&photo, settings, space).unwrap()
+        };
+        let peak = if bright { settings.hdr.exp2() } else { 1.0 };
+        let row = still.width as usize * 3 * 200;
+        let light = |v: u16| {
+            let v = f32::from(v) / 65535.0;
+            peak * if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        still.rgb[row..][..still.width as usize * 3].chunks(3).map(|p| light(p[1])).collect()
+    };
+    let (dark, bright): (Vec<f32>, Vec<f32>) = (deep(&plain, false), deep(&hdr, true));
+    assert_eq!(deep(&plain, true), dark, "no HDR, no difference");
+    for (x, (a, b)) in dark.iter().zip(&bright).enumerate() {
+        // Up to the middle tones nothing changes.
+        assert!(*a > 0.4 || (a - b).abs() < 0.004, "{x}: {a} {b}");
+        assert!(b - a > -0.004 && *b < 4.0, "{x}: {a} {b}");
+    }
+    assert!(bright.windows(2).all(|w| w[1] > w[0] - 0.02), "brighter light stays brighter");
+    let most = bright.iter().copied().fold(0.0, f32::max);
+    assert!((1.8..4.0).contains(&most), "{most}");
 }

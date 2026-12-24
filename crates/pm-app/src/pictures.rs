@@ -84,7 +84,8 @@ impl Pictures {
         self.views[1] = View::default();
         let show = model.show_as();
         let settings = &model.shown();
-        let scene = Scene { photo, settings, placement, space: self.space, show };
+        let headroom = model.headroom;
+        let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
         develop.render(encoder, &mut self.views[0], &scene, target);
     }
 
@@ -111,15 +112,16 @@ impl Pictures {
             self.panes.get_or_insert_with(|| [gpu.photo_target(size), gpu.photo_target(size)]);
         clear(encoder, target);
         let settings = &model.shown();
+        let headroom = model.headroom;
         let show = model.show_as();
-        let scene = Scene { photo, settings, placement, space: self.space, show };
+        let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
         develop.render(encoder, &mut self.views[0], &scene, &panes[0]);
         copy(encoder, &panes[0], target, [target.width() as i32 - size.0 as i32, 0]);
         if let Some((photo, settings)) = other {
             let settings = &settings;
             let placement = model.place(photo.canvas(settings));
             let show = Show::Picture;
-            let scene = Scene { photo, settings, placement, space: self.space, show };
+            let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
             develop.render(encoder, &mut self.views[1], &scene, &panes[1]);
             copy(encoder, &panes[1], target, [0, 0]);
         }
@@ -174,7 +176,8 @@ impl Pictures {
                 let area = [size.0 as f32, size.1 as f32];
                 let placement = Placement::fitted(canvas, area, 0.0);
                 let show = Show::Picture;
-                let scene = Scene { photo, settings, placement, space: self.space, show };
+                let scene =
+                    Scene { photo, settings, placement, space: self.space, show, headroom: 0.0 };
                 let tile = self.gpu.photo_target(size);
                 develop.render(encoder, &mut self.tile_view, &scene, &tile);
                 self.tiles.insert(choice.id.clone(), tile);

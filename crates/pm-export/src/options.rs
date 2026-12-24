@@ -72,7 +72,7 @@ impl Format {
 
     /// Whether it can hold brighter highlights for screens that show them.
     pub fn has_hdr(self) -> bool {
-        false
+        matches!(self, Self::Jpeg | Self::Avif)
     }
 
     /// Formats that name their colours rather than carrying a full profile.

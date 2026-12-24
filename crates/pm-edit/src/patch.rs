@@ -80,7 +80,9 @@ impl Group {
         match self {
             Self::Profile => &["profile", "monochrome"],
             Self::WhiteBalance => &["white_balance"],
-            Self::Light => &["exposure", "contrast", "highlights", "shadows", "whites", "blacks"],
+            Self::Light => {
+                &["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "hdr"]
+            }
             Self::Presence => &["texture", "clarity", "dehaze", "vibrance", "saturation"],
             Self::Curve => &[
                 "curve",

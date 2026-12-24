@@ -47,7 +47,7 @@ fn write(pixels: &Pixels, details: &Details<'_>, extras: &Extras, pack: bool) ->
                     }
                 }
             }
-            Pixels::Sixteen(picture) => {
+            Pixels::Sixteen(picture) | Pixels::Shining(picture, _) | Pixels::Bright(picture, _) => {
                 for line in picture.rgb.chunks_exact(row).skip(i * ROWS).take(ROWS) {
                     if pack {
                         differences(line, &mut bytes);

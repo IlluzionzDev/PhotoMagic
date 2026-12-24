@@ -157,7 +157,15 @@ impl Model {
             S::WhiteBalance => plain("White balance", &[L::Temperature, L::Tint]),
             S::Light => plain(
                 "Light",
-                &[L::Exposure, L::Contrast, L::Highlights, L::Shadows, L::Whites, L::Blacks],
+                &[
+                    L::Exposure,
+                    L::Contrast,
+                    L::Highlights,
+                    L::Shadows,
+                    L::Whites,
+                    L::Blacks,
+                    L::Hdr,
+                ],
             ),
             S::Presence => {
                 plain("Presence", &[L::Texture, L::Clarity, L::Dehaze, L::Vibrance, L::Saturation])

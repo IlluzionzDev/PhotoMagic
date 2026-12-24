@@ -32,7 +32,8 @@ struct Params {
     grading: vec4f,         // centre of shadows, of highlights, softness, 1 = on
     shadow_tint: f32,
     probe: u32,             // 1 = report the colour for picking instead
-    pad: vec2f,
+    headroom: f32,          // stops above white that highlights may reach
+    pad: f32,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -203,6 +204,17 @@ fn shoulder(x: vec3f, contrast: f32) -> vec3f {
     return y / (y + k);
 }
 
+// How many stops brighter than white a highlight shines, where the screen can.
+// It starts where the shoulder begins to press highlights together, gives back
+// some of what that takes away, and never quite reaches the limit.
+fn shine(light: f32, contrast: f32) -> f32 {
+    let k = pow(MIDDLE_GREY, contrast) * (1.0 / MIDDLE_GREY - 1.0);
+    let pressed = log2(1.0 + pow(max(light, 0.0), contrast) / k);
+    let over = max(pressed - 1.0, 0.0);
+    let begun = over * over / (over + 1.0);
+    return p.headroom * (1.0 - exp(-begun / p.headroom));
+}
+
 fn own_curve(x: f32) -> f32 {
     // Evenly spaced in square roots, to be accurate in the shadows.
     let at = sqrt(clamp(x, 0.0, 1.0)) * 255.0;
@@ -326,6 +338,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
 
     let contrast = exp2(light.y * 0.6);
+    var glow = 0.0;
+    if p.headroom > 0.0 {
+        let bright = dot(rgb, p.luma_work.xyz) * exp2(ends.x + BASE_EXPOSURE - base);
+        glow = shine(bright, BASE_CONTRAST * contrast);
+    }
     if p.profile.w == 1.0 {
         rgb = p.work_to_look * camera_tone(rgb * exp2(ends.x), contrast);
     } else {
@@ -348,5 +365,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // Alpha is 0 outside the photo, and around 1 inside. How far it is from 1 tells
     // the next stage how much masks sharpen here.
     let sharper = 1.0 + 0.25 * clamp(mask.balance.w, -2.0, 2.0);
-    textureStore(output, id.xy, vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), inside * sharper));
+    rgb = clamp(rgb, vec3f(0.0), vec3f(1.0));
+    if glow > 0.0 { rgb = encode(decode(rgb) * exp2(glow)); }
+    textureStore(output, id.xy, vec4f(rgb, inside * sharper));
 }

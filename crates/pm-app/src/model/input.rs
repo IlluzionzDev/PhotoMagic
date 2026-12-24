@@ -836,6 +836,13 @@ impl Model {
             C::SideBySide => self.toggle_compare(Compare::SideBySide),
             C::Reference => self.toggle_reference(),
             C::SoftProof if develop => self.proofing = !self.proofing,
+            C::WithoutHdr => {
+                self.without_hdr = !self.without_hdr;
+                self.say(match self.without_hdr {
+                    true => "HDR photos are shown as on ordinary screens",
+                    false => "HDR photos shine again",
+                });
+            }
             C::Clipping if develop => {
                 let on = !(self.warnings.highlights || self.warnings.shadows);
                 self.warnings = Warnings { highlights: on, shadows: on, only: None };

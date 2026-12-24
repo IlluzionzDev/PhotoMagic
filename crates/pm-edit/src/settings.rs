@@ -114,6 +114,9 @@ pub struct Settings {
     pub shadows: f32,
     pub whites: f32,
     pub blacks: f32,
+    /// How many stops brighter than white the highlights may shine on screens
+    /// that can show it. 0 is an ordinary photo.
+    pub hdr: f32,
 
     pub texture: f32,
     pub clarity: f32,
@@ -234,6 +237,7 @@ impl Settings {
             shadows: 0.0,
             whites: 0.0,
             blacks: 0.0,
+            hdr: 0.0,
             texture: 0.0,
             clarity: 0.0,
             dehaze: 0.0,
@@ -511,6 +515,7 @@ sliders! {
     Shadows "Shadows" -100.0 100.0 [shadows];
     Whites "Whites" -100.0 100.0 [whites];
     Blacks "Blacks" -100.0 100.0 [blacks];
+    Hdr "HDR" 0.0 4.0 [hdr];
     Texture "Texture" -100.0 100.0 [texture];
     Clarity "Clarity" -100.0 100.0 [clarity];
     Dehaze "Dehaze" -100.0 100.0 [dehaze];
@@ -641,7 +646,7 @@ impl Slider {
     fn decimals(self) -> i32 {
         match self {
             Self::Exposure => 2,
-            Self::SharpenRadius | Self::PerspectiveRotate => 1,
+            Self::SharpenRadius | Self::PerspectiveRotate | Self::Hdr => 1,
             _ => 0,
         }
     }
@@ -650,7 +655,7 @@ impl Slider {
     pub fn step(self) -> f32 {
         match self {
             Self::Temperature => 50.0,
-            Self::Exposure | Self::SharpenRadius | Self::PerspectiveRotate => 0.1,
+            Self::Exposure | Self::SharpenRadius | Self::PerspectiveRotate | Self::Hdr => 0.1,
             _ => 1.0,
         }
     }

@@ -6,7 +6,7 @@ use pm_engine::Still;
 use super::Extras;
 
 /// What a block of XMP in a JPEG starts with.
-const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+pub(super) const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
 /// The most that fits in one block, whose length has 16 bits.
 const LONGEST_BLOCK: usize = 65_533;
@@ -28,14 +28,19 @@ pub(super) fn encode(still: &Still, quality: u8, extras: &Extras) -> Result<Vec<
     }
 }
 
-/// Puts blocks after the ones a JPEG starts with (its header and EXIF). Those too
-/// long to fit are left out.
-pub(super) fn with_blocks(jpeg: Vec<u8>, blocks: &[(u8, Vec<u8>)]) -> Result<Vec<u8>> {
+/// Where the blocks that a JPEG starts with (its header, EXIF and XMP) end.
+pub(super) fn after_headers(jpeg: &[u8]) -> Result<usize> {
     let mut at = 2;
     while let Some([0xFF, 0xE0 | 0xE1, high, low]) = jpeg.get(at..at + 4) {
         at += 2 + usize::from(u16::from_be_bytes([*high, *low]));
     }
     ensure!(jpeg.starts_with(&[0xFF, 0xD8]) && at <= jpeg.len(), "not a JPEG");
+    Ok(at)
+}
+
+/// Puts blocks after those. Any too long to fit are left out.
+pub(super) fn with_blocks(jpeg: Vec<u8>, blocks: &[(u8, Vec<u8>)]) -> Result<Vec<u8>> {
+    let at = after_headers(&jpeg)?;
     let mut out = Vec::with_capacity(jpeg.len() + 4096);
     out.extend(&jpeg[..at]);
     for (marker, block) in blocks.iter().filter(|(_, b)| b.len() <= LONGEST_BLOCK) {

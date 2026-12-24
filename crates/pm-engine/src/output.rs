@@ -155,6 +155,7 @@ pub struct ProofLook {
 }
 
 /// A table for the screen: what each colour becomes, and by how much it changes.
+#[derive(Clone)]
 pub struct Proof {
     pub(crate) table: wgpu::TextureView,
 }

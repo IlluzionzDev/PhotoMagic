@@ -19,40 +19,70 @@ export global Proofing {
     callback close;
 }
 
+component Ticks inherits HorizontalLayout {
+    spacing: 12px;
+    Tick { text: "Mark lost colours"; on: Proofing.marks; toggled => { Proofing.toggle-marks(); } }
+    if Proofing.has-intent: Tick {
+        text: "Paper and ink";
+        on: Proofing.paper;
+        toggled => { Proofing.toggle-paper(); }
+    }
+}
+
+component ForExport inherits TextButton {
+    text: Proofing.for-export ? "Used for export" : "Use for export";
+    enabled: !Proofing.for-export;
+    clicked => { Proofing.use-for-export(); }
+}
+
 export component ProofBar inherits Rectangle {
+    // In a small window it takes two rows.
+    property <bool> narrow: self.width < (Proofing.has-intent ? 810px : 580px);
+    out property <length> needed: narrow ? 66px : 36px;
     background: Theme.panel;
     clip: true;
+    // With a width of their own, the rows cannot push the panels aside.
     HorizontalLayout {
+        y: 0px;
+        width: root.width;
+        height: 36px;
         padding-left: 14px;
         padding-right: 8px;
         padding-top: 5px;
         padding-bottom: 5px;
         spacing: 12px;
-        Text { text: "Soft proof"; color: Theme.quiet; vertical-alignment: center; }
+        if !root.narrow: Text {
+            text: "Soft proof";
+            color: Theme.quiet;
+            vertical-alignment: center;
+        }
         Choice {
-            width: 170px;
+            min-width: 90px;
+            max-width: 170px;
+            preferred-width: 170px;
             model: Proofing.spaces;
             current: Proofing.space;
             chosen(index) => { Proofing.choose-space(index); }
         }
         if Proofing.has-intent: Choice {
-            width: 130px;
+            width: 110px;
             model: ["Relative", "Perceptual"];
             current: Proofing.perceptual ? 1 : 0;
             chosen(index) => { Proofing.choose-intent(index); }
         }
-        Tick { text: "Mark lost colours"; on: Proofing.marks; toggled => { Proofing.toggle-marks(); } }
-        if Proofing.has-intent: Tick {
-            text: "Paper and ink";
-            on: Proofing.paper;
-            toggled => { Proofing.toggle-paper(); }
-        }
+        if !root.narrow: Ticks { }
         Rectangle { horizontal-stretch: 1; }
-        TextButton {
-            text: Proofing.for-export ? "Used for export" : "Use for export";
-            enabled: !Proofing.for-export;
-            clicked => { Proofing.use-for-export(); }
-        }
+        if !root.narrow: ForExport { }
         TextButton { text: "Done"; clicked => { Proofing.close(); } }
+    }
+    if root.narrow: HorizontalLayout {
+        y: 34px;
+        width: root.width;
+        height: 28px;
+        padding-left: 14px;
+        padding-right: 8px;
+        Ticks { }
+        Rectangle { horizontal-stretch: 1; }
+        ForExport { }
     }
 }

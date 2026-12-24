@@ -19,7 +19,7 @@ struct Params {
     sharper: f32,           // how much masks can sharpen, or 0 if none do
     limit: f32,             // how much dust has to stand out
     mask: u32,              // which one to show
-    pad: u32,
+    peak: f32,              // the brightest there can be; 1 is white
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -144,7 +144,7 @@ fn vignetted(rgb: vec3f, place: vec2f) -> vec3f {
     let soft = mix(0.02, 0.75, p.vignette.w);
     let w = smoothstep(middle - soft, middle + soft, d);
     let amount = p.vignette.x;
-    if amount > 0.0 { return mix(rgb, vec3f(1.0), amount * w * 0.85); }
+    if amount > 0.0 { return mix(rgb, max(rgb, vec3f(1.0)), amount * w * 0.85); }
     let y = dot(rgb, p.luma.xyz);
     let spared = p.vignette_highlights * smoothstep(0.55, 0.95, y);
     return rgb * (1.0 + amount * 0.9 * w * (1.0 - spared));
@@ -175,7 +175,7 @@ fn grained(rgb: vec3f, pixel: vec2f) -> vec3f {
     let at = (pixel - p.area.xy) / p.grain.y;
     var n = smooth_noise(at, 1u) + mix(0.2, 1.0, p.grain.z) * smooth_noise(at * 2.17 + 19.0, 2u);
     n /= 1.0 + 0.5 * p.grain.z;
-    let y = dot(rgb, p.luma.xyz);
+    let y = min(dot(rgb, p.luma.xyz), 1.0);
     let room = mix(0.35, 1.0, 4.0 * y * (1.0 - y));
     // Grain finer than a screen pixel averages out.
     let visible = min(p.grain.y, 1.0);
@@ -213,9 +213,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         rgb = vignetted(rgb, (pixel - p.area.xy) / (p.area.zw - p.area.xy));
     }
     if p.grain.x > 0.0 { rgb = grained(rgb, pixel); }
-    rgb = clamp(rgb, vec3f(0.0), vec3f(1.0));
+    rgb = clamp(rgb, vec3f(0.0), vec3f(p.peak));
     if (p.flags & 4u) != 0u {
-        rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(1.0));
+        rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(p.peak));
     }
     if p.show == 2u {
         let cover = cover_of(p.mask, id.xy);

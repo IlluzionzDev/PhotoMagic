@@ -7,6 +7,7 @@ struct Params {
     warnings: vec4f,         // mark clipped highlights, mark clipped shadows, only show 1 or 2
     strip_rect: vec4f,       // the row of small pictures, or nothing
     proof: vec4f,            // steps of the table or 0, mark what does not fit
+    light: vec4f,            // the number for white, if the window takes light
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -67,5 +68,6 @@ fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
         let converted = encode(p.ui_to_display * decode(straight));
         colour = mix(colour, converted, over.a);
     }
+    if p.light.x > 0.0 { colour = decode(colour) * p.light.x; }
     return vec4f(colour, 1.0);
 }

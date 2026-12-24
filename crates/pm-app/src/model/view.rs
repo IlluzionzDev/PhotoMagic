@@ -92,6 +92,16 @@ impl Model {
         self.proofing && self.screen == Screen::Develop
     }
 
+    /// Whether there is anything on screen for highlights to shine in. A proof is of
+    /// paper or an ordinary file, neither of which can.
+    pub fn wants_hdr(&self) -> bool {
+        self.screen.shows_photo()
+            && self.browse.is_none()
+            && !self.without_hdr
+            && !self.is_proofing()
+            && self.settings().hdr > 0.0
+    }
+
     /// The upright size, including any extra turns.
     pub(super) fn photo_size(&self) -> Option<(u32, u32)> {
         let (w, h) = self.frame?;

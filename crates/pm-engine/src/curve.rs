@@ -33,6 +33,11 @@ pub fn unfinished(brightness: f32) -> f32 {
     (knee() * y / (1.0 - y)).powf(1.0 / BASE_CONTRAST) * (-BASE_EXPOSURE).exp2()
 }
 
+/// Goes on above 1, for highlights brighter than white.
+pub fn encode(light: f32) -> f32 {
+    if light <= 0.0031308 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+}
+
 pub fn decode(encoded: f32) -> f32 {
     if encoded <= 0.04045 { encoded / 12.92 } else { ((encoded + 0.055) / 1.055).powf(2.4) }
 }
