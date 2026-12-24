@@ -4209,6 +4209,7 @@ dependencies = [
  "pm-edit",
  "pm-engine",
  "pm-export",
+ "pm-merge",
  "pm-preset",
  "pm-profile",
  "pm-raw",
@@ -4268,6 +4269,19 @@ dependencies = [
  "swash",
  "zune-core",
  "zune-jpegxl",
+]
+
+[[package]]
+name = "pm-merge"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "half",
+ "image",
+ "pm-edit",
+ "pm-engine",
+ "pm-raw",
+ "rayon",
 ]
 
 [[package]]

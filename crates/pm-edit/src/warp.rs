@@ -30,7 +30,7 @@ impl LensCurve {
     }
 
     /// How far from the centre light is shown that landed at a distance from it.
-    fn shown_radius(&self, landed: f32) -> f32 {
+    pub fn shown_radius(&self, landed: f32) -> f32 {
         let mut before = [0.0, 0.0];
         for (i, [_, green, ..]) in self.0.iter().enumerate().skip(1) {
             let radius = i as f32 / (LENS_STEPS - 1) as f32 * LENS_REACH;

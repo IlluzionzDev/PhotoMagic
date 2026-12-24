@@ -81,6 +81,11 @@ impl Optics {
         Self { make, model, shot, found, chosen: Mutex::default() }
     }
 
+    fn focal(&self) -> Option<f32> {
+        // Half the diagonal of a 36 × 24 mm frame.
+        self.shot.map(|shot| shot.focal * shot.crop / 21.633)
+    }
+
     fn curve(&self, chosen: Option<&str>) -> Option<Arc<LensCurve>> {
         let Some(name) = chosen else { return self.found.as_ref().map(|f| f.1.clone()) };
         let mut last = self.chosen.lock().expect("lens lock");
@@ -91,6 +96,13 @@ impl Optics {
         }
         last.as_ref().and_then(|(_, curve)| curve.clone())
     }
+}
+
+/// The focal length in half diagonals of the sensor, and what the lens does, as
+/// far as a photo's details tell.
+pub fn lens_of(info: &PhotoInfo) -> (Option<f32>, Option<Arc<LensCurve>>) {
+    let optics = Optics::new(info);
+    (optics.focal(), optics.found.map(|(_, curve)| curve))
 }
 
 /// A decoded photo on the GPU.
@@ -250,8 +262,7 @@ impl Photo {
 
     /// The focal length in half diagonals of the sensor.
     pub(crate) fn focal(&self) -> Option<f32> {
-        // Half the diagonal of a 36 × 24 mm frame.
-        self.optics.shot.map(|shot| shot.focal * shot.crop / 21.633)
+        self.optics.focal()
     }
 
     pub(crate) fn lens_curve(&self, settings: &Settings) -> Option<Arc<LensCurve>> {

@@ -14,6 +14,7 @@ pm-catalog = { path = "crates/pm-catalog" }
 pm-edit = { path = "crates/pm-edit" }
 pm-engine = { path = "crates/pm-engine" }
 pm-export = { path = "crates/pm-export" }
+pm-merge = { path = "crates/pm-merge" }
 pm-preset = { path = "crates/pm-preset" }
 pm-profile = { path = "crates/pm-profile" }
 pm-raw = { path = "crates/pm-raw" }

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use half::f16;
 use pm_edit::{Canvas, Placement, PointColour, Settings, WhiteBalance};
 use pm_profile::ProfileLibrary;
 use pm_raw::{Finished, Mosaic, Pixels, Preview, RawPhoto};
+use rayon::prelude::*;
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
@@ -290,17 +292,39 @@ impl Develop {
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
             self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
         });
-        let source = &photo.source;
+        self.fill_detail(&photo.source, &detail);
+        photo.detail = Some(detail);
+    }
+
+    /// Every colour at each place in full resolution, before white balance. The
+    /// last number tells how far a colour has run into the sensor's limit.
+    pub fn light(&self, raw: &RawPhoto) -> Result<Vec<[f16; 4]>> {
+        let usage = Use::STORAGE_BINDING | Use::COPY_SRC;
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let detail = self.gpu.texture("light", (raw.width, raw.height), 1, format, usage);
+        self.fill_detail(&self.upload(raw), &detail);
+        let bytes = self.gpu.read_texture(&detail)?;
+        let less = raw.wb.map(|gain| 1.0 / gain);
+        let read = |b: &[u8; 8]| {
+            let [r, g, b, blown] = bytemuck::pod_read_unaligned::<[f16; 4]>(b);
+            let rgb = [r, g, b].map(f16::to_f32);
+            let [r, g, b] = [0, 1, 2].map(|c| f16::from_f32(rgb[c] * less[c]));
+            [r, g, b, blown]
+        };
+        Ok(bytes.as_chunks::<8>().0.par_iter().map(read).collect())
+    }
+
+    fn fill_detail(&self, source: &Source, detail: &wgpu::Texture) {
+        let size = (detail.width(), detail.height());
         if !source.is_mosaic {
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             let entries = [
                 (0, source.params.as_entire_binding()),
                 (1, Res::TextureView(&source.view)),
-                (2, Res::TextureView(&view(&detail))),
+                (2, Res::TextureView(&view(detail))),
             ];
             self.pass(&mut encoder, &self.colour_full, &entries, size);
             self.gpu.queue.submit([encoder.finish()]);
-            photo.detail = Some(detail);
             return;
         }
         let scratch: [_; 2] = std::array::from_fn(|_| {
@@ -308,7 +332,7 @@ impl Develop {
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
             view(&self.gpu.texture("scratch", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
         });
-        let whole = view(&detail);
+        let whole = view(detail);
         for top in (0..size.1).step_by(DETAIL_STRIP as usize) {
             let height = DETAIL_STRIP.min(size.1 - top);
             let strip = self.gpu.uniform(&[top, height, 0, 0]);
@@ -330,7 +354,6 @@ impl Develop {
             // One at a time, so other drawing can slip in between.
             self.gpu.queue.submit([encoder.finish()]);
         }
-        photo.detail = Some(detail);
     }
 
     /// Uploads an sRGB preview. `quarter_turns` comes from the RAW file.

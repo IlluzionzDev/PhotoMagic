@@ -1,0 +1,17 @@
+[package]
+name = "pm-merge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Makes one photo out of several: brackets into HDR, and panoramas"
+
+[dependencies]
+anyhow.workspace = true
+half.workspace = true
+image.workspace = true
+pm-edit.workspace = true
+pm-engine.workspace = true
+pm-raw.workspace = true
+rayon.workspace = true

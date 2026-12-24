@@ -21,6 +21,9 @@ use pm_export::{
     About, ColourSpace, Existing, ExportOptions, Exporter, Format, Job, Made, MarkKind, Medium,
     Metadata, Output, Sharpen, Size, Watermark, draw, encode,
 };
+use pm_merge::{
+    Ghosts, HdrOptions, Kind, PanoramaOptions, Photos, Projection, merge_hdr, merge_panorama,
+};
 use pm_preset::{Preset, PresetLibrary, read_file};
 use pm_profile::ProfileLibrary;
 use pm_raw::{Mosaic, PhotoFile, Pixels, RawPhoto};
@@ -41,6 +44,14 @@ pm export <raw>... --to <folder>    export with the edits made in PhotoMagic
     --with-place                    include where it was taken
     --hdr                           bright highlights for photos that have them, in jpeg and avif
     --settings <file>               use a preset or settings file instead of the saved edits
+pm hdr <raw>...                     merge exposures of one scene into a DNG next to the first
+    --no-align                      for photos from a tripod
+    --ghosts <off|low|medium|high>  how carefully to look for things that moved
+pm panorama <raw>...                join photos taken side by side, likewise
+    --projection <name>             perspective, cylindrical or spherical
+    --no-crop                       keep the uneven edges
+    --to <file>                     where to write, for both, and
+    --no-auto                       without automatic light in the preview
 pm render <raw> <out.png> [file]    a quick look with a preset or settings file, next to the
                                     camera's own version
 pm presets <file or folder>...      show what Lightroom presets would bring, without adding them
@@ -56,6 +67,7 @@ fn main() -> Result<()> {
         ["render", input, output, settings] => {
             render(Path::new(input), Path::new(output), Some(Path::new(settings)))
         }
+        [kind @ ("hdr" | "panorama"), _, ..] => merge(kind, &args[1..]),
         ["presets", _, ..] => presets(&paths(1)),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
@@ -72,6 +84,63 @@ fn main() -> Result<()> {
 fn engine(gpu: &Gpu) -> Result<Arc<Develop>> {
     let profiles = ProfileLibrary::open(data_folder()?.join("profiles"));
     Ok(Arc::new(Develop::new(gpu, Arc::new(profiles))))
+}
+
+fn merge(kind: &str, args: &[String]) -> Result<()> {
+    let (mut hdr, mut wide) = (HdrOptions::default(), PanoramaOptions::default());
+    let (mut files, mut to, mut auto) = (Vec::new(), None, true);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--no-align" => hdr.align = false,
+            "--no-crop" => wide.crop = false,
+            "--no-auto" => auto = false,
+            "--to" => to = Some(PathBuf::from(value()?)),
+            "--ghosts" => {
+                hdr.ghosts = match value()?.as_str() {
+                    "off" => Ghosts::Off,
+                    "low" => Ghosts::Low,
+                    "medium" => Ghosts::Medium,
+                    "high" => Ghosts::High,
+                    other => bail!("--ghosts cannot be {other}"),
+                };
+            }
+            "--projection" => {
+                wide.projection = match value()?.as_str() {
+                    "perspective" => Projection::Perspective,
+                    "cylindrical" => Projection::Cylindrical,
+                    "spherical" => Projection::Spherical,
+                    other => bail!("--projection cannot be {other}"),
+                };
+            }
+            unknown if unknown.starts_with("--") => bail!("there is no {unknown}"),
+            file => files.push(PathBuf::from(file)),
+        }
+    }
+    let gpu = Gpu::headless()?;
+    let photos = Photos::open(&gpu, engine(&gpu)?, files.clone())?;
+    let start = Instant::now();
+    let load = |i: usize| photos.load(i);
+    let (kind, merged) = if kind == "hdr" {
+        (Kind::Hdr, merge_hdr(&photos.shots, &load, hdr, &|_| Ok(()))?)
+    } else {
+        (Kind::Panorama, merge_panorama(&photos.shots, &load, wide, &|_| Ok(()))?)
+    };
+    let took = start.elapsed().as_secs_f32();
+    for i in &merged.left_out {
+        println!("left out, because it does not fit the others: {}", files[*i].display());
+    }
+    let (width, height) = (merged.light.width, merged.light.height);
+    let path = match to {
+        Some(path) => path,
+        None => photos.free_name(kind)?,
+    };
+    let start = Instant::now();
+    photos.save(merged, kind, auto, &path)?;
+    let saved = start.elapsed().as_secs_f32();
+    println!("{} ({width} × {height}, {took:.1} s, saved in {saved:.1} s)", path.display());
+    Ok(())
 }
 
 /// A preset from a file: one of ours, one of Lightroom's, or just the settings
