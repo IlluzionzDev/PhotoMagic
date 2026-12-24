@@ -29,6 +29,8 @@ pub(super) struct Exports {
     several: bool,
     /// Made from smart previews.
     reduced: usize,
+    /// The user has stopped them.
+    stopped: bool,
     /// What to do with new files once all are there.
     to_show: Option<PathBuf>,
     to_open: Vec<(PathBuf, Vec<PathBuf>)>,
@@ -235,6 +237,11 @@ impl App {
                 self.last_export = Some(path);
             }
             Ok(Made::Skipped(_)) => self.exports.skipped += 1,
+            // That is what was asked for, and no failure.
+            Err(_) if self.exports.stopped => {
+                self.exports.done -= 1;
+                self.exports.total -= 1;
+            }
             Err(e) => {
                 self.exports.failures.push(format!("{}: {e:#}", folders::name(&outcome.source)));
             }
@@ -266,6 +273,7 @@ impl App {
         if !self.is_exporting() {
             return;
         }
+        self.exports.stopped = true;
         self.model.borrow_mut().drop_pending_exports();
         if let Some(exporter) = &self.exporter {
             self.assist.exports.fetch_add(1, Ordering::Relaxed);
@@ -299,6 +307,8 @@ impl App {
                 let lines = failures.clone();
                 self.model.borrow_mut().report(title, lines);
             }
+        } else if done == 0 && self.exports.stopped {
+            self.say("Stopped before anything was exported", false);
         } else if done > 0 {
             let smart = match reduced {
                 0 => String::new(),
@@ -306,7 +316,8 @@ impl App {
                 n if n == made => " from smart previews, as the files are not there".into(),
                 n => format!(", {n} of them from smart previews, as those files are not there"),
             };
-            self.say(format!("{} exported{smart}{there}", what(made)), false);
+            let stopped = if self.exports.stopped { "Stopped. " } else { "" };
+            self.say(format!("{stopped}{} exported{smart}{there}", what(made)), false);
             if let Some(status) = &mut self.status {
                 status.offer = offer;
             }

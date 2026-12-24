@@ -43,6 +43,15 @@ impl Thumbs {
         self.requested.clear();
     }
 
+    /// Some may have been drawn without a model that they need. All stay on
+    /// screen until they were looked at again.
+    pub fn doubt(&mut self) {
+        for grid in [self.grid.as_mut(), self.survey.as_mut()].into_iter().flatten() {
+            grid.forget_all();
+        }
+        self.ask_again();
+    }
+
     /// Finds room for so many pictures, of cells so many pixels wide.
     fn grid(&mut self, gpu: &Gpu, display: pm_engine::DisplaySpace, width: f32, count: usize) {
         let (side, most) = match width {

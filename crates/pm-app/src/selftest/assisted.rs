@@ -9,7 +9,7 @@ use super::*;
 use crate::model::{Held, Row};
 
 /// Models may take a while, above all on a busy computer.
-fn wait_for_models(app: &mut App, what: &str) -> Result<()> {
+pub fn wait_for_models(app: &mut App, what: &str) -> Result<()> {
     let start = Instant::now();
     settle(app)?;
     while !app.is_assisted() {

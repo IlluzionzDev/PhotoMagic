@@ -322,6 +322,10 @@ impl ThumbnailGrid {
         }
     }
 
+    pub fn forget_all(&mut self) {
+        self.held.iter_mut().for_each(|h| h.look = None);
+    }
+
     /// Stores a square RGBA thumbnail, replacing the one that has gone unseen
     /// the longest. The photo fills the square; `aspect` is its true width over
     /// height. Without a `look` it only stands in until the right one is ready.

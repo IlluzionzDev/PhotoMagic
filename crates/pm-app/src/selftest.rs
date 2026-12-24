@@ -7,6 +7,7 @@ mod batch;
 mod lightroom;
 mod merging;
 mod retouch;
+mod sharing;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -215,6 +216,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "models" {
         return assisted::run(app, folder);
+    }
+    if part == "sharing" {
+        return sharing::run(app, folder);
     }
     if part == "culling" {
         return assisted::culling(app, folder);

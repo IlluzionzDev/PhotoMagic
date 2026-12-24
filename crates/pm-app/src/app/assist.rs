@@ -1,5 +1,6 @@
 //! Brings the photos on screen to what their settings ask of trained models.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -216,7 +217,7 @@ impl App {
         }
     }
 
-    pub(super) fn helped(&mut self, helped: Helped) {
+    pub fn helped(&mut self, helped: Helped) {
         match helped {
             Helped::Share(number, share) => {
                 let asked = self.assist.asked.iter_mut().flatten();
@@ -238,7 +239,8 @@ impl App {
                 for entry in self.entries.values_mut() {
                     entry.refused = Refused::default();
                 }
-                self.thumbs.ask_again();
+                self.thumbs.doubt();
+                self.model.borrow_mut().dirty = true;
             }
         }
     }
@@ -300,10 +302,16 @@ impl App {
     }
 
     /// Sees which models are there.
-    pub(super) fn look_for_models(&mut self) {
+    pub fn look_for_models(&mut self) {
         let models = self.helpers.assistant.runtime.models();
         let all = pm_ai::Models::all().iter().map(|m| m.skill);
         self.model.borrow_mut().ai.ready = all.filter(|s| models.has(*s)).collect();
+    }
+
+    /// Lets go of all models and says where they are, for the self-test.
+    pub fn put_models_away(&self) -> PathBuf {
+        self.helpers.assistant.rest();
+        self.helpers.assistant.runtime.models().folder().to_owned()
     }
 
     pub(super) fn delete_model(&mut self, skill: Skill) {
