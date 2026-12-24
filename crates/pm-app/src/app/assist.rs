@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pm_ai::{Skill, needed, skill};
 use pm_catalog::{FileId, PhotoId};
 use pm_edit::Find;
-use pm_engine::needs_detail;
+use pm_engine::{Removal, needs_detail};
 
 use super::App;
 use crate::helpers::{Found, HelpJob, Helped, Need};
@@ -39,11 +39,16 @@ pub(super) struct Assist {
 #[derive(Default)]
 pub(super) struct Refused {
     finds: Vec<Find>,
+    fills: Vec<Removal>,
     clean: bool,
 }
 
 fn doing(need: &Need) -> &'static str {
-    let Need::Maps(finds) = need else { return "Removing noise" };
+    let finds = match need {
+        Need::Maps(finds) => finds,
+        Need::Fills(_) => return "Filling the place",
+        Need::Clean => return "Removing noise",
+    };
     match finds.last() {
         Some(Find::Subject) => "Finding the subject",
         Some(Find::Sky) => "Finding the sky",
@@ -90,7 +95,8 @@ impl App {
         let model = self.model.borrow();
         let in_view = in_view(&model);
         for (id, file) in &in_view {
-            let Some(settings) = model.documents.get(id).map(|d| &d.history.now) else { continue };
+            let Some(history) = model.documents.get(id).map(|d| &d.history) else { continue };
+            let settings = &history.now;
             let Some(entry) = self.entries.get_mut(file) else { continue };
             let Some(photo) = &entry.photo else { continue };
             for skill in needed(settings) {
@@ -103,6 +109,20 @@ impl App {
             finds.retain(|f| model.ai.has(skill(f)) && !entry.refused.finds.contains(f));
             if wanted[0].is_none() && finds.iter().any(|f| !photo.has_map(f)) {
                 wanted[0] = Some((*file, Need::Maps(finds)));
+            }
+            // Not while something is still being moved. One after the other, so that
+            // each is seen as soon as it is there.
+            let settled = history.steps()[history.position()].settings.spots == settings.spots;
+            if wanted[0].is_none() && settled && model.ai.has(Skill::Remove) {
+                let removals = photo.removals(settings);
+                let is_missing =
+                    |r: &Removal| !photo.has_fill(r) && !entry.refused.fills.contains(r);
+                if let Some(first) = removals.iter().position(is_missing) {
+                    let mut now = removals;
+                    let mut at = 0..;
+                    now.retain(|r| at.next().is_some_and(|i| i <= first) || photo.has_fill(r));
+                    wanted[0] = Some((*file, Need::Fills(now)));
+                }
             }
             if settings.denoise <= 0.0 {
                 entry.refused.clean = false;
@@ -244,6 +264,7 @@ impl App {
                 }
                 result
             }
+            Ok(Found::Fills(fills)) => self.develop.set_fills(photo, fills),
             Err(e) => Err(e),
         };
         if let Err(e) = result {
@@ -257,6 +278,7 @@ impl App {
         let Some(entry) = self.entries.get_mut(&asked.file) else { return };
         match &asked.need {
             Need::Clean => entry.refused.clean = true,
+            Need::Fills(removals) => entry.refused.fills.extend(removals.iter().cloned()),
             Need::Maps(finds) => {
                 let photo = entry.photo.as_ref();
                 let lost = finds.iter().filter(|f| photo.is_none_or(|p| !p.has_map(f)));
@@ -304,7 +326,7 @@ impl App {
             .flatten()
             .map(|a| match a.need {
                 // These are quick, and nobody can tell how long they take.
-                Need::Maps(_) => (doing(&a.need).to_owned(), a.share),
+                Need::Maps(_) | Need::Fills(_) => (doing(&a.need).to_owned(), a.share),
                 Need::Clean => with(doing(&a.need), a.share),
             })
             .collect();

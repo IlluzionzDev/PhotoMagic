@@ -17,6 +17,9 @@ pub enum SpotKind {
     Clone,
     /// Turns a red pupil dark grey.
     RedEye,
+    /// Fills the place as if nothing had been there. A trained model has to work
+    /// that out for each photo.
+    Remove,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,7 +59,7 @@ pub const SPOT_SIZES: [f32; 2] = [0.0007, 0.25];
 
 impl Spot {
     pub fn has_source(&self) -> bool {
-        self.kind != SpotKind::RedEye
+        matches!(self.kind, SpotKind::Heal | SpotKind::Clone)
     }
 
     pub(crate) fn sanitised(mut self) -> Option<Self> {

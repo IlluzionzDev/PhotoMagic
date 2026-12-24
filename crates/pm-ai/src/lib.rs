@@ -12,6 +12,7 @@ mod models;
 mod net;
 mod picture;
 mod refine;
+mod remove;
 mod saved;
 #[cfg(test)]
 mod scratch;

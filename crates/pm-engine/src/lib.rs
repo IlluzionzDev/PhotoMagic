@@ -4,6 +4,7 @@ mod brush;
 pub mod color;
 mod curve;
 mod develop;
+mod fill;
 mod found;
 mod gpu;
 mod grid;
@@ -22,6 +23,7 @@ mod upright;
 mod view;
 
 pub use develop::{Develop, needs_detail};
+pub use fill::{FILL_SIDE, Fill, Removal};
 pub use found::{Map, Small};
 pub use gpu::Gpu;
 pub use grid::{GridLayout, Mark, ThumbnailGrid, Tile};

@@ -399,11 +399,11 @@ export component HealPanel inherits VerticalLayout {
     alignment: start;
     Title { text: "Retouching"; command: "Heal"; }
     Tabs {
-        names: ["Heal", "Clone", "Red eye"];
+        names: ["Heal", "Clone", "Remove", "Red eye"];
         current: Retouch.kind;
         chosen(index) => { Retouch.set-kind(index); }
     }
-    Hint { text: Retouch.hint; }
+    Hint { text: Retouch.finding != "" ? Retouch.finding + "…" : Retouch.hint; }
     for row in Retouch.spot-rows: AdjustmentSlider { data: row; }
     HorizontalLayout {
         padding-left: 8px;

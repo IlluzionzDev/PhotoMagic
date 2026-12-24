@@ -195,7 +195,7 @@ pub(crate) struct Stages {
     /// Stand in when there are no masks.
     no_covers: wgpu::TextureView,
     pub no_maps: wgpu::Buffer,
-    nothing_found: wgpu::TextureView,
+    pub nothing_found: wgpu::TextureView,
     no_changes: wgpu::Buffer,
 }
 
@@ -411,6 +411,8 @@ impl Develop {
                 (9, repairs.spots(self).as_entire_binding()),
                 (10, repairs.lists(self).as_entire_binding()),
                 (11, repairs.edges(self).as_entire_binding()),
+                (13, Res::TextureView(&photo.half)),
+                (14, Res::TextureView(repairs.fills(self, photo))),
             ];
             self.pass(encoder, &stages.geometry, &entries, size);
             if !settings.spots.is_empty() {

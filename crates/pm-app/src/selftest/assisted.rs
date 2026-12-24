@@ -2,7 +2,7 @@
 //! folder that `PHOTOMAGIC_MODELS` names, so nothing is downloaded here.
 
 use pm_ai::Skill;
-use pm_edit::{Body, LocalSlider, Shape};
+use pm_edit::{Body, LocalSlider, Shape, SpotKind};
 
 use super::retouch::{click_on, drag_over, set};
 use super::*;
@@ -26,6 +26,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     let before = settings(app);
     asking(app, folder)?;
     masks(app, folder)?;
+    removing(app, folder)?;
     noise(app, folder)?;
     memory(app, "with models at work")?;
     app.model.borrow_mut().edit("Test", "over", |s| *s = before);
@@ -107,6 +108,29 @@ fn masks(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(range[1] - range[0] > 5.0 && range != [0.0, 30.0], "no distance was picked");
     screenshot(app, folder, "100-as-far-as-that")?;
     command(app, Command::Masks)
+}
+
+fn removing(app: &mut App, folder: &Path) -> Result<()> {
+    app.model.borrow_mut().edit("Test", "without masks", |s| s.masks.clear());
+    command(app, Command::Heal)?;
+    app.model.borrow_mut().set_heal_kind(SpotKind::Remove);
+    app.model.borrow_mut().row_type(Row::SpotSize.id(), "12");
+    screenshot(app, folder, "104-something-to-remove")?;
+    drag_over(app, (0.498, 0.46), (0.498, 0.60))?;
+    // The next one can be painted while the first is being filled.
+    drag_over(app, (0.2, 0.8), (0.3, 0.8))?;
+    ensure!(settings(app).spots.len() == 2, "two things were not marked");
+    screenshot(app, folder, "105-removing")?;
+    wait_for_models(app, "removing two things")?;
+    app.model.borrow_mut().row_type(Row::SpotSize.id(), "10");
+    wait_for_models(app, "removing one of them again")?;
+    command(app, Command::Heal)?;
+    screenshot(app, folder, "106-removed")?;
+    command(app, Command::Zoom)?;
+    screenshot(app, folder, "107-removed-close")?;
+    command(app, Command::Zoom)?;
+    app.model.borrow_mut().edit("Test", "without spots", |s| s.spots.clear());
+    settle(app)
 }
 
 fn noise(app: &mut App, folder: &Path) -> Result<()> {

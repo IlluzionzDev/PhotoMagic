@@ -3,8 +3,11 @@
 mod common;
 
 use common::{SIZE, Studio, gradient, on_screen, photo_of, pixel, studio};
+use std::sync::Arc;
+
+use half::f16;
 use pm_edit::{Crop, Dab, Mask, Path, Settings, Shape, Spot, SpotKind};
-use pm_engine::{Photo, View};
+use pm_engine::{FILL_SIDE, Fill, Photo, View};
 
 /// Half the diagonal in pixels.
 fn unit() -> f32 {
@@ -295,4 +298,69 @@ fn sources_are_found_where_nothing_is_in_the_way() {
         let second = develop.find_source(&photo, &[taken], &spot, 0).unwrap();
         assert_ne!(first, second);
     }
+}
+
+/// The same colour everywhere, and detail from a place to the right, if any.
+fn plain(colour: [f32; 3], shift: Option<f32>) -> Fill {
+    let texel = |c: [f32; 4]| vec![c.map(f16::from_f32); FILL_SIDE * FILL_SIDE];
+    let field = shift.map_or([0.0; 4], |x| [x, 0.0, 1.0, 0.0]);
+    Fill { colours: texel([colour[0], colour[1], colour[2], 1.0]), field: texel(field) }
+}
+
+#[test]
+fn removed_things_show_what_they_were_filled_with() {
+    let Some(studio) = studio() else { return };
+    let speck = [200.0, 150.0];
+    let mut photo = studio.load(&photo_of(dusty(&[(speck, 8.0)]), 0));
+    let removed = Spot { kind: SpotKind::Remove, ..round(speck, 14.0, [0.0; 2]) };
+    let settings = with(vec![removed]);
+    let before = render(&studio, &photo, &with(vec![]));
+    // As long as nobody knows what to put there, it stays.
+    assert_eq!(worst(&render(&studio, &photo, &settings), &before, speck, 30.0, true), 0);
+
+    let removals = photo.removals(&settings);
+    assert!(removals.len() == 1 && !photo.has_fill(&removals[0]) && removals[0].earlier.is_empty());
+    let fills = |colour| vec![(removals[0].clone(), Arc::new(plain(colour, None)))];
+    studio.stills.develop.set_fills(&mut photo, fills([0.4, 0.1, 0.1])).unwrap();
+    assert!(photo.has_fill(&removals[0]));
+    let after = render(&studio, &photo, &settings);
+    let [r, g, b] = [0, 1, 2].map(|c| pixel(&after, SIZE.0, 200, 150)[c]);
+    assert!(r > g + 40 && r > b + 40, "{r} {g} {b}");
+    assert_eq!(worst(&after, &before, speck, 14.0 * 1.2 + 2.0, false), 0);
+    // Something moved needs another fill.
+    let moved = Spot { kind: SpotKind::Remove, ..round([210.0, 150.0], 14.0, [0.0; 2]) };
+    let moved = with(vec![moved]);
+    assert!(!photo.has_fill(&photo.removals(&moved)[0]));
+    assert_eq!(worst(&render(&studio, &photo, &moved), &before, speck, 40.0, true), 0);
+    // And a healed spot can take from a filled place.
+    let mut both = settings.clone();
+    both.spots.push(Spot {
+        kind: SpotKind::Clone,
+        feather: 0.0,
+        ..round([300.0, 150.0], 6.0, [-100.0, 0.0])
+    });
+    let copied = render(&studio, &photo, &both);
+    let (a, b) = (pixel(&copied, SIZE.0, 300, 150), pixel(&copied, SIZE.0, 200, 150));
+    assert!((0..3).all(|c| (a[c] - b[c]).abs() <= 2), "{a:?} {b:?}");
+}
+
+#[test]
+fn a_removal_knows_what_was_removed_before_it() {
+    let Some(studio) = studio() else { return };
+    let photo = studio.load(&photo_of(gradient, 0));
+    let removed = |at| Spot { kind: SpotKind::Remove, ..round(at, 10.0, [0.0; 2]) };
+    let spots = vec![
+        removed([100.0, 100.0]),
+        round([120.0, 100.0], 9.0, [50.0, 0.0]),
+        removed([140.0, 100.0]),
+    ];
+    let removals = photo.removals(&with(spots.clone()));
+    // Healed spots do not count, and what comes later neither.
+    assert_eq!(removals.iter().map(|r| r.earlier.len()).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(photo.removals(&with(spots[..2].to_vec())), removals[..1]);
+    let [_, outline] = [0, 1].map(|_| removals[1].outline());
+    let [left, top, right, bottom] = removals[1].area;
+    let at = fraction([140.0, 100.0]);
+    let middle = [(at[0] - left) / (right - left), (at[1] - top) / (bottom - top)];
+    assert!((outline(middle) + 1.0).abs() < 0.05, "{}", outline(middle));
 }

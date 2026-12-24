@@ -1,5 +1,6 @@
 //! Trained models at work in the background, for the photos on screen: one thread
-//! finds what masks are about, and one takes out noise, as that takes much longer.
+//! finds what masks are about and fills the place of removed things, and one takes
+//! out noise, as that takes much longer.
 //! Models are downloaded here too.
 
 use std::path::PathBuf;
@@ -11,7 +12,7 @@ use anyhow::{Result, ensure};
 use pm_ai::{Assistant, Skill};
 use pm_catalog::{ContentId, SmartPreviews, open_either};
 use pm_edit::Find;
-use pm_engine::{Clean, Develop, Map, Photo};
+use pm_engine::{Clean, Develop, Fill, Map, Photo, Removal};
 
 /// Models take a lot of memory, so they go after this long without work.
 const REST: Duration = Duration::from_secs(45);
@@ -20,6 +21,7 @@ const REST: Duration = Duration::from_secs(45);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Need {
     Maps(Vec<Find>),
+    Fills(Vec<Removal>),
     Clean,
 }
 
@@ -39,6 +41,7 @@ pub struct HelpJob {
 
 pub enum Found {
     Maps(Vec<(Find, Arc<Map>)>),
+    Fills(Vec<(Removal, Arc<Fill>)>),
     Clean(Clean),
 }
 
@@ -201,6 +204,10 @@ fn help(
         Need::Maps(finds) => {
             assistant.add_maps(develop, &content.0, &mut photo, &finds, report)?;
             Found::Maps(photo.maps())
+        }
+        Need::Fills(removals) => {
+            assistant.add_fills(develop, &content.0, &mut photo, &removals, false, report)?;
+            Found::Fills(photo.fills())
         }
         Need::Clean => {
             report(0.0)?;

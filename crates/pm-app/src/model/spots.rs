@@ -1,8 +1,10 @@
-//! Healing, cloning and red eyes: making and moving spots on the photo.
+//! Healing, cloning, removing and red eyes: making and moving spots on the photo.
 
+use pm_ai::Skill;
 use pm_edit::{Dab, MOST_SPOTS, Path, SPOT_SIZES, Spot, SpotKind};
 use serde::{Deserialize, Serialize};
 
+use super::ai::Then;
 use super::masks::{SLACK, along_axis, apart};
 use super::rows::Row;
 use super::{Action, Model, Tool};
@@ -82,6 +84,16 @@ pub(super) fn spot_size(radius: f32) -> f32 {
     radius / SPOT_SIZES[1] * 100.0
 }
 
+/// What a step in the history is called.
+fn name(kind: SpotKind) -> &'static str {
+    match kind {
+        SpotKind::Heal => "Heal",
+        SpotKind::Clone => "Clone",
+        SpotKind::RedEye => "Red eye",
+        SpotKind::Remove => "Remove",
+    }
+}
+
 /// From a point to the nearest part of a line through some others.
 fn from_line(at: [f32; 2], line: &[[f32; 2]]) -> f32 {
     let single = line.first().map_or(f32::MAX, |p| apart(*p, at));
@@ -136,19 +148,28 @@ impl Model {
     /// For the next spot, and for the selected one if it can become that.
     pub fn set_heal_kind(&mut self, kind: SpotKind) {
         self.finish_drag();
+        if kind == SpotKind::Remove && !self.has_or_ask(Skill::Remove, Then::Remove) {
+            return;
+        }
         self.healing.kind = kind;
-        let Some((at, spot)) = self.selected_spot() else { return };
-        if spot.has_source() && kind != SpotKind::RedEye {
-            let label = if kind == SpotKind::Heal { "Heal" } else { "Clone" };
-            self.edit(label, "", |s| s.spots[at].kind = kind);
-        } else if spot.kind != kind {
-            self.select_spot(None);
+        self.dirty = true;
+        let Some((at, was)) = self.selected_spot().map(|(at, s)| (at, s.kind)) else { return };
+        if was == kind {
+            return;
+        }
+        if [was, kind].contains(&SpotKind::RedEye) {
+            return self.select_spot(None);
+        }
+        self.edit(name(kind), "", |s| s.spots[at].kind = kind);
+        if was == SpotKind::Remove {
+            self.actions.push(Action::FindSource { spot: at, skip: 0 });
         }
     }
 
     pub fn heal_rows(&self) -> Vec<Row> {
         let mut rows = match self.heal_kind() {
             SpotKind::RedEye => vec![Row::SpotSize, Row::SpotDarken],
+            SpotKind::Remove => vec![Row::SpotSize, Row::SpotOpacity],
             _ => vec![Row::SpotSize, Row::SpotFeather, Row::SpotOpacity],
         };
         if self.healing.dust {
@@ -163,6 +184,9 @@ impl Model {
             SpotKind::Heal => "Click a spot, or paint over something larger, to replace it.",
             SpotKind::Clone => "Click or paint to cover something with a copy of another place.",
             SpotKind::RedEye => "Click a red pupil. The circle should be a little larger.",
+            SpotKind::Remove => {
+                "Paint over all of a thing, with its shadow, to fill the place without it."
+            }
         }
     }
 
@@ -176,6 +200,7 @@ impl Model {
             (healing.kind, healing.size) = (spot.kind, spot_size(spot.size));
             match spot.kind {
                 SpotKind::RedEye => healing.darken = spot.darken,
+                SpotKind::Remove => healing.opacity = spot.opacity,
                 _ => (healing.feather, healing.opacity) = (spot.feather, spot.opacity),
             }
         }
@@ -215,12 +240,7 @@ impl Model {
 
     /// Adds a spot whose source has been found.
     pub fn add_spot(&mut self, spot: Spot) {
-        let label = match spot.kind {
-            SpotKind::Heal => "Heal",
-            SpotKind::Clone => "Clone",
-            SpotKind::RedEye => "Red eye",
-        };
-        self.edit(label, "", |s| s.spots.push(spot));
+        self.edit(name(spot.kind), "", |s| s.spots.push(spot));
         self.select_spot(self.spots().len().checked_sub(1));
     }
 

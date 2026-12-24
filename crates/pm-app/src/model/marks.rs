@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use pm_edit::{Shape, Spot, SpotKind};
+use pm_edit::{Shape, Spot};
 
 use super::masks::{Drag as MaskDrag, Grip, ShapeKind, middle};
 use super::spots::{Drag as SpotDrag, Target, spot_radius};
@@ -222,7 +222,7 @@ impl Model {
                 continue;
             }
             outline(&mut marks.lines, &at, radius.max(4.0));
-            if spot.kind == SpotKind::RedEye {
+            if !spot.has_source() {
                 continue;
             }
             let (from, _) = line(spot, spot.offset);

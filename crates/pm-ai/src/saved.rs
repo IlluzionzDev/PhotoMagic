@@ -114,6 +114,20 @@ impl Saved {
     }
 }
 
+/// Packs numbers that have nothing special about them.
+pub(crate) fn pack_bytes(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut packed = DeflateEncoder::new(Vec::new(), Compression::fast());
+    packed.write_all(bytes)?;
+    Ok(packed.finish()?)
+}
+
+pub(crate) fn unpack_bytes(packed: &[u8]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // No result is anywhere near this large.
+    DeflateDecoder::new(packed).take(1 << 28).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Packs samples without losing anything. Next to each other, samples of the same
 /// colour are alike, so only their differences are written.
 pub(crate) fn pack(samples: &[u16]) -> Result<Vec<u8>> {

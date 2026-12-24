@@ -9,6 +9,10 @@ fn repaired_LEVEL(place: vec2f, level: f32, before: u32) -> vec4f {
         if spot >= before { break; }
         let cover = coverage(spot, place);
         if cover.amount <= 0.0 { continue; }
+        if is_removed(spot) {
+            texel = mix(texel, filled(spot, place, level).texel, cover.amount);
+            continue;
+        }
         var source = texel;
         if !is_red_eye(spot) {
             source = repaired_DEEPER(place + spots[spot * 3u + 2u].xy, level, spot);

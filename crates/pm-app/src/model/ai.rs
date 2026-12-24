@@ -2,7 +2,7 @@
 //! what is known about the work that models do in the background.
 
 use pm_ai::Skill;
-use pm_edit::Combine;
+use pm_edit::{Combine, SpotKind};
 
 use super::masks::ShapeKind;
 use super::{Action, Dialog, Model};
@@ -12,6 +12,8 @@ use super::{Action, Dialog, Model};
 pub(super) enum Then {
     Nothing,
     Shape(ShapeKind, Option<Combine>),
+    /// Removing things with the healing tool.
+    Remove,
 }
 
 /// A model on its way to this computer.
@@ -104,8 +106,10 @@ impl Model {
         }
         let then = self.ai.then.take().filter(|(s, _)| *s == skill);
         self.close_dialog();
-        if let Some((_, Then::Shape(kind, how))) = then {
-            self.start_shape(kind, how);
+        match then {
+            Some((_, Then::Shape(kind, how))) => self.start_shape(kind, how),
+            Some((_, Then::Remove)) => self.set_heal_kind(SpotKind::Remove),
+            _ => {}
         }
     }
 

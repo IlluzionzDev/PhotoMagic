@@ -1543,3 +1543,33 @@ fn objects_are_clicked_or_boxed() {
     assert!(near(on_screen(&m, [left, top]), [600.0, 300.0]));
     assert!(near(on_screen(&m, [right, bottom]), [900.0, 700.0]));
 }
+
+#[test]
+fn things_are_removed_with_a_model() {
+    let mut m = model();
+    m.toggle_heal();
+    m.set_heal_kind(SpotKind::Remove);
+    assert_eq!(m.dialog, Some(Dialog::GetModel(Skill::Remove)));
+    assert_eq!(m.heal_kind(), SpotKind::Heal);
+    m.ai.ready.push(Skill::Remove);
+    m.model_arrived(Skill::Remove, None);
+    assert!(m.dialog.is_none());
+    assert_eq!(m.heal_kind(), SpotKind::Remove);
+    assert_eq!(m.heal_rows(), [Row::SpotSize, Row::SpotOpacity]);
+    // Nothing has to be found for it, so it is there at once.
+    m.actions.clear();
+    m.add_spot(Spot {
+        kind: SpotKind::Remove,
+        path: pm_edit::Path::point([0.5; 2]),
+        ..Spot::default()
+    });
+    assert_eq!((m.spots().len(), m.actions.len()), (1, 0));
+    // As a healed spot it needs a source.
+    m.set_heal_kind(SpotKind::Heal);
+    assert_eq!(m.spots()[0].kind, SpotKind::Heal);
+    assert!(matches!(m.actions.pop(), Some(Action::FindSource { spot: 0, skip: 0 })));
+    m.set_heal_kind(SpotKind::Remove);
+    assert!(m.spots()[0].kind == SpotKind::Remove && m.actions.is_empty());
+    m.set_heal_kind(SpotKind::RedEye);
+    assert!(m.spots()[0].kind == SpotKind::Remove && m.selected_spot().is_none());
+}

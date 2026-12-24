@@ -23,6 +23,11 @@ struct Params {
 //   radius, radius without its feather, opacity, kind (heal, clone, red-eye)
 //   offset to the source, how much to darken, softness of the edges
 //   first piece of its line, number of pieces, how quickly edges lose influence
+// or if something is removed there (another kind):
+//   radius that is painted over, with and without its soft edge, opacity, kind
+//   the area that was filled: left, top, right, bottom
+//   first piece, number of pieces, first layer of the fill, mip level with pixels
+//       of the same size as in the fill
 // Then two entries for each piece of a line:
 //   both ends
 //   first edge that matters to it, number of edges
@@ -30,10 +35,15 @@ struct Params {
 @group(0) @binding(9) var<storage, read> spots: array<vec4f>;
 // Where the list of each cell starts, then the spots in each cell.
 @group(0) @binding(10) var<storage, read> lists: array<u32>;
+// The photo at half its size, whatever `photo` is.
+@group(0) @binding(13) var half_photo: texture_2d<f32>;
+// For each removed thing its colours, and then where it looks the same.
+@group(0) @binding(14) var fills: texture_2d_array<f32>;
 
 const SHARP = -1.0;         // a level: full resolution, read carefully
 const CELLS = 64u;          // from side to side, and from top to bottom
 const FLOOR = 0.002;        // keeps the noise in deep shadows from counting
+const FILL_SIDE = 512.0;
 
 // Catmull-Rom interpolation (as nine bilinear reads). Bilinear alone would
 // soften the picture.
@@ -167,6 +177,46 @@ fn is_red_eye(spot: u32) -> bool {
     return spots[spot * 3u + 1u].w == 2.0;
 }
 
+fn is_removed(spot: u32) -> bool {
+    return spots[spot * 3u + 1u].w == 3.0;
+}
+
+struct Filled { texel: vec4f, shift: vec2f }
+
+// What was put in the place of something. The fill is only a small picture, so
+// the finest detail comes from places in the photo that look the same.
+fn filled(spot: u32, place: vec2f, level: f32) -> Filled {
+    let area = spots[spot * 3u + 2u];
+    let how = spots[spot * 3u + 3u];
+    let layer = i32(how.z);
+    let side = area.zw - area.xy;
+    let at = (place - area.xy) / side;
+    let colour = max(textureSampleLevel(fills, smooth_sampler, at, layer, 0.0).rgb, vec3f(0.0));
+    let texel = at * FILL_SIDE - 0.5;
+    let nearest = vec2i(clamp(round(texel), vec2f(0.0), vec2f(FILL_SIDE - 1.0)));
+    let shift = textureLoad(fills, nearest, layer + 1, 0).xy / FILL_SIDE * side;
+    if level != SHARP && level >= how.w { return Filled(vec4f(colour, 0.0), shift); }
+
+    let first = floor(texel);
+    let part = texel - first;
+    var detail = vec3f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2f(f32(i & 1), f32(i >> 1u));
+        let weights = mix(1.0 - part, part, corner);
+        let cell = vec2i(clamp(first + corner, vec2f(0.0), vec2f(FILL_SIDE - 1.0)));
+        let there = textureLoad(fills, cell, layer + 1, 0);
+        var ratio = vec3f(1.0);
+        if there.z > 0.5 {
+            let uv = to_uv(place + there.xy / FILL_SIDE * side);
+            let fine = max(sample(uv, level).rgb, vec3f(0.0)) + FLOOR;
+            let coarse = textureSampleLevel(half_photo, smooth_sampler, uv, how.w).rgb;
+            ratio = clamp(fine / (max(coarse, vec3f(0.0)) + FLOOR), vec3f(0.2), vec3f(5.0));
+        }
+        detail += ratio * weights.x * weights.y;
+    }
+    return Filled(vec4f((colour + FLOOR) * detail - FLOOR, 0.0), shift);
+}
+
 struct Repaired {
     texel: vec4f,
     // Where most of it came from, and how much lighter that was made.
@@ -191,9 +241,17 @@ fn repaired(place: vec2f, level: f32, before: u32) -> Repaired {
         let covered = cover.amount;
         if covered <= 0.0 { continue; }
         var source = all.texel;
-        let shift = spots[spot * 3u + 2u].xy;
-        if !is_red_eye(spot) { source = repaired_4(place + shift, level, spot); }
-        let fixed = replaced(spot, place, cover.piece, all.texel, source);
+        var shift = spots[spot * 3u + 2u].xy;
+        var fixed = vec4f(0.0);
+        if is_removed(spot) {
+            let fill = filled(spot, place, level);
+            shift = fill.shift;
+            source = sample(to_uv(place + shift), max(level, 0.0));
+            fixed = fill.texel;
+        } else {
+            if !is_red_eye(spot) { source = repaired_4(place + shift, level, spot); }
+            fixed = replaced(spot, place, cover.piece, all.texel, source);
+        }
         if !is_red_eye(spot) && covered >= all.share {
             all.shift = shift;
             all.stops = log2(max(dot(fixed.rgb, p.luma.xyz) + FLOOR, 1e-5)

@@ -6,6 +6,7 @@ use pm_raw::PhotoInfo;
 
 use crate::color;
 use crate::develop::DemosaicParams;
+use crate::fill::Fills;
 use crate::found::Maps;
 use crate::measure::Measurements;
 
@@ -128,6 +129,8 @@ pub struct Photo {
     pub(crate) measured: Arc<Measurements>,
     /// Where things are that masks are about.
     pub(crate) maps: Option<Maps>,
+    /// What is in the place of things that were removed.
+    pub(crate) fills: Option<Fills>,
     optics: Arc<Optics>,
 }
 
@@ -189,6 +192,7 @@ impl Photo {
             xyz_to_cam: raw.xyz_to_cam,
             measured: Arc::new(parts.measured),
             maps: None,
+            fills: None,
             optics: Arc::new(Optics::new(&raw.info)),
         }
     }
@@ -210,6 +214,7 @@ impl Photo {
             xyz_to_cam: self.xyz_to_cam,
             measured: self.measured.clone(),
             maps: self.maps.clone(),
+            fills: self.fills.clone(),
             optics: self.optics.clone(),
         }
     }
@@ -255,13 +260,19 @@ impl Photo {
         let pixels = u64::from(self.frame.width) * u64::from(self.frame.height);
         // The source, then a quarter of the pixels plus a third for its mips.
         let sources = 1 + u64::from(self.source.clean.is_some());
+        let layers =
+            [self.maps.as_ref().map(|m| &m.texture), self.fills.as_ref().map(|f| &f.texture)];
         pixels * u64::from(self.source.texel) * sources
             + pixels / 4 * 8 * 4 / 3
-            + self.maps.as_ref().map_or(0, |m| {
-                let size = m.texture.texture().size();
-                let area = u64::from(size.width) * u64::from(size.height);
-                area * u64::from(size.depth_or_array_layers) * 8
-            })
+            + layers
+                .iter()
+                .flatten()
+                .map(|view| {
+                    let size = view.texture().size();
+                    let area = u64::from(size.width) * u64::from(size.height);
+                    area * u64::from(size.depth_or_array_layers) * 8
+                })
+                .sum::<u64>()
             + if with_detail { pixels * 8 } else { 0 }
     }
 

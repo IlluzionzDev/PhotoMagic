@@ -24,7 +24,8 @@ const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Guided,
 ];
 
-const HEALING: [SpotKind; 3] = [SpotKind::Heal, SpotKind::Clone, SpotKind::RedEye];
+const HEALING: [SpotKind; 4] =
+    [SpotKind::Heal, SpotKind::Clone, SpotKind::Remove, SpotKind::RedEye];
 const WAYS: [Combine; 3] = [Combine::Add, Combine::Subtract, Combine::Intersect];
 
 const TABS: [LeftTab; 3] = [LeftTab::Library, LeftTab::Presets, LeftTab::History];
@@ -243,6 +244,8 @@ impl Panels {
         let (stroke, width) = marks.stroke.unwrap_or_default();
         retouch.set_stroke(stroke.into());
         retouch.set_stroke_width(width);
+        let finding = model.ai.busy.as_ref().filter(|(what, _)| what != "Removing noise");
+        retouch.set_finding(finding.map_or("", |(what, _)| what).into());
 
         let rows = |rows: Vec<Row>| rows.into_iter().map(|r| self.slider(r, model.row_state(r)));
         if let Some(tool) = model.mask_tool() {
@@ -278,8 +281,6 @@ impl Panels {
             if !retouch.get_body().iter().eq(body.iter().copied()) {
                 retouch.set_body(model_of(body));
             }
-            let finding = model.ai.busy.as_ref().filter(|(what, _)| what != "Removing noise");
-            retouch.set_finding(finding.map_or("", |(what, _)| what).into());
             let samples: Vec<_> = match shape {
                 Some(Shape::Colour { samples, .. }) => {
                     samples.iter().map(colours::sample).collect()
@@ -702,7 +703,7 @@ pub fn connect(
         m.toggle_body(i.checked_sub(1).and_then(|i| Body::ALL.get(i as usize)).copied());
     });
     on!(Retouch.on_remove_sample release, |m, i| m.remove_sample(i as usize));
-    on!(Retouch.on_set_kind release, |m, i| m.set_heal_kind(HEALING[(i as usize).min(2)]));
+    on!(Retouch.on_set_kind release, |m, i| m.set_heal_kind(HEALING[(i as usize).min(3)]));
     on!(Retouch.on_delete_spots release, |m| m.delete_spots());
 
     on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(2)]);

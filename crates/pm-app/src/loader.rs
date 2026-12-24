@@ -500,8 +500,14 @@ impl Tools {
         // Noise can hardly be seen at this size, so it is not worth the wait.
         let finds = job.settings.finds();
         let (develop, content) = (&self.develop, &job.content.0);
-        let found =
-            self.assistant.add_maps(develop, content, &mut photo, &finds, &|_| Ok(())).is_ok();
+        let (assistant, go_on) = (&self.assistant, &|_: f32| Ok(()));
+        let removals = photo.removals(&job.settings);
+        let found = assistant
+            .add_maps(develop, content, &mut photo, &finds, go_on)
+            .and_then(|()| {
+                assistant.add_fills(develop, content, &mut photo, &removals, true, go_on)
+            })
+            .is_ok();
         let still = renderer.small(&photo, &job.settings, LARGE, DisplaySpace::Srgb)?;
         drop(photo);
         let (width, height) = (still.width, still.height);

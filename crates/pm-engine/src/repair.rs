@@ -5,10 +5,11 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use half::f16;
-use pm_edit::{Settings, Spot, SpotKind};
+use pm_edit::{Path, Settings, Spot, SpotKind};
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
+use crate::fill::FILL_SIDE;
 use crate::view::GeometryParams;
 use crate::{Develop, Photo};
 
@@ -22,14 +23,19 @@ const MOST_EDGES: usize = 4096;
 const REACH: f32 = 5.0;
 /// The longest piece of a line, in radii.
 const PIECE: f32 = 8.0;
+/// What is filled in fades out up to here, in radii. Beyond what was painted it is
+/// the same as the photo, or nearly so.
+const BEYOND: f32 = 1.2;
 /// The same as `FLOOR` in `repair.wgsl`.
 const FLOOR: f32 = 0.002;
 
 type Place = [f32; 2];
+/// Where a fill goes, and the first of its layers.
+type Filling = (Area, u32);
 /// Both ends of a piece of a line.
 type Piece = [Place; 2];
 /// Left, top, right, bottom.
-type Area = [f32; 4];
+pub(crate) type Area = [f32; 4];
 
 /// The spots of one photo on the GPU. Kept until they change.
 #[derive(Default)]
@@ -69,12 +75,23 @@ impl Repairs {
         let mut params = *params;
         params.matrix = Zeroable::zeroed();
         (params.level, params.sharp) = (0.0, 0);
-        let parts = [&photo.id.to_le_bytes(), bytes_of(&params), cast_slice(lens)].concat();
+        let fills = photo.fills.as_ref().map_or(0, |f| u64::from(f.id));
+        let parts =
+            [&photo.id.to_le_bytes(), &fills.to_le_bytes(), bytes_of(&params), cast_slice(lens)]
+                .concat();
         if self.buffers.is_some() && self.made_from == parts && self.spots == settings.spots {
             return self.version;
         }
         let gpu = &develop.gpu;
-        let layout = Layout::new(&settings.spots, half_of(photo), pixels(photo));
+        let fills: Vec<Option<Filling>> = photo
+            .removals(settings)
+            .iter()
+            .map(|removal| {
+                let layer = photo.fills.as_ref()?.place(removal)?;
+                Some((removal.area_around_middle(), layer))
+            })
+            .collect();
+        let layout = Layout::new(&settings.spots, &fills, half_of(photo), pixels(photo));
         let spots = gpu.storage(&layout.data);
         let lists = gpu.storage(&layout.lists);
         let edges = gpu.storage(&vec![[0.0f32; 4]; layout.edges.max(1)]);
@@ -92,6 +109,8 @@ impl Repairs {
                 (10, lists.as_entire_binding()),
                 (11, edges.as_entire_binding()),
                 (12, wave.as_entire_binding()),
+                (13, Res::TextureView(&photo.half)),
+                (14, Res::TextureView(self.fills(develop, photo))),
             ];
             develop.pass(encoder, &develop.stages.edges, &entries, size);
         }
@@ -117,13 +136,17 @@ impl Repairs {
         self.buffer(develop, 1)
     }
 
+    pub fn fills<'a>(&self, develop: &'a Develop, photo: &'a Photo) -> &'a wgpu::TextureView {
+        photo.fills.as_ref().map_or(&develop.stages.nothing_found, |f| &f.texture)
+    }
+
     pub fn edges<'a>(&'a self, develop: &'a Develop) -> &'a wgpu::Buffer {
         self.buffer(develop, 2)
     }
 }
 
 /// Half the photo's size, in halves of its diagonal.
-fn half_of(photo: &Photo) -> [f32; 2] {
+pub(crate) fn half_of(photo: &Photo) -> [f32; 2] {
     let (w, h) = photo.size(0);
     let diagonal = (w as f32).hypot(h as f32);
     [w as f32 / diagonal, h as f32 / diagonal]
@@ -135,36 +158,54 @@ fn pixels(photo: &Photo) -> f32 {
     (w as f32).hypot(h as f32) / 4.0
 }
 
-/// A spot in centred places.
-struct Shape {
+/// A line that was painted, in centred places.
+pub(crate) struct Outline {
     pieces: Vec<Piece>,
     radius: f32,
+}
+
+/// A spot in centred places.
+struct Shape {
+    line: Outline,
     offset: Place,
+}
+
+impl std::ops::Deref for Shape {
+    type Target = Outline;
+    fn deref(&self) -> &Outline {
+        &self.line
+    }
 }
 
 impl Shape {
     fn new(spot: &Spot, half: [f32; 2]) -> Self {
-        let dabs: Vec<Place> = spot
-            .path
-            .dabs()
-            .iter()
-            .map(|d| [0, 1].map(|i| (2.0 * d.at()[i] - 1.0) * half[i]))
-            .collect();
+        let offset = if spot.has_source() { spot.offset } else { [0.0; 2] };
+        let radius = if spot.kind == SpotKind::Remove { spot.size * BEYOND } else { spot.size };
+        Self {
+            line: Outline { radius, ..Outline::of(&spot.path, spot.size, half) },
+            offset: [0, 1].map(|i| 2.0 * offset[i] * half[i]),
+        }
+    }
+}
+
+impl Outline {
+    pub fn of(path: &Path, radius: f32, half: [f32; 2]) -> Self {
+        let dabs: Vec<Place> =
+            path.dabs().iter().map(|d| [0, 1].map(|i| (2.0 * d.at()[i] - 1.0) * half[i])).collect();
         let pieces = match dabs.len() {
             1 => vec![[dabs[0]; 2]],
-            _ => dabs.windows(2).flat_map(|p| cut([p[0], p[1]], PIECE * spot.size)).collect(),
+            _ => dabs.windows(2).flat_map(|p| cut([p[0], p[1]], PIECE * radius)).collect(),
         };
-        let offset = if spot.has_source() { spot.offset } else { [0.0; 2] };
-        Self { pieces, radius: spot.size, offset: [0, 1].map(|i| 2.0 * offset[i] * half[i]) }
+        Self { pieces, radius }
     }
 
     /// From the middle of the line.
-    fn distance(&self, at: Place) -> f32 {
+    pub fn distance(&self, at: Place) -> f32 {
         self.pieces.iter().map(|p| distance(at, *p)).fold(f32::MAX, f32::min)
     }
 
     /// The box around it, `more` radii larger than needed.
-    fn area(&self, more: f32) -> Area {
+    pub fn area(&self, more: f32) -> Area {
         let mut area = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for end in self.pieces.iter().flatten() {
             for i in 0..2 {
@@ -231,7 +272,7 @@ fn distance([x, y]: Place, [a, b]: Piece) -> f32 {
     (fx - dx * t).hypot(fy - dy * t)
 }
 
-fn overlap(a: Area, b: Area) -> bool {
+pub(crate) fn overlap(a: Area, b: Area) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
@@ -253,7 +294,13 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(spots: &[Spot], half: [f32; 2], pixels: f32) -> Self {
+    /// `fills` are for the spots that remove something, in the same order.
+    fn new(spots: &[Spot], fills: &[Option<Filling>], half: [f32; 2], pixels: f32) -> Self {
+        let mut fills = fills.iter().copied();
+        let fills: Vec<Option<Filling>> = spots
+            .iter()
+            .map(|s| if s.kind == SpotKind::Remove { fills.next().flatten() } else { None })
+            .collect();
         let shapes: Vec<Shape> = spots.iter().map(|s| Shape::new(s, half)).collect();
         let areas: Vec<Area> = shapes.iter().map(|s| s.area(0.5)).collect();
         // Whatever a spot reads has to be finished first.
@@ -290,6 +337,7 @@ impl Layout {
                     SpotKind::Heal => 0.0,
                     SpotKind::Clone => 1.0,
                     SpotKind::RedEye => 2.0,
+                    SpotKind::Remove => 3.0,
                 };
                 let [x, y] = shape.offset;
                 data[1 + 3 * i] = [shape.radius, full, spot.opacity / 100.0, kind];
@@ -298,6 +346,15 @@ impl Layout {
                 let reach = REACH * shape.radius;
                 let fade = if shape.is_round() { 0.0 } else { 1.0 / (reach * reach) };
                 data[3 + 3 * i] = [data.len() as f32, shape.pieces.len() as f32, fade, 0.0];
+                if spot.kind == SpotKind::Remove {
+                    // Until there is something to fill it with, nothing happens.
+                    let opacity = if fills[i].is_some() { spot.opacity / 100.0 } else { 0.0 };
+                    data[1 + 3 * i] = [shape.radius, spot.size, opacity, kind];
+                    let (area, layer) = fills[i].unwrap_or(([0.0, 0.0, 1.0, 1.0], 0));
+                    let texel = (area[2] - area[0]) * pixels / FILL_SIDE as f32;
+                    data[2 + 3 * i] = area;
+                    data[3 + 3 * i][2..].copy_from_slice(&[layer as f32, texel.log2().max(0.0)]);
+                }
                 for piece in &shape.pieces {
                     let near = |e: &[f32; 4]| {
                         fade == 0.0 || distance([e[0], e[1]], *piece) < reach + shape.radius

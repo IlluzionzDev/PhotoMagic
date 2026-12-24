@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use pm_edit::Find;
 
 use anyhow::{Context, Result};
-use pm_edit::Settings;
-use pm_engine::{Develop, Map, Photo};
+use pm_edit::{Settings, SpotKind};
+use pm_engine::{Develop, Fill, Map, Photo, Removal};
 use pm_raw::RawPhoto;
 
 use crate::find::{self, Studied, find};
 use crate::picture::{self, Picture};
-use crate::saved::{name, pack, unpack};
-use crate::{Models, Report, Runtime, Saved, Skill, denoise};
+use crate::saved::{name, pack, pack_bytes, unpack, unpack_bytes};
+use crate::{Models, Report, Runtime, Saved, Skill, denoise, remove};
 
 /// Bytes that results may take up. A photo without noise needs about 25 MB.
 const ROOM: u64 = 5 << 30;
@@ -37,6 +37,9 @@ pub fn needed(settings: &Settings) -> Vec<Skill> {
         if !skills.contains(&skill) {
             skills.push(skill);
         }
+    }
+    if settings.spots.iter().any(|s| s.kind == SpotKind::Remove) {
+        skills.push(Skill::Remove);
     }
     skills
 }
@@ -98,6 +101,70 @@ impl Assistant {
         Map::from_bytes(&self.saved.load(&Self::map_name(content, what))?).ok()
     }
 
+    fn fill_name(content: &Content, photo: &Photo, removal: &Removal) -> String {
+        let version = Skill::Remove.model().version();
+        let what = format!("{:?} {removal:?}", photo.size(0));
+        name(&[content, b"remove 1", version.as_bytes(), what.as_bytes()])
+    }
+
+    fn saved_fill(&self, content: &Content, photo: &Photo, removal: &Removal) -> Option<Fill> {
+        let packed = self.saved.load(&Self::fill_name(content, photo, removal))?;
+        Fill::from_bytes(&unpack_bytes(&packed).ok()?).ok()
+    }
+
+    /// Fills the place of removed things. Whatever else was filled is dropped.
+    pub fn add_fills(
+        &self,
+        develop: &Develop,
+        content: &Content,
+        photo: &mut Photo,
+        removals: &[Removal],
+        small: bool,
+        report: Report<'_>,
+    ) -> Result<()> {
+        let known = photo.fills();
+        // The same whatever the amount is set to.
+        let mut clean = None;
+        let mut fills: Vec<(Removal, Arc<Fill>)> = Vec::new();
+        for (i, removal) in removals.iter().enumerate() {
+            let share = |part: f32| report((i as f32 + part) / removals.len() as f32);
+            share(0.0)?;
+            if let Some((_, fill)) = known.iter().find(|(of, _)| of == removal) {
+                fills.push((removal.clone(), fill.clone()));
+                continue;
+            }
+            let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            // For a thumbnail, one that was made without the noise is just as good.
+            let other = removal.with_noise(false);
+            let saved = self
+                .saved_fill(content, photo, removal)
+                .or_else(|| self.saved_fill(content, photo, &other).filter(|_| small));
+            let fill = match saved {
+                Some(fill) => fill,
+                None => {
+                    if clean.is_none()
+                        && removal.clean
+                        && let Some(samples) = photo.clean()
+                    {
+                        clean = Some(develop.denoised(photo, &samples, 1.0, true));
+                    }
+                    let photo = clean.as_ref().unwrap_or(photo);
+                    let earlier: Vec<_> =
+                        removal.earlier.iter().map(|j| (&fills[*j].0, &*fills[*j].1)).collect();
+                    let fill =
+                        remove::fill(&self.runtime, develop, photo, removal, &earlier, &share)
+                            .context("the place of a removed thing could not be filled")?;
+                    let name = Self::fill_name(content, photo, removal);
+                    let _ = pack_bytes(&fill.to_bytes())
+                        .and_then(|packed| self.saved.keep(&name, &packed));
+                    fill
+                }
+            };
+            fills.push((removal.clone(), Arc::new(fill)));
+        }
+        develop.set_fills(photo, fills)
+    }
+
     /// Adds what was worked out before, which takes no model and not much time.
     /// Full resolution has to be added after this.
     pub fn add_saved(
@@ -120,8 +187,14 @@ impl Assistant {
             && let Ok(samples) = self.clean(content, raw, &|_| Ok(()))
             && let Ok(clean) = develop.upload_clean(&photo, &samples, true)
         {
-            return develop.denoised(&photo, &clean, settings.denoise / 100.0, true);
+            photo = develop.denoised(&photo, &clean, settings.denoise / 100.0, true);
         }
+        let fills = photo.removals(settings).into_iter().filter_map(|removal| {
+            let fill = self.saved_fill(content, &photo, &removal)?;
+            Some((removal, Arc::new(fill)))
+        });
+        let fills = fills.collect();
+        let _ = develop.set_fills(&mut photo, fills);
         photo
     }
 
@@ -184,11 +257,13 @@ impl Assistant {
         // same whatever becomes of it.
         self.add_maps(develop, content, &mut photo, &settings.finds(), report)
             .context("something that a mask is about was not found")?;
-        if settings.denoise <= 0.0 || !photo.is_mosaic() {
-            return Ok(photo);
+        if settings.denoise > 0.0 && photo.is_mosaic() {
+            let samples = self.clean(content, raw, report).context("the noise is still there")?;
+            let clean = develop.upload_clean(&photo, &samples, true)?;
+            photo = develop.denoised(&photo, &clean, settings.denoise / 100.0, true);
         }
-        let samples = self.clean(content, raw, report).context("the noise is still there")?;
-        let clean = develop.upload_clean(&photo, &samples, true)?;
-        Ok(develop.denoised(&photo, &clean, settings.denoise / 100.0, true))
+        let removals = photo.removals(settings);
+        self.add_fills(develop, content, &mut photo, &removals, false, report)?;
+        Ok(photo)
     }
 }
