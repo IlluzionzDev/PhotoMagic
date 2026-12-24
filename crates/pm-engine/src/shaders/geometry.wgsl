@@ -17,6 +17,11 @@
 // How healed spots differ from their sources, measured in `edges.wgsl`.
 @group(0) @binding(11) var<storage, read> edges: array<vec4f>;
 
+// The whole photo out of focus, with how much of that to show, and the wide base,
+// the narrow base and the haze that go with it. See `blur.wgsl`.
+@group(0) @binding(15) var soft: texture_2d<f32>;
+@group(0) @binding(16) var soft_local: texture_2d<f32>;
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= textureDimensions(output)) { return; }
@@ -58,7 +63,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let peak = max(texel.r, max(texel.g, texel.b));
     let known = mix(texel.rgb, peak * near.rgb, clipped * near.a);
     // Sharp resampling can dip slightly below zero next to bright edges.
-    let camera = max(known, vec3f(-0.002)) * bend.w;
+    var camera = max(known, vec3f(-0.002)) * bend.w;
 
     let brightness = log2(max(dot(camera, p.luma.xyz), 1.0 / 16384.0));
     let lift = log2(bend.w);
@@ -76,10 +81,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             fit.z * then + fit.w + all.stops,
             hazy.x * then + hazy.y), all.share);
     }
+    var burnt = clipped * (1.0 - near.a);
+    if p.blurred == 1u {
+        let blur = textureSampleLevel(soft, smooth_sampler, uv, 0.0);
+        camera = mix(camera, blur.rgb * bend.w, blur.a);
+        bases = mix(bases, textureSampleLevel(soft_local, smooth_sampler, uv, 0.0).xyz, blur.a);
+        burnt *= 1.0 - blur.a;
+    }
     textureStore(local, id.xy, vec4f(bases.xy + lift, clamp(bases.z, 0.0, 1.0), 0.0));
 
     // A little slack keeps rounding from leaving holes along the edges.
     let slack = 1e-4;
     let outside = h.z <= 0.0 || any(uv < vec2f(-slack)) || any(uv > vec2f(1.0 + slack));
-    textureStore(output, id.xy, vec4f(camera, select(clipped * (1.0 - near.a), -1.0, outside)));
+    textureStore(output, id.xy, vec4f(camera, select(burnt, -1.0, outside)));
 }

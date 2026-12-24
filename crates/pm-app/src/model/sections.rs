@@ -21,6 +21,7 @@ pub enum Section {
     Detail,
     Lens,
     Transform,
+    Blur,
     Effects,
     Calibration,
 }
@@ -29,7 +30,7 @@ use Section as S;
 use Slider as L;
 
 impl Section {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         S::Profile,
         S::WhiteBalance,
         S::Light,
@@ -41,6 +42,7 @@ impl Section {
         S::Detail,
         S::Lens,
         S::Transform,
+        S::Blur,
         S::Effects,
         S::Calibration,
     ];
@@ -63,6 +65,7 @@ impl Section {
             S::Detail => &[Group::Sharpening, Group::Noise],
             S::Lens => &[Group::Lens],
             S::Transform => &[Group::Transform],
+            S::Blur => &[Group::Blur],
             S::Effects => &[Group::Vignette, Group::Grain],
             S::Calibration => &[Group::Calibration],
         }
@@ -252,6 +255,10 @@ impl Model {
                     L::PerspectiveY,
                 ],
             ),
+            S::Blur => {
+                let rows = [L::BlurAmount, L::BlurFocus, L::BlurRange, L::BlurHighlights];
+                plain("Lens blur", &rows)
+            }
             S::Effects => tabbed(
                 "Effects",
                 &["Vignette", "Grain"],

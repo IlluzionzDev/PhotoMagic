@@ -15,6 +15,7 @@ use pm_edit::{LENS_REACH, LENS_STEPS, MOST_POINTS, Placement, Settings, curve_ta
 use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
+use crate::blur::{self, Blur};
 use crate::brush::BrushMaps;
 use crate::color::{self, to_gpu, vec4};
 use crate::develop::view;
@@ -88,6 +89,7 @@ pub struct View {
     /// What geometry, noise reduction and tone were last made from.
     made_from: [Vec<u8>; 3],
     repairs: Repairs,
+    blur: Blur,
     /// The same for each layer of masks.
     covers_from: Vec<Vec<u8>>,
     maps: BrushMaps,
@@ -121,7 +123,9 @@ impl View {
         let blurred = if layers.blurred.is_some() { 4 } else { 0 };
         let covers = layers.covers.as_ref().map_or(0, |c| c.texture().depth_or_array_layers());
         let area = area(self.size);
-        (24 + smooth + blurred + u64::from(covers) * 4) * area + self.maps.bytes()
+        (24 + smooth + blurred + u64::from(covers) * 4) * area
+            + self.maps.bytes()
+            + self.blur.bytes()
     }
 }
 
@@ -156,7 +160,7 @@ fn halved((width, height): (u32, u32)) -> (u32, u32) {
     (width.div_ceil(2), height.div_ceil(2))
 }
 
-fn layer(gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
+pub(crate) fn layer(gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
     let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
     view(&gpu.texture("layer", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
 }
@@ -182,6 +186,7 @@ fn covers(gpu: &Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::TextureV
 pub(crate) struct Stages {
     geometry: wgpu::ComputePipeline,
     repairs: wgpu::ComputePipeline,
+    pub lens_blur: blur::Stages,
     pub edges: wgpu::ComputePipeline,
     pub paint: wgpu::ComputePipeline,
     masks: wgpu::ComputePipeline,
@@ -235,6 +240,7 @@ impl Stages {
         Self {
             geometry: gpu.compute(&geometry, "main"),
             repairs: gpu.compute(&repairs, "main"),
+            lens_blur: blur::Stages::new(gpu),
             edges: gpu.compute(&edges, "main"),
             paint: gpu.compute(&brush, "main"),
             masks: gpu.compute(&masks, "main"),
@@ -264,6 +270,27 @@ pub(crate) struct GeometryParams {
     pub sharp: u32,
     lens: u32,
     reach: f32,
+    /// 1 = something is out of focus.
+    blurred: u32,
+    pad: [u32; 3],
+}
+
+impl GeometryParams {
+    /// For drawing the whole photo as it is stored, in some size, without a lens.
+    /// Along with it comes how to get from texture coordinates to places.
+    pub fn whole(&self, size: (u32, u32)) -> (Self, [[f32; 4]; 2]) {
+        let ([a, b, x, _], [c, d, y, _]) = (self.to_uv_x, self.to_uv_y);
+        let area = a * d - b * c;
+        let back = [
+            [d / area, -b / area, (b * y - d * x) / area, 0.0],
+            [-c / area, a / area, (c * x - a * y) / area, 0.0],
+        ];
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        let [u, v] = back.map(|row| [row[0] / w, row[1] / h, row[2]]);
+        let columns = [0, 1, 2].map(|i| [u[i], v[i], if i == 2 { 1.0 } else { 0.0 }, 0.0]);
+        // One step smaller than the copy that already has half the size.
+        (Self { matrix: columns, level: 1.0, sharp: 0, lens: 0, blurred: 0, ..*self }, back)
+    }
 }
 
 #[repr(C)]
@@ -350,7 +377,7 @@ fn unit(v: f32) -> f32 {
 }
 
 /// Remembers what a stage was made from. True if that is new.
-fn changed(old: &mut Vec<u8>, parts: &[&[u8]]) -> bool {
+pub(crate) fn changed(old: &mut Vec<u8>, parts: &[&[u8]]) -> bool {
     let new = parts.concat();
     let changed = *old != new;
     *old = new;
@@ -358,6 +385,44 @@ fn changed(old: &mut Vec<u8>, parts: &[&[u8]]) -> bool {
 }
 
 impl Develop {
+    /// Draws all of a photo with its spots repaired, and the surroundings of each
+    /// pixel.
+    pub(crate) fn draw_whole(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        photo: &Photo,
+        settings: &Settings,
+        repairs: &Repairs,
+        params: &GeometryParams,
+        [colours, around]: [&wgpu::TextureView; 2],
+    ) {
+        let size = (colours.texture().width(), colours.texture().height());
+        let params = self.gpu.uniform(params);
+        let lens = self.gpu.storage(&vec![[1.0f32; 4]; LENS_STEPS]);
+        let entries = [
+            (0, params.as_entire_binding()),
+            (1, lens.as_entire_binding()),
+            (2, Res::TextureView(&photo.half)),
+            (3, Res::TextureView(&photo.analysis)),
+            (4, Res::TextureView(&photo.haze)),
+            (5, Res::Sampler(&self.sampler)),
+            (6, Res::TextureView(colours)),
+            (7, Res::TextureView(around)),
+            (8, Res::TextureView(&photo.spill)),
+            (9, repairs.spots(self).as_entire_binding()),
+            (10, repairs.lists(self).as_entire_binding()),
+            (11, repairs.edges(self).as_entire_binding()),
+            (13, Res::TextureView(&photo.half)),
+            (14, Res::TextureView(repairs.fills(self, photo))),
+            (15, Res::TextureView(&photo.half)),
+            (16, Res::TextureView(&photo.half)),
+        ];
+        self.pass(encoder, &self.stages.geometry, &entries, size);
+        if !settings.spots.is_empty() {
+            self.pass(encoder, &self.stages.repairs, &entries, size);
+        }
+    }
+
     /// Records whatever drawing is needed to show a scene in `target`.
     pub fn render(
         &self,
@@ -373,24 +438,29 @@ impl Develop {
                 size,
                 maps: std::mem::take(&mut drawing.maps),
                 repairs: std::mem::take(&mut drawing.repairs),
+                blur: std::mem::take(&mut drawing.blur),
                 ..View::default()
             };
             drawing.layers = Some(Layers::new(&self.gpu, size));
         }
-        let View { layers: Some(layers), made_from, covers_from, maps, repairs, .. } = drawing
+        let View { layers: Some(layers), made_from, covers_from, maps, repairs, blur, .. } =
+            drawing
         else {
             return;
         };
         let (gpu, stages) = (&self.gpu, &self.stages);
         let Scene { photo, settings, .. } = *scene;
 
-        let shape = Shape::new(scene);
+        let mut shape = Shape::new(scene);
         let lens = shape.lens();
         let stored = photo.detail.as_ref().filter(|_| shape.detail).map(view);
         let version = repairs.update(self, encoder, photo, settings, &shape.params, &lens);
+        blur.update(self, encoder, photo, settings, (repairs, version), &shape.params);
+        shape.params.blurred = u32::from(blur.made.is_some());
         let parts = [
             &photo.id.to_le_bytes(),
             &version.to_le_bytes(),
+            &blur.version.to_le_bytes(),
             bytes_of(&shape.params),
             cast_slice(&lens),
         ];
@@ -413,6 +483,8 @@ impl Develop {
                 (11, repairs.edges(self).as_entire_binding()),
                 (13, Res::TextureView(&photo.half)),
                 (14, Res::TextureView(repairs.fills(self, photo))),
+                (15, Res::TextureView(blur.made.as_ref().map_or(&photo.half, |m| &m[0]))),
+                (16, Res::TextureView(blur.made.as_ref().map_or(&photo.half, |m| &m[1]))),
             ];
             self.pass(encoder, &stages.geometry, &entries, size);
             if !settings.spots.is_empty() {
@@ -684,6 +756,8 @@ impl Shape {
             sharp: u32::from(detail && !aligned),
             lens: u32::from(warp.lens.is_some()),
             reach: LENS_REACH,
+            blurred: 0,
+            pad: [0; 3],
         };
         Self { params, scale, detail, half: warp.half(), curve: warp.lens }
     }

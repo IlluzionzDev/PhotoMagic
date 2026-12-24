@@ -12,6 +12,7 @@ struct Params {
     sharp: u32,         // 1 = careful resampling, for full resolution
     lens: u32,          // 1 = there is a lens to correct
     reach: f32,         // the distance of the last lens entry
+    blurred: u32,       // 1 = something is out of focus
 }
 
 @group(0) @binding(0) var<uniform> p: Params;

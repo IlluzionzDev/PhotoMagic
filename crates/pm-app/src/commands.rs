@@ -125,6 +125,7 @@ commands! {
     RemoveRejected "Photo" "Remove Rejected Photos…" ["Cmd+Backspace"];
     Crop "Photo" "Crop and Straighten" ["R"];
     PickWhite "Photo" "Pick White Balance" ["W"];
+    PickFocus "Photo" "Pick Focus for Lens Blur" [];
     AutoTone "Photo" "Auto Tone" ["Cmd+U"];
     BlackAndWhite "Photo" "Black and White" ["V"];
     PickColour "Photo" "Pick a Colour to Change" [];

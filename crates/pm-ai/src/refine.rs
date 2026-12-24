@@ -65,7 +65,7 @@ pub(crate) fn refine(picture: &Picture, found: &[f32], size: (usize, usize)) -> 
     let smooth: [_; 4] = std::array::from_fn(|c| mean(&|i| solved[i][c]));
     let texel = |i: usize| std::array::from_fn(|c| f16::from_f32(smooth[c][i]));
     let texels = (0..width * height).into_par_iter().map(texel).collect();
-    Ok(Map { width, height, texels })
+    Ok(Map { width, height, texels, focus: 0.0 })
 }
 
 /// The mean of all values up to `near` pixels away. At the edges there are fewer.

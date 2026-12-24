@@ -2,9 +2,14 @@
 
 mod common;
 
-use common::{SIZE, difference, gradient, on_screen, photo_of, pixel, samples, studio};
-use pm_edit::{Crop, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance};
-use pm_engine::{DisplaySpace, Photo, Still, View};
+use std::sync::Arc;
+
+use common::{SIZE, Studio, difference, gradient, on_screen, photo_of, pixel, samples, studio};
+use half::f16;
+use pm_edit::{
+    Crop, Find, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance,
+};
+use pm_engine::{DisplaySpace, Map, Photo, Still, View};
 use pm_raw::RawPhoto;
 
 #[test]
@@ -215,10 +220,19 @@ fn busy(x: u32, y: u32) -> [f32; 3] {
     [0.0, 2.1, 4.2].map(|shift| level * edge * speck * (1.0 + 0.7 * (hue + shift).cos()))
 }
 
+/// The same photo, with everything on the left near and on the right far away.
+fn busy_with_distances(studio: &Studio) -> Photo {
+    let mut photo = studio.load(&photo_of(busy, 0));
+    let texels = (0..60 * 40).map(|i| [0.0, 0.0, 0.0, (i % 60) as f32 / 59.0].map(f16::from_f32));
+    let map = Map { width: 60, height: 40, texels: texels.collect(), focus: 0.0 };
+    studio.stills.develop.set_maps(&mut photo, vec![(Find::Depth, Arc::new(map))]).unwrap();
+    photo
+}
+
 #[test]
 fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(busy, 0));
+    let photo = busy_with_distances(&studio);
     // Some sliders only matter once another one is up.
     let ready = Settings {
         profile: Some(Profile { name: "Vivid".into(), amount: 100.0 }),
@@ -238,7 +252,10 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
         ..Default::default()
     };
     let grey = Settings { monochrome: true, ..ready.clone() };
-    let (before, before_grey) = (studio.still(&photo, &ready), studio.still(&photo, &grey));
+    // Blur would hide what others do to edges.
+    let soft = Settings { blur_amount: 50.0, ..ready.clone() };
+    let [before, before_grey, before_soft] =
+        [&ready, &grey, &soft].map(|settings| studio.still(&photo, settings));
     for slider in Slider::ALL {
         // These need a measured lens, which a made-up photo does not have.
         if matches!(slider, Slider::LensDistortion | Slider::LensVignetting) {
@@ -249,8 +266,12 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
         if matches!(slider, Slider::Hdr | Slider::Denoise) {
             continue;
         }
-        let is_grey = format!("{slider:?}").starts_with("Grey");
-        let (from, before) = if is_grey { (&grey, &before_grey) } else { (&ready, &before) };
+        let name = format!("{slider:?}");
+        let (from, before) = match () {
+            () if name.starts_with("Grey") => (&grey, &before_grey),
+            () if name.starts_with("Blur") => (&soft, &before_soft),
+            () => (&ready, &before),
+        };
         let (low, high) = slider.range();
         let start = slider.get(from).unwrap();
         let mut most = 0.0f32;
@@ -268,7 +289,7 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
 #[test]
 fn nothing_stale_is_shown_when_settings_change() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(busy, 0));
+    let photo = busy_with_distances(&studio);
     let mut view = View::default();
     // Each step changes something in a different stage, forwards and back.
     let steps: Vec<Settings> = vec![
@@ -277,6 +298,10 @@ fn nothing_stale_is_shown_when_settings_change() {
         Settings { exposure: 1.0, noise_luminance: 80.0, ..Default::default() },
         Settings { exposure: 1.0, noise_luminance: 80.0, distortion: 30.0, ..Default::default() },
         Settings { distortion: 30.0, vignette_amount: -60.0, ..Default::default() },
+        Settings { distortion: 30.0, blur_amount: 80.0, ..Default::default() },
+        Settings { blur_amount: 80.0, exposure: 0.5, ..Default::default() },
+        Settings { blur_amount: 80.0, blur_focus: 100.0, turns: 1, ..Default::default() },
+        Settings { blur_amount: 30.0, blur_focus: 100.0, ..Default::default() },
         Settings {
             profile: Some(Profile { name: "Sepia".into(), amount: 100.0 }),
             ..Default::default()

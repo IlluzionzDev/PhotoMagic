@@ -1573,3 +1573,27 @@ fn things_are_removed_with_a_model() {
     m.set_heal_kind(SpotKind::RedEye);
     assert!(m.spots()[0].kind == SpotKind::Remove && m.selected_spot().is_none());
 }
+
+#[test]
+fn focus_is_picked_for_lens_blur() {
+    let mut m = model();
+    press(&mut m, "D");
+    let amount = Row::Slider(Slider::BlurAmount);
+    m.row_type(amount.id(), "40");
+    assert_eq!(m.dialog, Some(Dialog::GetModel(Skill::Depth)));
+    m.close_dialog();
+    m.edit("Test", "", |s| s.blur_amount = 0.0);
+    m.ai.ready.push(Skill::Depth);
+    m.pick_focus();
+    assert_eq!((m.tool.clone(), m.settings().blur_amount), (Tool::PickFocus, 50.0));
+    let focus = Row::Slider(Slider::BlurFocus);
+    assert_eq!(m.row_state(focus).text, "Auto");
+    m.picked_depth(0.2);
+    assert_eq!(m.settings().blur_focus, 1.0);
+    m.picked_depth(61.7);
+    assert_eq!(m.row_state(focus).text, "62");
+    // It can be tried again until it is right.
+    assert_eq!(m.tool, Tool::PickFocus);
+    m.pick_focus();
+    assert_eq!((m.tool.clone(), m.settings().blur_amount), (Tool::None, 50.0));
+}

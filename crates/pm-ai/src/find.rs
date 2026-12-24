@@ -62,7 +62,34 @@ pub(crate) fn find(
         Find::Depth => depth(runtime, picture)?,
     };
     ensure!(found.iter().all(|v| v.is_finite()), "the model has failed");
-    refine(picture, &found, size)
+    let mut map = refine(picture, &found, size)?;
+    if *what == Find::Depth {
+        map.focus = likely_focus(&found, size);
+    }
+    Ok(map)
+}
+
+/// The distance that most of the middle of the photo has in common. Ground gets
+/// further away little by little, while whatever stands on it is all in one place.
+fn likely_focus(depth: &[f32], (width, height): (usize, usize)) -> f32 {
+    const STEPS: usize = 50;
+    let mut counts = [0.0f32; STEPS + 1];
+    for (i, depth) in depth.iter().enumerate() {
+        let x = (i % width) as f32 / width as f32 - 0.5;
+        let y = (i / width) as f32 / height as f32 - 0.5;
+        let central = (-(x * x + y * y) / (2.0 * 0.17 * 0.17)).exp();
+        // What is far away is rarely what a photo is about.
+        counts[(depth * STEPS as f32).round() as usize] += central * (1.05 - depth);
+    }
+    let around = |i: usize| -> f32 {
+        let near = |d: usize, weight: f32| {
+            let below = i.checked_sub(d).map_or(0.0, |j| counts[j]);
+            weight * (below + counts.get(i + d).copied().unwrap_or(0.0))
+        };
+        counts[i] + near(1, 0.7) + near(2, 0.3)
+    };
+    let best = (0..=STEPS).max_by(|a, b| around(*a).total_cmp(&around(*b)));
+    best.unwrap_or(0) as f32 / STEPS as f32
 }
 
 fn subject(runtime: &Runtime, picture: &Picture) -> Result<Found> {
@@ -301,6 +328,30 @@ mod tests {
         let found = persons(&kinds, &boxes);
         assert_eq!(found.len(), 2);
         assert!((found[0][0] - 0.55).abs() < 1e-6 && (found[1][0] - 0.41).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_near_thing_in_the_middle_is_in_focus() {
+        // Somebody at 0.3, in front of something far away and behind a near fence
+        // at the bottom.
+        let (width, height) = (80, 60);
+        let depth: Vec<f32> = (0..width * height)
+            .map(|i| match (i % width, i / width) {
+                (_, 50..) => 0.0,
+                (30..50, 15..) => 0.3,
+                _ => 0.95,
+            })
+            .collect();
+        assert_eq!(likely_focus(&depth, (width, height)), 0.3);
+        // On a road, the car counts and not the road.
+        let car = |x: usize, y: usize| (20..60).contains(&x) && (20..35).contains(&y);
+        let depth: Vec<f32> = (0..width * height)
+            .map(|i| match (i % width, i / width) {
+                (x, y) if car(x, y) => 0.6,
+                (_, y) => 1.0 - y as f32 / height as f32,
+            })
+            .collect();
+        assert_eq!(likely_focus(&depth, (width, height)), 0.6);
     }
 
     #[test]

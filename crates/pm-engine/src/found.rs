@@ -36,6 +36,8 @@ pub struct Map {
     pub width: usize,
     pub height: usize,
     pub texels: Vec<[f16; 4]>,
+    /// For distances: where a photo like this is most likely in focus.
+    pub focus: f32,
 }
 
 /// The maps of one photo.
@@ -249,16 +251,18 @@ impl Map {
     /// The numbers one after the other, for keeping them in a file.
     pub fn to_bytes(&self) -> Vec<u8> {
         let size = [self.width as u32, self.height as u32];
-        [bytemuck::cast_slice(&size), bytemuck::cast_slice::<_, u8>(&self.texels)].concat()
+        let texels = bytemuck::cast_slice::<_, u8>(&self.texels);
+        [bytemuck::cast_slice(&size), bytemuck::bytes_of(&self.focus), texels].concat()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let (size, texels) = bytes.split_first_chunk::<8>().context("it is too short")?;
+        let (size, rest) = bytes.split_first_chunk::<8>().context("it is too short")?;
+        let (focus, texels) = rest.split_first_chunk::<4>().context("it is too short")?;
         let [width, height] = bytemuck::pod_read_unaligned::<[u32; 2]>(size).map(|v| v as usize);
         let whole = width.checked_mul(height).and_then(|n| n.checked_mul(8));
         ensure!(whole == Some(texels.len()) && width > 0 && height > 0, "it has another size");
         let read = |texel: &[u8; 8]| bytemuck::pod_read_unaligned::<[f16; 4]>(texel);
         let texels = texels.as_chunks::<8>().0.iter().map(read).collect();
-        Ok(Self { width, height, texels })
+        Ok(Self { width, height, texels, focus: f32::from_le_bytes(*focus) })
     }
 }

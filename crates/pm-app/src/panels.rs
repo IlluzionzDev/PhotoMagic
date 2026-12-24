@@ -82,6 +82,12 @@ pub fn update<T: Clone + PartialEq + 'static>(list: &VecModel<T>, new: Vec<T>) {
     }
 }
 
+/// What is being looked for in the photo on screen, if anything.
+fn finding(model: &Model) -> &str {
+    let busy = model.ai.busy.as_ref().filter(|(what, _)| what != "Removing noise");
+    busy.map_or("", |(what, _)| what)
+}
+
 impl Panels {
     pub fn new(ui: &ui::App) -> Self {
         let rows: Vec<Rc<VecModel<ui::SliderRow>>> =
@@ -244,8 +250,7 @@ impl Panels {
         let (stroke, width) = marks.stroke.unwrap_or_default();
         retouch.set_stroke(stroke.into());
         retouch.set_stroke_width(width);
-        let finding = model.ai.busy.as_ref().filter(|(what, _)| what != "Removing noise");
-        retouch.set_finding(finding.map_or("", |(what, _)| what).into());
+        retouch.set_finding(finding(model).into());
 
         let rows = |rows: Vec<Row>| rows.into_iter().map(|r| self.slider(r, model.row_state(r)));
         if let Some(tool) = model.mask_tool() {
@@ -360,6 +365,8 @@ impl Panels {
         adjust.set_light(model.light().map_or(-1, |i| i as i32));
         adjust.set_picking_white(model.tool == Tool::PickNeutral);
         adjust.set_picking_colour(model.tool == Tool::PickColour);
+        adjust.set_picking_focus(model.tool == Tool::PickFocus);
+        adjust.set_finding(finding(model).into());
 
         let path = model.curve_path();
         if adjust.get_curve_path() != path.as_str() {

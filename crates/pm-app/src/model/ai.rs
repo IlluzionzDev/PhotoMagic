@@ -5,7 +5,7 @@ use pm_ai::Skill;
 use pm_edit::{Combine, SpotKind};
 
 use super::masks::ShapeKind;
-use super::{Action, Dialog, Model};
+use super::{Action, Dialog, Model, Tool};
 
 /// What to do once a model is there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +14,7 @@ pub(super) enum Then {
     Shape(ShapeKind, Option<Combine>),
     /// Removing things with the healing tool.
     Remove,
+    PickFocus,
 }
 
 /// A model on its way to this computer.
@@ -73,6 +74,21 @@ impl Model {
         false
     }
 
+    /// Starts or stops choosing what lens blur leaves sharp. Without any blur
+    /// nobody would see the difference, so there is some from here on.
+    pub(super) fn pick_focus(&mut self) {
+        if self.tool == Tool::PickFocus {
+            return self.toggle_tool(Tool::PickFocus);
+        }
+        if !self.has_or_ask(Skill::Depth, Then::PickFocus) {
+            return;
+        }
+        self.toggle_tool(Tool::PickFocus);
+        if self.tool == Tool::PickFocus && self.settings().blur_amount == 0.0 {
+            self.edit("Lens blur", "50", |s| s.blur_amount = 50.0);
+        }
+    }
+
     /// Asks for a model that the photo on screen needs.
     pub fn ask_for_missing(&mut self) {
         if let Some(skill) = self.ai.missing.first() {
@@ -109,6 +125,7 @@ impl Model {
         match then {
             Some((_, Then::Shape(kind, how))) => self.start_shape(kind, how),
             Some((_, Then::Remove)) => self.set_heal_kind(SpotKind::Remove),
+            Some((_, Then::PickFocus)) => self.pick_focus(),
             _ => {}
         }
     }

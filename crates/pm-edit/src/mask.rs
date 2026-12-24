@@ -430,6 +430,9 @@ impl Settings {
                 finds.push(find);
             }
         }
+        if self.blur_amount > 0.0 && !finds.contains(&Find::Depth) {
+            finds.push(Find::Depth);
+        }
         finds
     }
 }

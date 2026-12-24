@@ -94,7 +94,7 @@ impl Assistant {
 
     fn map_name(content: &Content, what: &Find) -> String {
         let version = find::skill(what).model().version();
-        name(&[content, b"find 1", version.as_bytes(), format!("{what:?}").as_bytes()])
+        name(&[content, b"find 3", version.as_bytes(), format!("{what:?}").as_bytes()])
     }
 
     fn saved_map(&self, content: &Content, what: &Find) -> Option<Map> {

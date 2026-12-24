@@ -505,8 +505,13 @@ impl Model {
             return self.commit(&name, &detail, merge);
         }
         self.commit(&row.full_name(), &detail, merge);
-        if row == Row::Slider(Slider::Denoise) && self.value(row).is_some_and(|v| v > 0.0) {
-            self.has_or_ask(Skill::Denoise, Then::Nothing);
+        let skill = match row {
+            Row::Slider(Slider::Denoise) => Skill::Denoise,
+            Row::Slider(Slider::BlurAmount) => Skill::Depth,
+            _ => return,
+        };
+        if self.value(row).is_some_and(|v| v > 0.0) {
+            self.has_or_ask(skill, Then::Nothing);
         }
     }
 

@@ -151,6 +151,12 @@ impl Model {
                     self.tool = Tool::None;
                 }
             }
+            // It stays, as finding the right place may take a few tries.
+            Tool::PickFocus => {
+                if let Some(at) = self.photo_at(at) {
+                    self.actions.push(Action::PickDepth(at));
+                }
+            }
             Tool::Guide(_) => self.guide_press(at),
             Tool::Mask(_) | Tool::Heal(_)
                 if self.space.is_some() || self.compare == Compare::Before =>
@@ -195,7 +201,9 @@ impl Model {
             return Pointer::Arrow;
         }
         let grip = match &self.tool {
-            Tool::PickNeutral | Tool::PickColour | Tool::Guide(_) => return Pointer::Cross,
+            Tool::PickNeutral | Tool::PickColour | Tool::PickFocus | Tool::Guide(_) => {
+                return Pointer::Cross;
+            }
             Tool::Mask(_) | Tool::Heal(_) => {
                 let moves = self.pan.is_some() || self.space.is_some();
                 return match (self.is_over_mark(), self.is_making()) {
@@ -791,6 +799,7 @@ impl Model {
                 _ => return false,
             },
             C::PickWhite if develop => self.toggle_tool(Tool::PickNeutral),
+            C::PickFocus if develop => self.pick_focus(),
             C::PickColour if develop => self.toggle_tool(Tool::PickColour),
             C::GuidedUpright if develop => self.toggle_tool(Tool::Guide(None)),
             C::AutoTone if develop && self.can_edit() => {

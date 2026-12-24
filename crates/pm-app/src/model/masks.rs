@@ -894,6 +894,11 @@ impl Model {
 
     /// A distance from 0 to 100 was picked from the photo.
     pub fn picked_depth(&mut self, at: f32) {
+        if self.tool == Tool::PickFocus {
+            // Nought is for the photo to decide.
+            let detail = format!("{at:.0}");
+            return self.edit("Focus", &detail, |s| s.blur_focus = at.round().max(1.0));
+        }
         let around = [(at - 10.0).max(0.0).round(), (at + 10.0).min(100.0).round()];
         self.change_shape(|shape| {
             if let Shape::Depth { range, .. } = shape {

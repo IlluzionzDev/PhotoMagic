@@ -27,6 +27,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     asking(app, folder)?;
     masks(app, folder)?;
     removing(app, folder)?;
+    blur(app, folder)?;
     noise(app, folder)?;
     memory(app, "with models at work")?;
     app.model.borrow_mut().edit("Test", "over", |s| *s = before);
@@ -130,6 +131,57 @@ fn removing(app: &mut App, folder: &Path) -> Result<()> {
     screenshot(app, folder, "107-removed-close")?;
     command(app, Command::Zoom)?;
     app.model.borrow_mut().edit("Test", "without spots", |s| s.spots.clear());
+    settle(app)
+}
+
+fn blur(app: &mut App, folder: &Path) -> Result<()> {
+    app.model.borrow_mut().open_sections = [Section::Blur].into();
+    let row = Row::Slider(Slider::BlurAmount).id();
+    app.model.borrow_mut().row_type(row, "100");
+    wait_for_models(app, "distances for lens blur")?;
+    screenshot(app, folder, "108-lens-blur")?;
+    let mut slide = Samples::new("lens blur slider: event to GPU done");
+    app.model.borrow_mut().row_grab(row);
+    for i in 0..40 {
+        app.wait_for_frame();
+        std::thread::sleep(Duration::from_millis(17));
+        slide.time(|| {
+            app.model.borrow_mut().row_drag(0.5 + (i as f32 * 0.1).sin() * 0.3);
+            app.idle()?;
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+    }
+    app.model.borrow_mut().let_go();
+    slide.report();
+    app.model.borrow_mut().row_type(row, "100");
+    command(app, Command::PickFocus)?;
+    click_on(app, 0.5, 0.85)?;
+    let focus = settings(app).blur_focus;
+    ensure!(focus > 0.0 && focus < 50.0, "the water in front is at {focus}");
+    command(app, Command::PickFocus)?;
+    screenshot(app, folder, "109-focus-in-front")?;
+    // Something else, with the blur in place.
+    let exposure = Row::Slider(Slider::Exposure).id();
+    let mut slide = Samples::new("exposure with lens blur: event to GPU done");
+    app.model.borrow_mut().row_grab(exposure);
+    for i in 0..40 {
+        app.wait_for_frame();
+        std::thread::sleep(Duration::from_millis(17));
+        slide.time(|| {
+            app.model.borrow_mut().row_drag(0.5 + (i as f32 * 0.1).sin() * 0.1);
+            app.idle()?;
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+    }
+    app.model.borrow_mut().let_go();
+    slide.report();
+    app.model.borrow_mut().edit("Test", "without blur", |s| {
+        (s.blur_amount, s.exposure) = (0.0, 0.0);
+    });
     settle(app)
 }
 

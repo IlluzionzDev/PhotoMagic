@@ -22,6 +22,7 @@ pub enum Group {
     Noise,
     Lens,
     Transform,
+    Blur,
     Vignette,
     Grain,
     Calibration,
@@ -31,7 +32,7 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Profile,
         Self::WhiteBalance,
         Self::Light,
@@ -44,6 +45,7 @@ impl Group {
         Self::Noise,
         Self::Lens,
         Self::Transform,
+        Self::Blur,
         Self::Vignette,
         Self::Grain,
         Self::Calibration,
@@ -66,6 +68,7 @@ impl Group {
             Self::Noise => "Noise reduction",
             Self::Lens => "Lens corrections",
             Self::Transform => "Transform",
+            Self::Blur => "Lens blur",
             Self::Vignette => "Vignette",
             Self::Grain => "Grain",
             Self::Calibration => "Calibration",
@@ -141,6 +144,7 @@ impl Group {
                 "perspective_x",
                 "perspective_y",
             ],
+            Self::Blur => &["blur_amount", "blur_focus", "blur_range", "blur_highlights"],
             Self::Vignette => &[
                 "vignette_amount",
                 "vignette_midpoint",

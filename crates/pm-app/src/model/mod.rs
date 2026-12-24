@@ -225,6 +225,8 @@ pub enum Tool {
     Crop(CropTool),
     PickNeutral,
     PickColour,
+    /// What lens blur leaves sharp.
+    PickFocus,
     /// Drawing lines that should be upright or level. Holds the one being
     /// drawn, as fractions of the photo as it was taken.
     Guide(Option<[f32; 4]>),

@@ -11,7 +11,7 @@ use pm_edit::{
     Combine, Crop, Dab, Find, Local, LocalSlider, Mask, Part, Path, Settings, Shape, Stroke,
     WhiteBalance,
 };
-use pm_engine::{Map, Overlay, Photo, Show, View};
+use pm_engine::{Map, Overlay, Photo, Show, Still, View};
 
 fn mask(parts: Vec<Part>) -> Mask {
     Mask { parts, ..Mask::default() }
@@ -209,7 +209,7 @@ fn map(size: usize, texel: impl Fn(f32, f32) -> [f32; 4]) -> Arc<Map> {
     let texels = (0..width * height)
         .map(|i| texel(at(i % width, width), at(i / width, height)).map(f16::from_f32))
         .collect();
-    Arc::new(Map { width, height, texels })
+    Arc::new(Map { width, height, texels, focus: 0.0 })
 }
 
 #[test]
@@ -485,4 +485,42 @@ fn masks_look_the_same_on_screen_and_in_a_file() {
         .max()
         .unwrap();
     assert!(worst <= 2, "{worst}");
+}
+
+#[test]
+fn only_what_is_out_of_focus_is_blurred() {
+    let Some(studio) = studio() else { return };
+    // Fine stripes everywhere, near on the left and far on the right.
+    let stripes = |x: u32, _: u32| if x % 8 < 4 { [0.1; 3] } else { [0.4; 3] };
+    for turns in [0, 1] {
+        let mut photo = studio.load(&photo_of(stripes, turns));
+        let depth = map(100, |x, _| [0.0, 0.0, 0.0, f32::from(u8::from(x > 0.5))]);
+        let develop = &studio.stills.develop;
+        let settings = |amount, focus| Settings {
+            blur_amount: amount,
+            blur_focus: focus,
+            sharpen_amount: 0.0,
+            noise_colour: 0.0,
+            ..Settings::default()
+        };
+        let plain = studio.still(&photo, &settings(0.0, 0.0));
+        // As long as nobody knows the distances, nothing happens.
+        assert_eq!(difference(&plain, &studio.still(&photo, &settings(100.0, 1.0))), 0.0);
+        develop.set_maps(&mut photo, vec![(Find::Depth, depth)]).unwrap();
+        // How much each half varies.
+        let contrast = |still: &Still| {
+            let (w, h) = (still.width, still.height);
+            [w / 8..w * 3 / 8, w * 5 / 8..w * 7 / 8].map(|xs| {
+                let all = xs.flat_map(|x| (h / 4..h * 3 / 4).map(move |y| (x, y)));
+                let all: Vec<i32> = all.map(|(x, y)| pixel(&still.rgb, w, x, y)[1]).collect();
+                all.iter().max().unwrap() - all.iter().min().unwrap()
+            })
+        };
+        let [left, right] = contrast(&plain);
+        assert!(left > 60 && right > 60, "{left} {right}");
+        let [near, far] = contrast(&studio.still(&photo, &settings(100.0, 1.0)));
+        assert!(near == left && far < right / 3, "{turns}: {near} and {far} of {left}");
+        let [near, far] = contrast(&studio.still(&photo, &settings(100.0, 100.0)));
+        assert!(near < left / 3 && far == right, "{turns}: {near} and {far} of {left}");
+    }
 }

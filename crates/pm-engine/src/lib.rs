@@ -1,5 +1,6 @@
 //! The GPU image engine. It knows nothing about the interface.
 
+mod blur;
 mod brush;
 pub mod color;
 mod curve;

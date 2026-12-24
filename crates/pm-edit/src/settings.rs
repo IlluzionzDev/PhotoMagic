@@ -189,6 +189,15 @@ pub struct Settings {
     pub perspective_x: f32,
     pub perspective_y: f32,
 
+    pub blur_amount: f32,
+    /// How far away things are sharp, from 1 for the nearest to 100 for the
+    /// farthest. At 0 the photo itself decides.
+    pub blur_focus: f32,
+    /// How far in front and behind that.
+    pub blur_range: f32,
+    /// How much brighter lights become.
+    pub blur_highlights: f32,
+
     pub vignette_amount: f32,
     pub vignette_midpoint: f32,
     pub vignette_roundness: f32,
@@ -296,6 +305,10 @@ impl Settings {
             perspective_scale: 100.0,
             perspective_x: 0.0,
             perspective_y: 0.0,
+            blur_amount: 0.0,
+            blur_focus: 0.0,
+            blur_range: 20.0,
+            blur_highlights: 20.0,
             vignette_amount: 0.0,
             vignette_midpoint: 50.0,
             vignette_roundness: 0.0,
@@ -610,6 +623,11 @@ sliders! {
     PerspectiveX "X offset" -100.0 100.0 [perspective_x];
     PerspectiveY "Y offset" -100.0 100.0 [perspective_y];
 
+    BlurAmount "Amount" 0.0 100.0 [blur_amount];
+    BlurFocus "Focus" 0.0 100.0 [blur_focus];
+    BlurRange "Range" 0.0 100.0 [blur_range];
+    BlurHighlights "Highlights" 0.0 100.0 [blur_highlights];
+
     VignetteAmount "Amount" -100.0 100.0 [vignette_amount];
     VignetteMidpoint "Midpoint" 0.0 100.0 [vignette_midpoint];
     VignetteRoundness "Roundness" -100.0 100.0 [vignette_roundness];
@@ -724,7 +742,9 @@ impl Slider {
     pub fn text(self, value: f32) -> String {
         let places = self.decimals() as usize;
         let signed = self.range().0 < 0.0;
-        if value == 0.0 {
+        if value == 0.0 && self == Self::BlurFocus {
+            "Auto".into()
+        } else if value == 0.0 {
             "0".into()
         } else if signed {
             format!("{value:+.places$}")

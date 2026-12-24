@@ -11,6 +11,7 @@ struct Geometry {
     sharp: u32,
     lens: u32,
     reach: f32,
+    blurred: u32,
 }
 
 struct Params {

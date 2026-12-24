@@ -40,6 +40,9 @@ export global Adjust {
     in property <[string]> lights;
     in property <int> light;
     in property <bool> picking-white;
+    in property <bool> picking-focus;
+    // What is being looked for in the photo.
+    in property <string> finding;
     callback use-light(int);
 
     in property <string> curve-path;
@@ -294,6 +297,18 @@ component Extras inherits VerticalLayout {
             drag(x, y) => { Adjust.wheel-drag(x, y); }
             reset => { Adjust.wheel-reset(); }
         }
+    }
+    if index == 11: HorizontalLayout {
+        spacing: 6px;
+        padding-bottom: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: Adjust.picking-focus ? "Click what should be sharp." : Adjust.finding != "" ? Adjust.finding + "…" : "";
+            color: Theme.quiet;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        CommandButton { text: "Pick focus"; active: Adjust.picking-focus; command: "PickFocus"; }
     }
     if index == 9 && tab == 0: VerticalLayout {
         spacing: 2px;
