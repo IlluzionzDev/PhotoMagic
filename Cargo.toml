@@ -23,6 +23,7 @@ anyhow = "1"
 arboard = { version = "3.7", default-features = false }
 avif-serialize = "0.8.9"
 bytemuck = { version = "1.25", features = ["derive"] }
+rsraw-sys = "0.1.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 flate2 = "1"

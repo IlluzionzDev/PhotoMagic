@@ -11,6 +11,10 @@ description = "PhotoMagic desktop application"
 name = "photomagic"
 path = "src/main.rs"
 
+[features]
+# A second RAW decoder: see `pm-raw`.
+libraw = ["pm-raw/libraw"]
+
 [dependencies]
 anyhow.workspace = true
 arboard.workspace = true

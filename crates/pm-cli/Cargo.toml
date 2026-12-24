@@ -11,6 +11,10 @@ description = "Headless rendering and benchmarks"
 name = "pm"
 path = "src/main.rs"
 
+[features]
+# A second RAW decoder: see `pm-raw`.
+libraw = ["pm-raw/libraw"]
+
 [dependencies]
 anyhow.workspace = true
 half.workspace = true

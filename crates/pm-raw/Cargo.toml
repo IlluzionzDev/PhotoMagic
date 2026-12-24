@@ -7,8 +7,15 @@ license.workspace = true
 publish.workspace = true
 description = "RAW decoding behind a decoder-neutral interface"
 
+[features]
+# Reads a few more kinds of RAW files with LibRaw, which is C++ under the LGPL 2.1
+# or the CDDL 1.0. Needs a C++ compiler and libclang, and does not work with
+# Microsoft's compiler.
+libraw = ["dep:rsraw-sys", "dep:chrono"]
+
 [dependencies]
 anyhow.workspace = true
+chrono = { workspace = true, optional = true }
 flate2.workspace = true
 half.workspace = true
 image.workspace = true
@@ -16,3 +23,4 @@ kamadak-exif.workspace = true
 moxcms.workspace = true
 rawler.workspace = true
 rayon.workspace = true
+rsraw-sys = { workspace = true, optional = true }

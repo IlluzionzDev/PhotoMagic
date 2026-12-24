@@ -5,6 +5,8 @@
 
 mod cr3;
 mod dng;
+#[cfg(feature = "libraw")]
+mod libraw;
 mod picture;
 pub mod sample;
 mod tiff;
@@ -163,6 +165,9 @@ pub struct PhotoFile(Inside);
 enum Inside {
     Raw(Box<RawFile>),
     Picture(Picture),
+    /// Only the second decoder knows it.
+    #[cfg(feature = "libraw")]
+    Other(RawSource, Box<libraw::Outline>),
 }
 
 struct RawFile {
@@ -181,7 +186,14 @@ impl PhotoFile {
             let picture = guard(|| Picture::new(source.buf().to_vec(), format));
             return Ok(Self(Inside::Picture(picture.with_context(not_supported)?)));
         }
-        let decoder = guard(|| Ok(rawler::get_decoder(&source)?)).with_context(not_supported)?;
+        let decoder = guard(|| Ok(rawler::get_decoder(&source)?));
+        #[cfg(feature = "libraw")]
+        if decoder.is_err()
+            && let Ok(outline) = libraw::outline(source.buf())
+        {
+            return Ok(Self(Inside::Other(source, Box::new(outline))));
+        }
+        let decoder = decoder.with_context(not_supported)?;
         Ok(Self(Inside::Raw(Box::new(RawFile { source, decoder }))))
     }
 
@@ -195,6 +207,8 @@ impl PhotoFile {
         match &self.0 {
             Inside::Raw(file) => file.preview(),
             Inside::Picture(picture) => guard(|| picture.preview()).map(Some),
+            #[cfg(feature = "libraw")]
+            Inside::Other(source, _) => libraw::preview(source.buf()),
         }
     }
 
@@ -203,6 +217,8 @@ impl PhotoFile {
         match &self.0 {
             Inside::Raw(file) => file.quarter_turns(),
             Inside::Picture(picture) => picture.quarter_turns(),
+            #[cfg(feature = "libraw")]
+            Inside::Other(_, outline) => outline.quarter_turns,
         }
     }
 
@@ -211,6 +227,8 @@ impl PhotoFile {
         let (width, height) = match &self.0 {
             Inside::Raw(file) => file.stored_size()?,
             Inside::Picture(picture) => guard(|| picture.stored_size())?,
+            #[cfg(feature = "libraw")]
+            Inside::Other(_, outline) => outline.size,
         };
         Ok(if self.quarter_turns() % 2 == 1 { (height, width) } else { (width, height) })
     }
@@ -219,13 +237,23 @@ impl PhotoFile {
         match &self.0 {
             Inside::Raw(file) => file.info(),
             Inside::Picture(picture) => guard(|| Ok(picture.info())),
+            #[cfg(feature = "libraw")]
+            Inside::Other(_, outline) => Ok(outline.info.clone()),
         }
     }
 
     pub fn decode(&self) -> Result<RawPhoto> {
         match &self.0 {
-            Inside::Raw(file) => file.decode(),
+            Inside::Raw(file) => {
+                let photo = file.decode();
+                // The camera may be known, but not this way of packing photos.
+                #[cfg(feature = "libraw")]
+                let photo = photo.or_else(|e| libraw::decode(file.source.buf()).map_err(|_| e));
+                photo
+            }
             Inside::Picture(picture) => guard(|| picture.decode()),
+            #[cfg(feature = "libraw")]
+            Inside::Other(source, _) => libraw::decode(source.buf()),
         }
     }
 }
