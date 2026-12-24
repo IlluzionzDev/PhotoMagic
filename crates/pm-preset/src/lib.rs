@@ -5,6 +5,7 @@ mod builtin;
 mod import;
 mod library;
 mod lua;
+mod masks;
 mod preset;
 
 pub use import::{Imported, read_file, read_template, read_xmp};

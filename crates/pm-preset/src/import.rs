@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::Preset;
 use crate::lua::{self, Data};
+use crate::masks;
 
 /// A preset from another app, and what could not be brought along.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,12 +47,14 @@ pub fn read_file(path: &Path) -> Result<Imported> {
         }
         _ => bail!("only .xmp, .lrtemplate and .json presets can be imported"),
     };
-    ensure!(
-        !found.preset.settings.is_empty()
-            || !found.preset.by_iso.is_empty()
-            || found.profile.is_some(),
-        "there is nothing in it that PhotoMagic can use"
-    );
+    let is_empty = found.preset.settings.is_empty() && found.preset.by_iso.is_empty();
+    if is_empty && found.profile.is_none() {
+        let mut why = "there is nothing in it that PhotoMagic can use".to_owned();
+        if !found.missing.is_empty() {
+            why += &format!(" (not supported: {})", found.missing.join(", "));
+        }
+        bail!(why);
+    }
     if found.preset.name.trim().is_empty() {
         found.preset.name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     }
@@ -86,12 +89,17 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
         .filter(|n| n.has_tag_name((RDF, "Description")))
         .filter(|n| n.parent_element().is_some_and(|p| p.has_tag_name((RDF, "RDF"))));
     let mut look = None;
+    let mut lists = BTreeMap::new();
     for description in outer {
         for attribute in description.attributes().filter(|a| a.namespace() == Some(CRS)) {
             raw.insert(attribute.name().to_owned(), Raw::Text(attribute.value().to_owned()));
         }
         for node in description.children().filter(|n| n.tag_name().namespace() == Some(CRS)) {
             let name = node.tag_name().name();
+            if holds_masks(name) {
+                lists.insert(name.to_owned(), tree(node, 0));
+                continue;
+            }
             let items: Vec<String> = node
                 .descendants()
                 .filter(|n| {
@@ -113,7 +121,7 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
             raw.insert(name.to_owned(), value);
         }
     }
-    ensure!(!raw.is_empty(), "there are no develop settings in it");
+    ensure!(!raw.is_empty() || !lists.is_empty(), "there are no develop settings in it");
     let words = |name: &str| match raw.get(name) {
         Some(Raw::Text(text)) => Some(text.clone()),
         Some(Raw::List(items)) => items.first().cloned(),
@@ -122,7 +130,7 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
     let name = words("Name").map(|n| plain(&n)).unwrap_or_default();
     let group = words("Group").map(|g| plain(&g)).filter(|g| !g.is_empty());
     let table = table(&mut raw);
-    let (settings, mut missing, mut profile) = convert(raw, look);
+    let (settings, mut missing, mut profile) = convert(raw, look, &lists);
     match table {
         Some(Ok(lut)) => {
             let title = if name.is_empty() { "Imported" } else { &name };
@@ -132,6 +140,40 @@ pub fn read_xmp(text: &str) -> Result<Imported> {
         None => {}
     }
     Ok(Imported { preset: Preset::new(name, settings), group, missing, profile })
+}
+
+fn holds_masks(name: &str) -> bool {
+    masks::LISTS.iter().any(|(list, _)| *list == name)
+}
+
+/// Anything written inside a tag, in the same form as in the older presets.
+fn tree(node: roxmltree::Node, depth: usize) -> Data {
+    let mut entries = Vec::new();
+    collect(node, depth, &mut entries);
+    if entries.is_empty() {
+        return Data::Text(node.text().unwrap_or_default().trim().to_owned());
+    }
+    Data::Table(entries)
+}
+
+/// Deeper than any real file, and shallow enough not to run out of stack.
+const DEEPEST: usize = 24;
+
+fn collect(node: roxmltree::Node, depth: usize, entries: &mut Vec<(Option<String>, Data)>) {
+    for attribute in node.attributes().filter(|a| a.namespace() == Some(CRS)) {
+        let value = Data::Text(attribute.value().to_owned());
+        entries.push((Some(attribute.name().to_owned()), value));
+    }
+    for child in node.children().filter(|c| c.is_element() && depth < DEEPEST) {
+        let tag = child.tag_name();
+        match (tag.namespace(), tag.name()) {
+            (Some(CRS), name) => entries.push((Some(name.to_owned()), tree(child, depth + 1))),
+            (Some(RDF), "li") => entries.push((None, tree(child, depth + 1))),
+            // These only say how the rest is arranged.
+            (Some(RDF), _) => collect(child, depth + 1, entries),
+            _ => {}
+        }
+    }
 }
 
 /// Takes out the colour table, which is stored under the name another setting
@@ -164,8 +206,13 @@ pub fn read_template(text: &str) -> Result<Imported> {
     let settings = data.get("value").and_then(|v| v.get("settings"));
     let Some(Data::Table(entries)) = settings else { bail!("there are no develop settings in it") };
     let mut raw = BTreeMap::new();
+    let mut lists = BTreeMap::new();
     for (name, value) in entries {
         let Some(name) = name else { continue };
+        if holds_masks(name) {
+            lists.insert(name.clone(), value.clone());
+            continue;
+        }
         let value = match value {
             Data::Text(text) => Raw::Text(text.clone()),
             Data::Table(items) => {
@@ -187,7 +234,7 @@ pub fn read_template(text: &str) -> Result<Imported> {
     }
     let name = data.get("title").or_else(|| data.get("internalName")).and_then(Data::text);
     let name = plain(name.unwrap_or_default());
-    let (settings, missing, profile) = convert(raw, None);
+    let (settings, missing, profile) = convert(raw, None, &lists);
     Ok(Imported { preset: Preset::new(name, settings), group: None, missing, profile })
 }
 
@@ -410,7 +457,13 @@ const PANELS: [(&str, &[&str]); 7] = [
 type Converted = (Patch, Vec<String>, Option<(String, Option<Lut>)>);
 
 /// Turns Lightroom's settings into ours, and names those that have no match.
-fn convert(mut raw: BTreeMap<String, Raw>, look: Option<String>) -> Converted {
+fn convert(
+    mut raw: BTreeMap<String, Raw>,
+    look: Option<String>,
+    lists: &BTreeMap<String, Data>,
+) -> Converted {
+    let is_off = |switch: &str| raw.get(switch).is_some_and(|v| !flag(v));
+    let (masks, mut missing) = masks::read(lists, is_off);
     for (switch, prefixes) in PANELS {
         let off = raw.get(switch).is_some_and(|v| !flag(v));
         raw.retain(|name, _| {
@@ -428,7 +481,9 @@ fn convert(mut raw: BTreeMap<String, Raw>, look: Option<String>) -> Converted {
     raw.retain(|name, v| flag(v) || !["LensProfileEnable", "AutoLateralCA"].contains(&&**name));
 
     let mut map = Map::new();
-    let mut missing = Vec::new();
+    if !masks.is_empty() {
+        map.insert("masks".into(), json!(masks));
+    }
     white_balance(&raw, &mut map, &mut missing);
     older_light(&mut raw, &mut map, &mut missing);
     curves(&mut raw, &mut map);
@@ -646,7 +701,7 @@ fn profile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pm_edit::Settings;
+    use pm_edit::{Combine, Part, Settings, Shape};
 
     fn xmp(attributes: &str, inside: &str) -> String {
         format!(
@@ -720,6 +775,118 @@ mod tests {
         let expected = ["Auto tone", "Built-in look table", "Masks", "Moire", "New thing"];
         assert_eq!(found.missing, expected);
         assert_eq!(found.profile, Some(("Mystery".to_owned(), None)));
+    }
+
+    fn masked(corrections: &str) -> Imported {
+        let list = "MaskGroupBasedCorrections";
+        read_xmp(&xmp("", &format!("<crs:{list}><rdf:Seq>{corrections}</rdf:Seq></crs:{list}>")))
+            .unwrap()
+    }
+
+    fn correction(attributes: &str, masks: &str) -> String {
+        format!(
+            r#"<rdf:li><rdf:Description crs:What="Correction" {attributes}><crs:CorrectionMasks>
+            <rdf:Seq>{masks}</rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>"#
+        )
+    }
+
+    #[test]
+    fn masks_come_across_with_their_adjustments() {
+        let gradient = r#"<rdf:li crs:What="Mask/Gradient" crs:MaskActive="true"
+            crs:MaskBlendMode="0" crs:MaskInverted="false" crs:MaskValue="1" crs:ZeroX="0.5"
+            crs:ZeroY="0.4" crs:FullX="0.5" crs:FullY="0.1"/>"#;
+        // Intersected with everything but the darkest parts.
+        let range = r#"<rdf:li><rdf:Description crs:What="Mask/RangeMask" crs:MaskBlendMode="1"
+            crs:MaskInverted="true" crs:MaskValue="0"><crs:CorrectionRangeMask crs:Version="3"
+            crs:Type="2" crs:Invert="false" crs:LumRange="0.1 0.3 0.9 1.0"/></rdf:Description>
+            </rdf:li>"#;
+        let ellipse = r#"<rdf:li crs:What="Mask/CircularGradient" crs:MaskBlendMode="0"
+            crs:MaskInverted="true" crs:MaskValue="1" crs:Top="0.25" crs:Left="0.2"
+            crs:Bottom="0.75" crs:Right="0.6" crs:Angle="0" crs:Feather="26"
+            crs:Flipped="false"/>"#;
+        let brush = r#"<rdf:li><rdf:Description crs:What="Mask/Aggregate" crs:MaskBlendMode="1"
+            crs:MaskInverted="false" crs:MaskValue="0"><crs:Masks><rdf:Seq><rdf:li>
+            <rdf:Description crs:What="Mask/Paint" crs:MaskValue="1" crs:Radius="0.05"
+            crs:Flow="0.5" crs:CenterWeight="0.25"><crs:Dabs><rdf:Seq><rdf:li>d 0.2 0.3</rdf:li>
+            <rdf:li>d 0.21 0.3</rdf:li><rdf:li>r 0.02</rdf:li><rdf:li>d 0.22 0.3</rdf:li></rdf:Seq>
+            </crs:Dabs></rdf:Description></rdf:li></rdf:Seq></crs:Masks></rdf:Description>
+            </rdf:li>"#;
+        let sky = r#"crs:CorrectionName="Sky" crs:CorrectionAmount="0.8"
+            crs:LocalExposure2012="-0.25" crs:LocalSaturation="0.3" crs:LocalToningHue="240"
+            crs:LocalGrain="0.2""#;
+        let found = masked(
+            &(correction(sky, &format!("{gradient}{range}"))
+                + &correction("", &format!("{ellipse}{brush}"))),
+        );
+        assert_eq!(found.missing, ["Grain in masks"]);
+        let masks = applied(&found).masks;
+        assert_eq!((masks.len(), masks[0].name.as_str(), &*masks[1].name), (2, "Sky", "Mask 2"));
+        assert_eq!(masks[0].amount, 80.0);
+        let adjust = &masks[0].adjust;
+        assert_eq!((adjust.exposure, adjust.saturation, adjust.colour_hue), (-1.0, 30.0, 0.0));
+        let line = Shape::Linear { from: [0.5, 0.1], to: [0.5, 0.4] };
+        assert_eq!(masks[0].parts[0], Part::from(line));
+        let part = &masks[0].parts[1];
+        assert_eq!((part.how, part.inverted), (Combine::Intersect, false));
+        let Shape::Luminance { range, falloff } = part.shape else { panic!("{part:?}") };
+        assert_eq!(range.map(f32::round), [30.0, 90.0]);
+        assert_eq!(falloff.map(f32::round), [20.0, 10.0]);
+
+        let [outside, brush] = &masks[1].parts[..] else { panic!("{masks:?}") };
+        let Shape::Radial { centre, radius, feather, .. } = outside.shape else { panic!() };
+        assert!(outside.inverted && feather == 26.0);
+        assert!((centre[0] - 0.4).abs() < 1e-6 && (centre[1] - 0.5).abs() < 1e-6);
+        // In pixels of a 3:2 photo it is 0.6 wide and 0.5 high.
+        assert!((radius[0] / radius[1] - 1.2).abs() < 1e-3, "{radius:?}");
+        assert_eq!(brush.how, Combine::Subtract);
+        let Shape::Brush { strokes } = &brush.shape else { panic!() };
+        let lengths: Vec<_> = strokes.iter().map(|s| s.path.dabs().len()).collect();
+        // The second one starts where the first ended.
+        assert_eq!((lengths, strokes[0].flow, strokes[0].feather), (vec![2, 2], 50.0, 75.0));
+        assert!((strokes[0].size / strokes[1].size - 2.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn masks_that_cannot_be_read_are_left_out_whole() {
+        let good = r#"<rdf:li crs:What="Mask/Gradient" crs:ZeroX="0.5" crs:ZeroY="0.4"
+            crs:FullX="0.5" crs:FullY="0.1"/>"#;
+        let person = r#"<rdf:li crs:What="Mask/Image" crs:MaskBlendMode="1" crs:MaskValue="0"/>"#;
+        let colour = r#"<rdf:li><rdf:Description crs:What="Mask/RangeMask">
+            <crs:CorrectionRangeMask crs:Type="1"/></rdf:Description></rdf:li>"#;
+        let found = masked(
+            &(correction("", &format!("{good}{person}"))
+                + &correction("", colour)
+                + &correction(r#"crs:CorrectionName="Kept""#, good)),
+        );
+        assert_eq!(found.missing, ["AI masks", "Colour range masks"]);
+        let masks = applied(&found).masks;
+        assert_eq!((masks.len(), &*masks[0].name), (1, "Kept"));
+    }
+
+    #[test]
+    fn masks_of_older_presets_are_read() {
+        let text = r#"s = { title = "Dusk", value = { settings = {
+            EnableGradientBasedCorrections = true, EnablePaintBasedCorrections = false,
+            GradientBasedCorrections = { { CorrectionActive = true, CorrectionAmount = 1,
+              CorrectionMasks = { { FullX = 0.5, FullY = 0.7, MaskValue = 1,
+                What = "Mask/Gradient", ZeroX = 0.5, ZeroY = 0.8 } },
+              CorrectionRangeMask = { LumFeather = 0.4, LumMax = 1, LumMin = 0.5, Type = 2 },
+              LocalExposure2012 = -0.5, What = "Correction" } },
+            CircularGradientBasedCorrections = { { CorrectionMasks = { { Top = 0.2, Left = 0.2,
+              Bottom = 0.8, Right = 0.8, Feather = 50, Flipped = true,
+              What = "Mask/CircularGradient" } }, LocalClarity = 0.5 } },
+            PaintBasedCorrections = { { CorrectionMasks = { { What = "Mask/Paint" } } } },
+            } } }"#;
+        let found = read_template(text).unwrap();
+        assert!(found.missing.is_empty(), "{:?}", found.missing);
+        let masks = applied(&found).masks;
+        assert_eq!((masks.len(), masks[0].parts.len()), (2, 2));
+        assert_eq!((masks[0].adjust.exposure, masks[1].adjust.clarity), (-2.0, 50.0));
+        assert_eq!(masks[0].parts[1].how, Combine::Intersect);
+        // Flipped ones cover the inside, all others the outside.
+        assert!(!masks[1].parts[0].inverted);
+        let plain = read_template(&text.replace("Flipped = true", "Flipped = false")).unwrap();
+        assert!(applied(&plain).masks[1].parts[0].inverted);
     }
 
     #[test]
