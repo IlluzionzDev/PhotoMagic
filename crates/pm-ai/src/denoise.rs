@@ -41,7 +41,10 @@ pub fn denoise(runtime: &Runtime, raw: &RawPhoto, report: Report<'_>) -> Result<
     let job = Job::new(raw, mosaic);
     let iso = raw.info.iso.unwrap_or(800).clamp(50, 65535) as f32 / 6400.0;
 
-    let chip = runtime.open(Skill::Denoise, "treenet.onnx", Place::Chip(SIZES)).ok();
+    // For drivers that fail in ways that cannot be noticed here.
+    let may_use_chip = std::env::var_os("PHOTOMAGIC_NO_CHIP").is_none();
+    let open = || runtime.open(Skill::Denoise, "treenet.onnx", Place::Chip(SIZES)).ok();
+    let chip = may_use_chip.then(open).flatten();
     let mut trusted = false;
     let mut net = match chip {
         Some(net) => net,
