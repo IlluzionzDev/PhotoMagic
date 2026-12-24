@@ -109,6 +109,7 @@ impl Group {
                 &["sharpen_amount", "sharpen_radius", "sharpen_detail", "sharpen_masking"]
             }
             Self::Noise => &[
+                "denoise",
                 "noise_luminance",
                 "noise_detail",
                 "noise_contrast",

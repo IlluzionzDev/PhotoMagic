@@ -15,19 +15,21 @@ use crate::curve;
 use crate::look::LookCache;
 use crate::masks;
 use crate::measure::{measure, to_look};
-use crate::photo::{Frame, Parts, Source, scaled, unturned};
+use crate::photo::{Clean, Frame, Parts, Source, scaled, unturned};
 use crate::spill::Spill;
 use crate::view::Stages;
 use crate::{DisplaySpace, Gpu, Photo, PreviewImage, Scene, Show, View};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct DemosaicParams {
+pub(crate) struct DemosaicParams {
     black: [f32; 4],
     scale: [f32; 4],
     wb: [f32; 4],
     cfa: [u32; 4],
     size: [u32; 4],
+    /// How much of the samples without noise to use.
+    pub clean: [f32; 4],
 }
 
 #[repr(C)]
@@ -166,22 +168,88 @@ impl Develop {
     }
 
     fn prepare(&self, raw: &RawPhoto, patient: bool) -> Photo {
-        let gpu = &self.gpu;
-        let size = (raw.width, raw.height);
         let source = self.upload(raw, patient);
-        let half_size = (raw.width / 2, raw.height / 2);
+        let camera_to_work = color::camera_to_work(&raw.xyz_to_cam);
+        let luma_work = color::work_luma();
+        let luma_camera: [f64; 3] =
+            std::array::from_fn(|c| (0..3).map(|r| luma_work[r] * camera_to_work[r][c]).sum());
+        let luma = vec4(luma_camera);
+        let measured = measure(raw, [luma[0], luma[1], luma[2]]);
+        let quarter_turns = raw.quarter_turns;
+        let frame = Frame { width: raw.width, height: raw.height, quarter_turns };
+        let (half, analysis, haze) =
+            self.fill_half(&source, frame, luma, measured.airlight, patient);
+        let parts = Parts {
+            frame,
+            source,
+            half,
+            analysis,
+            haze,
+            spill: self.upload_spill(&measured.spill),
+            luma_camera: luma,
+            measured,
+        };
+        Photo::new(raw, parts)
+    }
+
+    /// Sends samples without noise to the graphics card. There has to be one for
+    /// each of the photo's own.
+    pub fn upload_clean(&self, photo: &Photo, samples: &[u16], patient: bool) -> Result<Clean> {
+        let size = (photo.frame.width, photo.frame.height);
+        let right = photo.is_mosaic() && samples.len() == size.0 as usize * size.1 as usize;
+        anyhow::ensure!(right, "these samples belong to another photo");
+        let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
+        let format = wgpu::TextureFormat::R16Uint;
+        let texture = self.gpu.texture("clean", size, 1, format, usage);
+        self.gpu.fill_texture(&texture, bytemuck::cast_slice(samples), size.0 * 2, patient);
+        Ok(Clean(view(&texture)))
+    }
+
+    /// The same photo with as much of its noise gone as `amount` says, from 0 to
+    /// 1. It comes without full resolution.
+    pub fn denoised(&self, photo: &Photo, clean: &Clean, amount: f32, patient: bool) -> Photo {
+        let mut new = photo.share();
+        let Some(mut mosaic) = photo.source.mosaic else { return new };
+        mosaic.clean[0] = amount.clamp(0.0, 1.0);
+        new.source.params = self.gpu.uniform(&mosaic);
+        new.source.mosaic = Some(mosaic);
+        new.source.clean = Some(clean.clone());
+        let airlight = photo.measured.airlight;
+        (new.half, new.analysis, new.haze) =
+            self.fill_half(&new.source, photo.frame, photo.luma_camera, airlight, patient);
+        new.id = Photo::next_id();
+        new
+    }
+
+    /// The photo at half size, and what local adjustments need to know about it.
+    fn fill_half(
+        &self,
+        source: &Source,
+        frame: Frame,
+        luma: [f32; 4],
+        airlight: [f32; 3],
+        patient: bool,
+    ) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+        let gpu = &self.gpu;
+        let size = (frame.width, frame.height);
+        let half_size = (size.0 / 2, size.1 / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
         let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
         let half = gpu.texture("half", half_size, mips, wgpu::TextureFormat::Rgba16Float, usage);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let first = mip_view(&half, 0);
+        let mut entries = vec![
+            (0, source.params.as_entire_binding()),
+            (1, Res::TextureView(&source.view)),
+            (2, Res::TextureView(&first)),
+        ];
+        if source.is_mosaic {
+            entries.push((3, Res::TextureView(source.clean())));
+        }
         self.pass(
             &mut encoder,
             if source.is_mosaic { &self.demosaic_half } else { &self.colour_half },
-            &[
-                (0, source.params.as_entire_binding()),
-                (1, Res::TextureView(&source.view)),
-                (2, Res::TextureView(&mip_view(&half, 0))),
-            ],
+            &entries,
             half_size,
         );
         for level in 1..mips {
@@ -202,28 +270,10 @@ impl Develop {
             gpu.submit(std::mem::replace(&mut encoder, next), true);
         }
 
-        let camera_to_work = color::camera_to_work(&raw.xyz_to_cam);
-        let luma_work = color::work_luma();
-        let luma_camera: [f64; 3] =
-            std::array::from_fn(|c| (0..3).map(|r| luma_work[r] * camera_to_work[r][c]).sum());
         let half = view(&half);
-        let luma = vec4(luma_camera);
-        let measured = measure(raw, [luma[0], luma[1], luma[2]]);
-        let (analysis, haze) = self.analyse(&mut encoder, &half, size, luma, measured.airlight);
+        let (analysis, haze) = self.analyse(&mut encoder, &half, size, luma, airlight);
         gpu.submit(encoder, patient);
-
-        let quarter_turns = raw.quarter_turns;
-        let parts = Parts {
-            frame: Frame { width: raw.width, height: raw.height, quarter_turns },
-            source,
-            half,
-            analysis,
-            haze,
-            spill: self.upload_spill(&measured.spill),
-            luma_camera: luma,
-            measured,
-        };
-        Photo::new(raw, parts)
+        (half, analysis, haze)
     }
 
     /// Sends what the file holds to the graphics card, with what is needed to
@@ -243,16 +293,18 @@ impl Develop {
                 curve: [knee, curve::BASE_CONTRAST, curve::white(), gain],
             })
         };
+        let mut mosaic = None;
         let (format, bytes, params): (_, &[u8], _) = match &raw.pixels {
             Pixels::Mosaic(Mosaic { samples, cfa, black, white }) => {
-                let params = gpu.uniform(&DemosaicParams {
+                let params = mosaic.insert(DemosaicParams {
                     black: *black,
                     scale: std::array::from_fn(|i| 1.0 / (white[i] - black[i]).max(1.0)),
                     wb,
                     cfa: *cfa,
                     size,
+                    clean: [0.0; 4],
                 });
-                (Format::R16Uint, bytemuck::cast_slice(samples), params)
+                (Format::R16Uint, bytemuck::cast_slice(samples), gpu.uniform(params))
             }
             Pixels::Light(pixels) => {
                 (Format::Rgba16Float, bytemuck::cast_slice(pixels), colour(None))
@@ -268,7 +320,8 @@ impl Develop {
         let texture = gpu.texture("source", (raw.width, raw.height), 1, format, usage);
         let texel = format.block_copy_size(None).expect("a plain format");
         gpu.fill_texture(&texture, bytes, raw.width * texel, patient);
-        Source { view: view(&texture), params, texel, is_mosaic: format == Format::R16Uint }
+        let is_mosaic = mosaic.is_some();
+        Source { view: view(&texture), params, texel, is_mosaic, mosaic, clean: None }
     }
 
     fn upload_spill(&self, spill: &Spill) -> wgpu::TextureView {
@@ -363,7 +416,8 @@ impl Develop {
                 self.pass(&mut encoder, &self.detail[step], entries, size);
             };
             let mosaic = (1, Res::TextureView(&source.view));
-            step(0, &[params.clone(), mosaic, strip.clone(), output(0)], around);
+            let clean = (5, Res::TextureView(source.clean()));
+            step(0, &[params.clone(), mosaic, clean, strip.clone(), output(0)], around);
             step(1, &[params.clone(), strip.clone(), input(0), output(1)], around);
             step(2, &[params.clone(), strip.clone(), input(1), output(0)], around);
             let result = (4, Res::TextureView(&whole));

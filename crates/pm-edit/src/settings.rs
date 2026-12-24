@@ -157,6 +157,8 @@ pub struct Settings {
     pub sharpen_radius: f32,
     pub sharpen_detail: f32,
     pub sharpen_masking: f32,
+    /// How much of the noise a trained model takes out of the RAW data. 0 is off.
+    pub denoise: f32,
     pub noise_luminance: f32,
     pub noise_detail: f32,
     pub noise_contrast: f32,
@@ -267,6 +269,7 @@ impl Settings {
             sharpen_radius: 1.0,
             sharpen_detail: 25.0,
             sharpen_masking: 0.0,
+            denoise: 0.0,
             noise_luminance: 0.0,
             noise_detail: 50.0,
             noise_contrast: 0.0,
@@ -579,6 +582,7 @@ sliders! {
     SharpenRadius "Radius" 0.5 3.0 [sharpen_radius];
     SharpenDetail "Detail" 0.0 100.0 [sharpen_detail];
     SharpenMasking "Masking" 0.0 100.0 [sharpen_masking];
+    Denoise "Denoise" 0.0 100.0 [denoise];
     NoiseLuminance "Luminance" 0.0 100.0 [noise_luminance];
     NoiseDetail "Detail" 0.0 100.0 [noise_detail];
     NoiseContrast "Contrast" 0.0 100.0 [noise_contrast];

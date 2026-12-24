@@ -26,7 +26,7 @@ pub use grid::{GridLayout, Mark, ThumbnailGrid, Tile};
 pub use histogram::{Histogram, HistogramReader};
 pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use output::{Output, Proof, ProofLook};
-pub use photo::{Photo, PreviewImage, lens_of};
+pub use photo::{Clean, Photo, PreviewImage, lens_of};
 pub use present::{
     Clipping, DisplaySpace, Presenter, ScreenRange, Strip, Warnings, choose_bright_surface,
     choose_surface,

@@ -4,7 +4,7 @@ mod common;
 
 use common::{SIZE, difference, gradient, on_screen, photo_of, pixel, samples, studio};
 use pm_edit::{Crop, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance};
-use pm_engine::{DisplaySpace, Still, View};
+use pm_engine::{DisplaySpace, Photo, Still, View};
 use pm_raw::RawPhoto;
 
 #[test]
@@ -244,8 +244,9 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
         if matches!(slider, Slider::LensDistortion | Slider::LensVignetting) {
             continue;
         }
-        // And this one a screen with room above white.
-        if *slider == Slider::Hdr {
+        // This one needs a screen with room above white, and that one samples
+        // without noise.
+        if matches!(slider, Slider::Hdr | Slider::Denoise) {
             continue;
         }
         let is_grey = format!("{slider:?}").starts_with("Grey");
@@ -322,6 +323,36 @@ fn unevenness(still: &Still) -> (f32, f32) {
     let red = spread(&|p| f32::from(p[0]) - f32::from(p[1]));
     let blue = spread(&|p| f32::from(p[2]) - f32::from(p[1]));
     (light, red.max(blue))
+}
+
+#[test]
+fn clean_samples_take_the_place_of_noisy_ones_by_their_amount() {
+    let Some(studio) = studio() else { return };
+    let develop = &studio.stills.develop;
+    let clean = photo_of(|_, _| [0.12; 3], 0);
+    let photo = studio.load(&noisy());
+    let samples = &clean.mosaic().unwrap().samples;
+    let samples = develop.upload_clean(&photo, samples, false).unwrap();
+    let settings = Settings::untouched();
+    // Without full resolution, the half-size image is what the screen shows.
+    let at_half_size =
+        |photo: &Photo| on_screen(&studio, &mut View::default(), &photo.share(), &settings, 0);
+    let with = |amount: f32| {
+        let mut photo = develop.denoised(&photo, &samples, amount, false);
+        let fitted = at_half_size(&photo);
+        develop.add_detail(&mut photo, None);
+        (studio.still(&photo, &settings), fitted)
+    };
+    let before = studio.still(&photo, &settings);
+    let (none, half, full) = (with(0.0), with(0.5), with(1.0));
+    assert!(none.0.rgb == before.rgb, "nothing should change without it");
+    assert!(none.1 == at_half_size(&photo));
+    let truth = studio.load(&clean);
+    assert!(full.0.rgb == studio.still(&truth, &settings).rgb, "noise is left");
+    assert!(full.1 == at_half_size(&truth));
+    let [before, half] = [&before, &half.0].map(|still| unevenness(still).0);
+    assert!((0.4..0.6).contains(&(half / before)), "{before} {half}");
+    assert!(develop.upload_clean(&photo, &[0; 7], false).is_err());
 }
 
 #[test]

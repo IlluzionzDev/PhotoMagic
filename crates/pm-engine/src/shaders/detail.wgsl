@@ -18,6 +18,7 @@ struct Params {
     wb: vec4f,
     cfa: vec4u,     // colour at each 2x2 position: 0 red, 1 green, 2 blue
     size: vec4u,
+    clean: vec4f,   // how much of the samples without noise to use
 }
 struct Strip { top: i32, height: i32 }
 
@@ -25,6 +26,7 @@ const MARGIN = 8;
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var raw: texture_2d<u32>;
+@group(0) @binding(5) var clean: texture_2d<u32>;
 @group(0) @binding(2) var<uniform> strip: Strip;
 @group(0) @binding(3) var input: texture_2d<f32>;
 @group(0) @binding(4) var output: texture_storage_2d<rgba16float, write>;
@@ -44,7 +46,11 @@ fn colour_at(c: vec2i) -> u32 {
 fn level(c: vec2i) -> f32 {
     let q = mirror(c);
     let i = (q.y & 1) * 2 + (q.x & 1);
-    return clamp((f32(textureLoad(raw, q, 0).r) - p.black[i]) * p.scale[i], -0.05, 1.0);
+    var value = f32(textureLoad(raw, q, 0).r);
+    if p.clean.x > 0.0 {
+        value = mix(value, f32(textureLoad(clean, q, 0).r), p.clean.x);
+    }
+    return clamp((value - p.black[i]) * p.scale[i], -0.05, 1.0);
 }
 
 fn sensor_pixel(id: vec3u) -> vec2i {

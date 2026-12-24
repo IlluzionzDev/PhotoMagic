@@ -5,6 +5,7 @@ use pm_profile::{Lens, LensDatabase, Shot};
 use pm_raw::PhotoInfo;
 
 use crate::color;
+use crate::develop::DemosaicParams;
 use crate::measure::Measurements;
 
 /// Dimensions as stored, and the turns needed to show the photo upright.
@@ -136,7 +137,14 @@ pub(crate) struct Source {
     pub texel: u32,
     /// Whether it needs demosaicing.
     pub is_mosaic: bool,
+    /// How the mosaic is to be read, to change how much noise stays in it.
+    pub mosaic: Option<DemosaicParams>,
+    pub clean: Option<Clean>,
 }
+
+/// The samples of a photo without their noise, on the GPU.
+#[derive(Clone)]
+pub struct Clean(pub(crate) wgpu::TextureView);
 
 pub(crate) struct Parts {
     pub frame: Frame,
@@ -149,12 +157,23 @@ pub(crate) struct Parts {
     pub measured: Measurements,
 }
 
+impl Source {
+    /// Without clean samples nothing reads them, but something has to be there.
+    pub fn clean(&self) -> &wgpu::TextureView {
+        self.clean.as_ref().map_or(&self.view, |clean| &clean.0)
+    }
+}
+
 impl Photo {
-    pub(crate) fn new(raw: &pm_raw::RawPhoto, parts: Parts) -> Self {
+    pub(crate) fn next_id() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub(crate) fn new(raw: &pm_raw::RawPhoto, parts: Parts) -> Self {
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: Self::next_id(),
             frame: parts.frame,
             source: parts.source,
             half: parts.half,
@@ -202,6 +221,16 @@ impl Photo {
         unturned(across, self.frame.quarter_turns)
     }
 
+    /// Whether noise can be taken out of its samples.
+    pub fn is_mosaic(&self) -> bool {
+        self.source.is_mosaic
+    }
+
+    /// How much of the samples without noise it shows, from 0 to 1.
+    pub fn denoised(&self) -> f32 {
+        self.source.mosaic.map_or(0.0, |m| m.clean[0])
+    }
+
     pub fn has_detail(&self) -> bool {
         self.detail.is_some()
     }
@@ -215,7 +244,8 @@ impl Photo {
     pub fn bytes(&self, with_detail: bool) -> u64 {
         let pixels = u64::from(self.frame.width) * u64::from(self.frame.height);
         // The source, then a quarter of the pixels plus a third for its mips.
-        pixels * u64::from(self.source.texel)
+        let sources = 1 + u64::from(self.source.clean.is_some());
+        pixels * u64::from(self.source.texel) * sources
             + pixels / 4 * 8 * 4 / 3
             + if with_detail { pixels * 8 } else { 0 }
     }
