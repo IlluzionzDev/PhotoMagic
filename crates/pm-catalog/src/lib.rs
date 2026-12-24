@@ -42,4 +42,4 @@ pub use query::{
 pub use rules::{Field, Rule, Rules, Test};
 pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_finished, list_folders};
 pub use smart::{SmartPreviews, open_either, smart_copy};
-pub use xmp::Notes;
+pub use xmp::{Notes, sidecar_of};

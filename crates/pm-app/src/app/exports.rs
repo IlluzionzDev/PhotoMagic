@@ -1,0 +1,288 @@
+//! Exports photos in the background, and says how that went.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use pm_catalog::{Notes, PhotoId, open_either};
+use pm_export::{Afterwards, Existing, Exporter, Job, Made, Outcome, Output, Sidecar};
+
+use super::actions::choose_folder;
+use super::{App, Message, Status};
+use crate::folders;
+use crate::model::{ExportBatch, ExportFile, ExportScope, Offer};
+
+/// How the current batch of exports is going. Counted in files, of which there
+/// can be several from each photo.
+#[derive(Default)]
+pub(super) struct Exports {
+    pub total: usize,
+    pub done: usize,
+    failures: Vec<String>,
+    skipped: usize,
+    several: bool,
+    /// Made from smart previews.
+    reduced: usize,
+    /// What to do with new files once all are there.
+    to_show: Option<PathBuf>,
+    to_open: Vec<(PathBuf, Vec<PathBuf>)>,
+}
+
+fn photos(n: usize) -> String {
+    if n == 1 { "1 photo".into() } else { format!("{n} photos") }
+}
+
+fn files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+impl App {
+    pub(super) fn choose_export_folder(&mut self) -> bool {
+        let start = {
+            let model = self.model.borrow();
+            model.export.folder.clone().or_else(|| model.folder())
+        };
+        let chosen = choose_folder("Export to", start.as_deref());
+        let ok = chosen.is_some();
+        if ok {
+            self.model.borrow_mut().export.folder = chosen;
+        }
+        ok
+    }
+
+    pub(super) fn choose_export_file(&mut self, which: ExportFile) {
+        let dialog = rfd::FileDialog::new();
+        let dialog = match which {
+            ExportFile::Profile | ExportFile::ProofProfile => {
+                dialog.set_title("Colour profile").add_filter("ICC profiles", &["icc", "icm"])
+            }
+            ExportFile::Logo => dialog
+                .set_title("Picture for the watermark")
+                .add_filter("Pictures", &["png", "jpg", "jpeg", "tif", "tiff"]),
+            ExportFile::App if cfg!(target_os = "macos") => {
+                dialog.set_title("Open exported photos in").set_directory("/Applications")
+            }
+            ExportFile::App if cfg!(windows) => {
+                dialog.set_title("Open exported photos in").add_filter("Programs", &["exe"])
+            }
+            ExportFile::App => dialog.set_title("Open exported photos in"),
+        };
+        let chosen = dialog.pick_file();
+        self.model.borrow_mut().export_file_chosen(which, chosen);
+    }
+
+    /// Whether to go on, and what to do with files that are there already.
+    fn ask_about_existing(&self, batch: &mut ExportBatch) -> bool {
+        let there = self.model.borrow().in_the_way(batch);
+        let mut answer = Existing::Rename;
+        if there > 0 {
+            const BOTH: &str = "Keep both";
+            const REPLACE: &str = "Replace";
+            const SKIP: &str = "Skip";
+            let result = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title(format!("{} there already", files(there)))
+                .set_description("Keep both, replace the old ones, or skip these photos?")
+                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+                    BOTH.into(),
+                    REPLACE.into(),
+                    SKIP.into(),
+                ))
+                .show();
+            use rfd::MessageDialogResult as Answer;
+            answer = match result {
+                Answer::Yes => Existing::Rename,
+                Answer::No => Existing::Overwrite,
+                Answer::Custom(name) if name == BOTH => Existing::Rename,
+                Answer::Custom(name) if name == REPLACE => Existing::Overwrite,
+                Answer::Custom(name) if name == SKIP => Existing::Skip,
+                Answer::Cancel => Existing::Skip,
+                _ => return false,
+            };
+        }
+        for options in &mut batch.outputs {
+            if options.existing == Existing::Ask {
+                Arc::make_mut(options).existing = answer;
+            }
+        }
+        true
+    }
+
+    pub(super) fn export(&mut self, scope: ExportScope) {
+        if self.model.borrow().export.folder.is_none() {
+            let needed = self.model.borrow().export_outputs().iter().any(|o| o.folder.is_none());
+            if needed && !self.choose_export_folder() {
+                return;
+            }
+        }
+        let (photos, mut batch) = {
+            let model = self.model.borrow();
+            if let Err(problem) = model.export_example() {
+                drop(model);
+                return self.say(problem, true);
+            }
+            let photos = model.photos_of(scope);
+            let batch = model.export_batch(&photos, model.export_outputs());
+            (photos, batch)
+        };
+        if photos.is_empty() || !self.ask_about_existing(&mut batch) {
+            return;
+        }
+        if !self.is_exporting() {
+            self.exports = Exports::default();
+        }
+        {
+            let mut model = self.model.borrow_mut();
+            model.close_dialog();
+            model.export_photos(&photos, Arc::new(batch));
+        }
+        self.save_session();
+    }
+
+    pub(super) fn export_photo(&mut self, photo: PhotoId, batch: &ExportBatch) {
+        let model = self.model.borrow();
+        let Some(source) = model.library.path(photo) else { return };
+        let Some(content) = model.library.file_of(photo).map(|f| f.facts.content) else { return };
+        let Some(names) = batch.names.get(&photo) else { return };
+        let outputs = batch.outputs.iter().zip(names);
+        let outputs: Vec<_> = outputs
+            .map(|(options, name)| Output { name: name.clone(), options: options.clone() })
+            .collect();
+        let about = model.about(photo);
+        drop(model);
+        let Some(settings) = self.model.borrow_mut().settings_for(photo) else { return };
+        // Only copies of the photo itself have their edit next to them.
+        let copied = outputs.iter().find(|o| !o.options.format.is_drawn());
+        let sidecar = copied.and_then(|output| {
+            let notes = self.notes(photo)?;
+            let allowed = about.allowed(&output.options).unwrap_or_default();
+            let words = pm_catalog::Words {
+                title: allowed.title.into(),
+                caption: allowed.caption.into(),
+                creator: allowed.creator.into(),
+                copyright: allowed.copyright.into(),
+                copy_name: Default::default(),
+            };
+            let notes = Notes { words, keywords: allowed.keywords, ..notes };
+            Some(Sidecar { text: notes.write_into(None).ok()?, name: pm_catalog::sidecar_of })
+        });
+        let (path, smart) = (source.clone(), self.smart.clone());
+        let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
+        self.exports.total += outputs.len();
+        self.exports.several |= outputs.len() > 1;
+        let exporter = self.exporter.get_or_insert_with(|| {
+            let send = self.send.clone();
+            let done = move |outcome| send(Message::Exported(outcome));
+            Exporter::new(&self.gpu, self.develop.clone(), done)
+        });
+        exporter.add(Job { source, read, settings, about, sidecar, outputs });
+    }
+
+    pub(super) fn exported(&mut self, outcome: Outcome) {
+        self.exports.done += 1;
+        match outcome.result {
+            Ok(Made::File(path)) => {
+                self.exports.reduced += usize::from(outcome.reduced);
+                // So that it is not taken for a new photo in the library.
+                self.model.borrow_mut().library.note_export(&path);
+                match &outcome.options.afterwards {
+                    Afterwards::Nothing => {}
+                    Afterwards::Show => self.exports.to_show = Some(path.clone()),
+                    Afterwards::OpenIn(app) => {
+                        let open = &mut self.exports.to_open;
+                        match open.iter_mut().find(|(a, _)| a == app) {
+                            Some((_, files)) => files.push(path.clone()),
+                            None => open.push((app.clone(), vec![path.clone()])),
+                        }
+                    }
+                }
+                self.last_export = Some(path);
+            }
+            Ok(Made::Skipped(_)) => self.exports.skipped += 1,
+            Err(e) => {
+                self.exports.failures.push(format!("{}: {e:#}", folders::name(&outcome.source)));
+            }
+        }
+        self.finish_exports();
+    }
+
+    pub fn is_exporting(&self) -> bool {
+        self.exports.done < self.exports.total || self.model.borrow().exports_pending() > 0
+    }
+
+    pub(super) fn is_export_paused(&self) -> bool {
+        self.exporter.as_ref().is_some_and(Exporter::is_paused)
+    }
+
+    /// How many files are done, for the self-test.
+    pub fn exported_files(&self) -> usize {
+        self.exports.done
+    }
+
+    pub fn pause_exports(&self) {
+        if let Some(exporter) = &self.exporter {
+            exporter.pause(!exporter.is_paused());
+        }
+    }
+
+    /// The photo in progress still finishes, and reports as usual.
+    pub(super) fn cancel_exports(&mut self) {
+        if !self.is_exporting() {
+            return;
+        }
+        self.model.borrow_mut().drop_pending_exports();
+        if let Some(exporter) = &self.exporter {
+            self.exports.total -= exporter.cancel_waiting();
+            exporter.pause(false);
+        }
+        self.finish_exports();
+    }
+
+    /// Says how it went, once nothing is left to do.
+    fn finish_exports(&mut self) {
+        if self.is_exporting() {
+            return;
+        }
+        let Exports { done, failures, skipped, reduced, .. } = &self.exports;
+        let (done, skipped, reduced) = (*done, *skipped, *reduced);
+        let made = done - failures.len() - skipped;
+        let there = match skipped {
+            0 => String::new(),
+            n => format!(", {n} skipped as they were there already"),
+        };
+        let offer = (made > 0).then_some(Offer::ShowExported);
+        // With several files from each photo, those are what was counted.
+        let what = if self.exports.several { files } else { photos };
+        if let Some(first) = failures.first() {
+            let failed = failures.len();
+            let text = format!("{} exported, {failed} failed{there}. {first}", what(made));
+            self.status = Some(Status { text, is_problem: true, until: None, offer });
+            if failed > 1 {
+                let title = format!("{failed} of {} could not be exported", files(done));
+                let lines = failures.clone();
+                self.model.borrow_mut().report(title, lines);
+            }
+        } else if done > 0 {
+            let smart = match reduced {
+                0 => String::new(),
+                1 if made == 1 => " from its smart preview, as the file is not there".into(),
+                n if n == made => " from smart previews, as the files are not there".into(),
+                n => format!(", {n} of them from smart previews, as those files are not there"),
+            };
+            self.say(format!("{} exported{smart}{there}", what(made)), false);
+            if let Some(status) = &mut self.status {
+                status.offer = offer;
+            }
+        }
+        if self.self_test.is_some() {
+            return;
+        }
+        let mut results = Vec::new();
+        let to_show = self.exports.to_show.take();
+        results.extend(to_show.as_deref().map(folders::reveal));
+        let open = std::mem::take(&mut self.exports.to_open);
+        results.extend(open.iter().map(|(app, files)| folders::open_in(app, files)));
+        if let Some(Err(e)) = results.into_iter().find(Result::is_err) {
+            self.say(format!("{e:#}"), true);
+        }
+    }
+}

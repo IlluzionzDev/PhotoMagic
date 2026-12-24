@@ -377,6 +377,7 @@ impl Header {
                 aperture: self.aperture,
                 focal_length: self.focal_length,
                 capture: Capture { make: self.make, model: self.model, ..Default::default() },
+                place: None,
             },
         }
     }

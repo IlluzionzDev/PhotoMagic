@@ -9,13 +9,34 @@ description = "Turns edited photos into finished files"
 
 [dependencies]
 anyhow.workspace = true
+avif-serialize.workspace = true
+bytemuck.workspace = true
 fast_image_resize.workspace = true
+flate2.workspace = true
 image.workspace = true
 moxcms.workspace = true
+parley.workspace = true
 pm-edit.workspace = true
 pm-engine.workspace = true
 pm-raw.workspace = true
+png.workspace = true
+rav1e.workspace = true
+rayon.workspace = true
 serde.workspace = true
+swash.workspace = true
+zune-core.workspace = true
+zune-jpegxl.workspace = true
+
+# Hand-written code for these processors makes AVIF several times faster. The one
+# for Intel and AMD needs an extra tool to build, so it is left out.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+rav1e = { workspace = true, features = ["asm"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation.workspace = true
+objc2-image-io.workspace = true
 
 [dev-dependencies]
+jxl-oxide = { version = "0.12", default-features = false }
+pm-profile.workspace = true
 serde_json.workspace = true

@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+import { Choice, TextButton, Tick } from "controls.slint";
+
+// Shows the photo as it will look in a file or on paper.
+export global Proofing {
+    in property <[string]> spaces;
+    in property <int> space;
+    in property <bool> perceptual;
+    // Only profiles of printers and the like have a choice.
+    in property <bool> has-intent;
+    in property <bool> paper;
+    in property <bool> marks;
+    in property <bool> for-export;
+    callback choose-space(int);
+    callback choose-intent(int);
+    callback toggle-paper;
+    callback toggle-marks;
+    callback use-for-export;
+    callback close;
+}
+
+export component ProofBar inherits Rectangle {
+    background: Theme.panel;
+    clip: true;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 12px;
+        Text { text: "Soft proof"; color: Theme.quiet; vertical-alignment: center; }
+        Choice {
+            width: 170px;
+            model: Proofing.spaces;
+            current: Proofing.space;
+            chosen(index) => { Proofing.choose-space(index); }
+        }
+        if Proofing.has-intent: Choice {
+            width: 130px;
+            model: ["Relative", "Perceptual"];
+            current: Proofing.perceptual ? 1 : 0;
+            chosen(index) => { Proofing.choose-intent(index); }
+        }
+        Tick { text: "Mark lost colours"; on: Proofing.marks; toggled => { Proofing.toggle-marks(); } }
+        if Proofing.has-intent: Tick {
+            text: "Paper and ink";
+            on: Proofing.paper;
+            toggled => { Proofing.toggle-paper(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        TextButton {
+            text: Proofing.for-export ? "Used for export" : "Use for export";
+            enabled: !Proofing.for-export;
+            clicked => { Proofing.use-for-export(); }
+        }
+        TextButton { text: "Done"; clicked => { Proofing.close(); } }
+    }
+}

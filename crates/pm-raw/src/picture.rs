@@ -11,7 +11,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use rayon::prelude::*;
 
-use crate::{Capture, Finished, PhotoInfo, Pixels, Preview, RawPhoto, shutter_text};
+use crate::{Capture, Finished, PhotoInfo, Pixels, Place, Preview, RawPhoto, shutter_text};
 
 /// XYZ (D65) to linear Display P3, which finished pictures are kept in.
 pub(crate) const XYZ_TO_P3: [[f32; 3]; 3] = [
@@ -47,7 +47,10 @@ impl Picture {
         known.contains(&format).then_some(format)
     }
 
-    pub fn new(bytes: Vec<u8>, format: ImageFormat) -> Result<Self> {
+    pub fn new(mut bytes: Vec<u8>, format: ImageFormat) -> Result<Self> {
+        if format == ImageFormat::Png {
+            drop_wrong_names(&mut bytes);
+        }
         let picture = Self { bytes, format, exif: OnceLock::new() };
         // Finds out now if it cannot be read.
         picture.decoder()?;
@@ -139,6 +142,7 @@ impl Picture {
                 artist: text(Tag::Artist),
                 copyright: text(Tag::Copyright),
             },
+            place: place(exif),
         }
     }
 
@@ -197,6 +201,45 @@ impl Picture {
             info: self.info(),
         })
     }
+}
+
+/// macOS writes PNG files whose short note on colours breaks the rules, which
+/// makes the whole file unreadable for us. Such notes are taken out. The colour
+/// profile says the same.
+fn drop_wrong_names(png: &mut Vec<u8>) {
+    let mut at = 8;
+    while let Some(head) = png.get(at..at + 8) {
+        let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let end = at.saturating_add(length).saturating_add(12);
+        match &head[4..] {
+            b"IDAT" => return,
+            // RGB has the number 0 here, and no other is allowed.
+            b"cICP" if png.get(at + 10).is_some_and(|matrix| *matrix != 0) && end <= png.len() => {
+                png.drain(at..end);
+            }
+            _ => at = end,
+        }
+    }
+}
+
+fn place(exif: &Exif) -> Option<Place> {
+    let field = |tag| exif.get_field(tag, In::PRIMARY).map(|f| &f.value);
+    let numbers = |tag| match field(tag) {
+        Some(Value::Rational(v)) => Some(v.iter().map(|r| r.to_f64()).collect::<Vec<_>>()),
+        _ => None,
+    };
+    let three = |tag| <[f64; 3]>::try_from(numbers(tag)?).ok();
+    let letter = |tag| match field(tag) {
+        Some(Value::Ascii(v)) => v.first().and_then(|t| std::str::from_utf8(t).ok()).unwrap_or(""),
+        _ => "",
+    };
+    let below = field(Tag::GPSAltitudeRef).and_then(|v| v.get_uint(0)) == Some(1);
+    let height = numbers(Tag::GPSAltitude).and_then(|v| v.first().copied());
+    Place::new(
+        (three(Tag::GPSLatitude)?, letter(Tag::GPSLatitudeRef)),
+        (three(Tag::GPSLongitude)?, letter(Tag::GPSLongitudeRef)),
+        height.map(|h| if below { -h } else { h }),
+    )
 }
 
 /// Photos have no see-through parts, so white paper is put behind them.

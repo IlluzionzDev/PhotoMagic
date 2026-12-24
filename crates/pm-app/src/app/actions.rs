@@ -6,15 +6,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use pm_catalog::{PhotoId, open_either};
 use pm_edit::Settings;
 use pm_engine::Photo;
-use pm_export::{Exporter, Job, Outcome};
 use winit::window::Fullscreen;
 
-use super::{App, Exports, Message, Status};
+use super::App;
 use crate::folders;
-use crate::model::{Action, Dialog, ExportScope, Model, Offer, Tool};
+use crate::model::{Action, Dialog, Model, Offer, Tool};
 
 /// Files that hold presets or profiles.
 const IMPORTS: [&str; 5] = ["xmp", "lrtemplate", "cube", "dcp", "json"];
@@ -208,7 +206,15 @@ impl App {
                 self.choose_export_folder();
             }
             Action::Export(scope) => self.export(scope),
-            Action::ExportPhoto(photo) => self.export_photo(photo),
+            Action::ExportPhoto(photo, batch) => self.export_photo(photo, &batch),
+            Action::ChooseExportFile(which) => self.choose_export_file(which),
+            Action::ExportPresetsChanged => {
+                let saved = self.model.borrow().exports.save(&self.data);
+                if let Err(e) = saved {
+                    self.say(format!("{e:#}"), true);
+                }
+            }
+            Action::PauseExports => self.pause_exports(),
             Action::Warn(text) => self.say(text, true),
             Action::Say { text, offer } => {
                 self.say(text, false);
@@ -243,17 +249,6 @@ impl App {
                     self.say(format!("{e:#}"), true);
                 }
             }
-        }
-    }
-
-    pub(super) fn cancel_exports(&mut self) {
-        if self.is_exporting() {
-            if let Some(exporter) = &self.exporter {
-                exporter.cancel_waiting();
-            }
-            // The one in progress still finishes, and reports as usual.
-            self.exports.total = (self.exports.done + 1).min(self.exports.total);
-            self.export_progress();
         }
     }
 
@@ -363,96 +358,6 @@ impl App {
             self.say(text, false);
         } else {
             model.dialog = Some(Dialog::ImportReport(report));
-        }
-    }
-
-    fn choose_export_folder(&mut self) -> bool {
-        let start = {
-            let model = self.model.borrow();
-            model.export.folder.clone().or_else(|| model.folder())
-        };
-        let chosen = choose_folder("Export to", start.as_deref());
-        let ok = chosen.is_some();
-        if ok {
-            self.model.borrow_mut().export.folder = chosen;
-        }
-        ok
-    }
-
-    fn export(&mut self, scope: ExportScope) {
-        self.read_export_options();
-        if self.model.borrow().export.folder.is_none() && !self.choose_export_folder() {
-            return;
-        }
-        if !self.is_exporting() {
-            self.exports = Exports::default();
-        }
-        {
-            let mut model = self.model.borrow_mut();
-            model.close_dialog();
-            model.export_photos(scope);
-        }
-        self.save_session();
-    }
-
-    fn export_photo(&mut self, photo: PhotoId) {
-        let mut model = self.model.borrow_mut();
-        let Some(source) = model.library.path(photo) else { return };
-        let Some(content) = model.library.file_of(photo).map(|f| f.facts.content) else { return };
-        let Some(settings) = model.settings_for(photo) else { return };
-        let (path, smart) = (source.clone(), self.smart.clone());
-        let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
-        let job = Job { source, read, settings, options: model.export.clone() };
-        drop(model);
-        self.exports.total += 1;
-        let exporter = self.exporter.get_or_insert_with(|| {
-            let send = self.send.clone();
-            let done = move |outcome| send(Message::Exported(outcome));
-            Exporter::new(&self.gpu, self.develop.clone(), done)
-        });
-        exporter.add(job);
-        self.export_progress();
-    }
-
-    pub(super) fn exported(&mut self, outcome: Outcome) {
-        self.exports.done += 1;
-        match outcome.result {
-            Ok(path) => {
-                self.last_export = Some(path);
-                self.exports.reduced += usize::from(outcome.reduced);
-            }
-            Err(e) => {
-                self.exports.failures.push(format!("{}: {e:#}", folders::name(&outcome.source)));
-            }
-        }
-        self.export_progress();
-    }
-
-    pub fn is_exporting(&self) -> bool {
-        self.exports.done < self.exports.total
-    }
-
-    fn export_progress(&mut self) {
-        let Exports { total, done, failures, reduced } = &self.exports;
-        let made = done - failures.len();
-        let photos = |n: usize| if n == 1 { "1 photo".into() } else { format!("{n} photos") };
-        if done < total {
-            // Shown along with whatever else is going on.
-        } else if let Some(first) = failures.first() {
-            let text = format!("{} exported, {} failed. {first}", photos(made), failures.len());
-            let offer = (made > 0).then_some(Offer::ShowExported);
-            self.status = Some(Status { text, is_problem: true, until: None, offer });
-        } else if made > 0 {
-            let smart = match reduced {
-                0 => String::new(),
-                1 if made == 1 => " from its smart preview, as the file is not there".into(),
-                n if *n == made => " from smart previews, as the files are not there".into(),
-                n => format!(", {n} of them from smart previews, as those files are not there"),
-            };
-            self.say(format!("{} exported{smart}", photos(made)), false);
-            if let Some(status) = &mut self.status {
-                status.offer = Some(Offer::ShowExported);
-            }
         }
     }
 }

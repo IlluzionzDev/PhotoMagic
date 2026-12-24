@@ -4,26 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pm_edit::{Combine, Group, LocalSlider, Shape, Slider, SpotKind, UprightMode};
-use pm_export::ColourSpace;
 use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::commands::{Command, Shortcut};
 use crate::model::{
-    Action, Compare, Dialog, ExportScope, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS,
-    Row, RowState, Screen, Section, ShapeKind, Tool,
+    Action, Compare, Dialog, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS, Row,
+    RowState, Screen, Section, ShapeKind, Tool,
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
-use crate::{colours, folders, ui};
-
-/// Longest sides offered for export.
-const EXPORT_SIZES: [(&str, Option<u32>); 5] = [
-    ("Full size", None),
-    ("4096 pixels", Some(4096)),
-    ("3000 pixels", Some(3000)),
-    ("2048 pixels", Some(2048)),
-    ("1080 pixels", Some(1080)),
-];
+use crate::{colours, exporting, folders, ui};
 
 const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Off,
@@ -61,6 +51,7 @@ pub struct Panels {
     steps: Option<(i64, usize, usize, String)>,
     items: Vec<Item>,
     dialog: Option<Dialog>,
+    export_form: Option<u64>,
     pub shelf: shelf::Shared,
     /// The space taken up by previews, for the settings.
     pub cache_bytes: u64,
@@ -112,6 +103,7 @@ impl Panels {
             dialog: None,
             shelf: Rc::new(RefCell::new(Shelf::new(ui))),
             cache_bytes: 0,
+            export_form: None,
         };
         let adjust = ui.global::<ui::Adjust>();
         adjust.set_sections(panels.sections.clone().into());
@@ -130,7 +122,6 @@ impl Panels {
         retouch.set_detail_rows(detail.into());
         retouch.set_spot_rows(panels.spot_rows.clone().into());
         ui.global::<ui::Browse>().set_presets(panels.presets.clone().into());
-        ui.global::<ui::Dialogs>().set_export_sizes(names(EXPORT_SIZES.map(|(name, _)| name)));
         panels
     }
 
@@ -560,10 +551,7 @@ impl Panels {
                 dialogs.set_current(ui::Dialog::Report);
             }
             Some(Dialog::Export) => {
-                dialogs.set_edited_count(model.edited().len() as i32);
-                dialogs.set_selected_count(model.selection.len() as i32);
-                let folder = model.export.folder.as_deref().map(folders::name);
-                dialogs.set_export_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
+                exporting::show(ui, model, &mut self.export_form);
                 dialogs.set_current(ui::Dialog::Export);
             }
             // The library's own.
@@ -598,26 +586,6 @@ fn report_text(report: &pm_preset::ImportReport) -> (String, Vec<String>) {
         lines.push("Everything in them could be used.".into());
     }
     (title, lines)
-}
-
-pub fn show_export_options(ui: &ui::App, options: &pm_export::ExportOptions) {
-    let dialogs = ui.global::<ui::Dialogs>();
-    let size = EXPORT_SIZES.iter().position(|(_, edge)| *edge == options.long_edge);
-    dialogs.set_export_size(size.unwrap_or(0) as i32);
-    dialogs.set_export_quality(f32::from(options.quality));
-    dialogs.set_export_space(i32::from(options.space == ColourSpace::DisplayP3));
-    dialogs.set_export_metadata(options.metadata);
-}
-
-/// Copies the export dialog's choices into the model.
-pub fn read_export_options(ui: &ui::App, options: &mut pm_export::ExportOptions) {
-    let dialogs = ui.global::<ui::Dialogs>();
-    options.quality = dialogs.get_export_quality().round().clamp(1.0, 100.0) as u8;
-    options.long_edge =
-        EXPORT_SIZES.get(dialogs.get_export_size() as usize).and_then(|(_, edge)| *edge);
-    options.space =
-        if dialogs.get_export_space() == 1 { ColourSpace::DisplayP3 } else { ColourSpace::Srgb };
-    options.metadata = dialogs.get_export_metadata();
 }
 
 /// What the user does only changes the model. Drawing follows from that.
@@ -751,13 +719,6 @@ pub fn connect(
     on!(Dialogs.on_toggle_iso keep, |m| m.adapt_to_iso = !m.adapt_to_iso);
     on!(Dialogs.on_confirm_groups keep, |m, name, group| m.confirm_groups(&name, &group));
     on!(Dialogs.on_rename_preset keep, |m, name, group| m.confirm_rename(&name, &group));
-    on!(Dialogs.on_choose_export_folder keep, |m| m.actions.push(Action::ChooseExportFolder));
-    on!(Dialogs.on_export keep, |m, scope| m.actions.push(Action::Export(match scope {
-        0 => ExportScope::ThisPhoto,
-        1 => ExportScope::SelectedPhotos,
-        _ => ExportScope::EditedPhotos,
-    })));
-
     on!(Stage.on_pressed release, |m, x, y| m.pressed(x, y));
     on!(Stage.on_dragged keep, |m, x, y| m.dragged(x, y));
     on!(Stage.on_hovered keep, |m, x, y| m.hovered(x, y));
@@ -770,6 +731,9 @@ pub fn connect(
     ui.on_status_clicked(move || state.borrow_mut().actions.push(Action::TakeOffer));
     let state = model.clone();
     ui.on_activity_clicked(move || state.borrow_mut().actions.push(Action::StopActivity));
+    let state = model.clone();
+    ui.on_pause_clicked(move || state.borrow_mut().actions.push(Action::PauseExports));
+    exporting::connect(ui, model);
     let state = model.clone();
     ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));
 

@@ -1,5 +1,6 @@
 import { ListView, Slider } from "std-widgets.slint";
 import { Keys, Theme } from "theme.slint";
+import { ExportDialog } from "export.slint";
 import { Choice, Field, TextButton, Tick } from "controls.slint";
 
 export struct ItemRow { label: string, hint: string }
@@ -66,18 +67,6 @@ export global Dialogs {
 
     in property <string> report-title;
     in property <[string]> report;
-
-    in property <string> export-folder;
-    in property <int> edited-count;
-    in property <int> selected-count;
-    in-out property <float> export-quality;
-    in-out property <int> export-size;
-    in-out property <int> export-space;
-    in-out property <bool> export-metadata;
-    in property <[string]> export-sizes;
-    callback choose-export-folder;
-    // This photo, the selected ones, or every edited one.
-    callback export(int);
 
     in property <string> collection-title;
     in property <string> collection-name;
@@ -404,82 +393,6 @@ component Report inherits Card {
     }
 }
 
-component Name inherits Text {
-    width: 60px;
-    vertical-alignment: center;
-    color: Theme.quiet;
-}
-
-component Export inherits Card {
-    width: 430px;
-    height: content.preferred-height;
-    content := VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        Title { text: "Export JPEG"; }
-        HorizontalLayout {
-            spacing: 8px;
-            Name { text: "To"; }
-            Text {
-                text: Dialogs.export-folder;
-                horizontal-stretch: 1;
-                vertical-alignment: center;
-                overflow: elide;
-                color: Theme.text;
-            }
-            TextButton { text: "Choose…"; active: true; clicked => { Dialogs.choose-export-folder(); } }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Name { text: "Size"; }
-            Choice {
-                horizontal-stretch: 1;
-                model: Dialogs.export-sizes;
-                current: Dialogs.export-size;
-                chosen(index) => { Dialogs.export-size = index; }
-            }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Name { text: "Quality"; }
-            Slider { horizontal-stretch: 1; minimum: 40; maximum: 100; value <=> Dialogs.export-quality; }
-            Text { text: round(Dialogs.export-quality); width: 26px; vertical-alignment: center; color: Theme.text; }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Name { text: "Colour"; }
-            Choice {
-                horizontal-stretch: 1;
-                model: ["sRGB (looks right everywhere)", "Display P3 (more vivid)"];
-                current: Dialogs.export-space;
-                chosen(index) => { Dialogs.export-space = index; }
-            }
-        }
-        Tick {
-            text: "Include camera and exposure details";
-            on: Dialogs.export-metadata;
-            toggled => { Dialogs.export-metadata = !Dialogs.export-metadata; }
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 4px;
-            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
-            TextButton {
-                text: Dialogs.edited-count + " edited";
-                active: true;
-                enabled: Dialogs.edited-count > 0;
-                clicked => { Dialogs.export(2); }
-            }
-            if Dialogs.selected-count > 1: TextButton {
-                text: Dialogs.selected-count + " selected";
-                active: true;
-                clicked => { Dialogs.export(1); }
-            }
-            TextButton { text: "This photo"; primary: true; clicked => { Dialogs.export(0); } }
-        }
-    }
-}
-
 component CollectionName inherits Card {
     width: 340px;
     height: content.preferred-height;
@@ -746,7 +659,7 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.groups: Groups { }
     if Dialogs.current == Dialog.rename: Rename { }
     if Dialogs.current == Dialog.report: Report { }
-    if Dialogs.current == Dialog.export: Export { }
+    if Dialogs.current == Dialog.export: ExportDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.collection: CollectionName { }
     if Dialogs.current == Dialog.rules: RuleList { }
     if Dialogs.current == Dialog.keywords: Keywords { }

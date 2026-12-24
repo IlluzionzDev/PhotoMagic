@@ -2,6 +2,8 @@
 
 use pm_catalog::PhotoId;
 use pm_edit::{Canvas, Placement, Settings, Upright, UprightMode, Warp};
+use pm_export::ColourSpace;
+use serde::{Deserialize, Serialize};
 
 use super::{Model, Screen, Tool};
 
@@ -73,7 +75,23 @@ impl Lay<'_> {
 /// Space between two pictures side by side, in interface units.
 const DIVIDER: f32 = 4.0;
 
+/// How the photo is shown while soft proofing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProofView {
+    pub space: ColourSpace,
+    pub perceptual: bool,
+    /// With the tint of the paper and the greyness of its black.
+    pub paper: bool,
+    /// Marks colours that do not fit.
+    pub marks: bool,
+}
+
 impl Model {
+    pub fn is_proofing(&self) -> bool {
+        self.proofing && self.screen == Screen::Develop
+    }
+
     /// The upright size, including any extra turns.
     pub(super) fn photo_size(&self) -> Option<(u32, u32)> {
         let (w, h) = self.frame?;

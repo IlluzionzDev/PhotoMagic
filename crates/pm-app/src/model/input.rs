@@ -677,8 +677,11 @@ impl Model {
             C::SmartPreviews => self.actions.push(Action::MakeSmartPreviews(self.targets())),
             C::Settings => self.dialog = Some(Dialog::Settings),
             C::ImportPresets => self.actions.push(Action::ChooseImports),
-            C::Export if self.can_edit() => self.dialog = Some(Dialog::Export),
-            C::ExportAgain => self.actions.push(Action::Export(ExportScope::ThisPhoto)),
+            C::Export if self.can_edit() => {
+                self.dialog = Some(Dialog::Export);
+                self.export_form += 1;
+            }
+            C::ExportAgain => self.actions.push(Action::Export(ExportScope::Targets)),
 
             C::Undo => self.undo(),
             C::Redo => self.redo(),
@@ -832,6 +835,7 @@ impl Model {
             C::Before => self.toggle_compare(Compare::Before),
             C::SideBySide => self.toggle_compare(Compare::SideBySide),
             C::Reference => self.toggle_reference(),
+            C::SoftProof if develop => self.proofing = !self.proofing,
             C::Clipping if develop => {
                 let on = !(self.warnings.highlights || self.warnings.shadows);
                 self.warnings = Warnings { highlights: on, shadows: on, only: None };

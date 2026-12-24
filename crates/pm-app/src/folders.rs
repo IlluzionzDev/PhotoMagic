@@ -30,6 +30,21 @@ pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into())
 }
 
+/// Opens files in an app of the user's choice.
+pub fn open_in(app: &Path, files: &[PathBuf]) -> Result<()> {
+    use std::process::Command;
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg("-a").arg(app);
+        command
+    } else {
+        Command::new(app)
+    };
+    let opened = command.args(files).spawn();
+    opened.with_context(|| format!("{} could not be opened", name(app)))?;
+    Ok(())
+}
+
 /// Opens the system's file browser with a file selected.
 pub fn reveal(path: &Path) -> Result<()> {
     use std::process::Command;

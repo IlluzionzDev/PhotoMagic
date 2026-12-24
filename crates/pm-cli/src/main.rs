@@ -6,7 +6,9 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use half::f16;
-use pm_catalog::{EditReader, data_folder, is_finished, smart_copy, start_of};
+use pm_catalog::{
+    Edit, EditReader, Naming, data_folder, facts_of, is_finished, smart_copy, start_of,
+};
 use pm_edit::{
     Combine, Crop, Dab, Local, Mask, Part, Patch, Path as Line, Placement, Profile, Settings,
     Shape, Spot, Stroke, WhiteBalance,
@@ -15,17 +17,28 @@ use pm_engine::{
     Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
     StillRenderer, ThumbnailGrid, Tile, View,
 };
-use pm_export::{ColourSpace, ExportOptions, encode, export};
+use pm_export::{
+    About, ColourSpace, Existing, ExportOptions, Exporter, Format, Job, Made, MarkKind, Medium,
+    Metadata, Output, Sharpen, Size, Watermark, draw, encode,
+};
 use pm_preset::{Preset, PresetLibrary, read_file};
 use pm_profile::ProfileLibrary;
 use pm_raw::{Mosaic, PhotoFile, Pixels, RawPhoto};
 
 const HELP: &str = "\
-pm export <raw>... --to <folder>    export JPEGs with the edits made in PhotoMagic
+pm export <raw>... --to <folder>    export with the edits made in PhotoMagic
+    --format <name>                 jpeg, tiff, png, avif, jxl, heic, dng or original
+    --8-bit                         instead of 16 bits, for tiff, png and jxl
     --long-edge <pixels>            make the longest side this size (never larger)
     --quality <1-100>               90 unless given
-    --p3                            Display P3 colour instead of sRGB
-    --no-metadata                   leave out camera and exposure details
+    --max-kb <size>                 lower the quality until files are no larger than this
+    --colour <name>                 srgb, p3, adobe, prophoto, rec2020 or an .icc file
+    --sharpen <for>                 screen, matte or glossy
+    --watermark <text>              in the bottom right corner
+    --name <pattern>                such as {date}-{number} or {name}-web
+    --overwrite, --skip             if a file is there already, instead of a new name
+    --no-metadata                   leave out all details
+    --with-place                    include where it was taken
     --settings <file>               use a preset or settings file instead of the saved edits
 pm render <raw> <out.png> [file]    a quick look with a preset or settings file, next to the
                                     camera's own version
@@ -108,10 +121,44 @@ fn export_all(args: &[String]) -> Result<()> {
         let mut value = || args.next().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--to" => options.folder = Some(value()?.into()),
-            "--long-edge" => options.long_edge = Some(value()?.parse().context("--long-edge")?),
+            "--format" => options.format = format_named(value()?)?,
+            "--8-bit" => options.deep = false,
+            "--long-edge" => {
+                options.size = Size::LongEdge(value()?.parse().context("--long-edge")?);
+            }
             "--quality" => options.quality = value()?.parse().context("--quality")?,
-            "--p3" => options.space = ColourSpace::DisplayP3,
-            "--no-metadata" => options.metadata = false,
+            "--max-kb" => {
+                options.most_kilobytes = Some(value()?.parse().context("--max-kb")?);
+            }
+            "--colour" => {
+                let name = value()?;
+                options.space = match name.as_str() {
+                    "srgb" => ColourSpace::Srgb,
+                    "p3" => ColourSpace::DisplayP3,
+                    "adobe" => ColourSpace::AdobeRgb,
+                    "prophoto" => ColourSpace::ProPhoto,
+                    "rec2020" => ColourSpace::Rec2020,
+                    file => ColourSpace::Profile(file.into()),
+                };
+            }
+            "--sharpen" => {
+                let medium = match value()?.as_str() {
+                    "screen" => Medium::Screen,
+                    "matte" => Medium::Matte,
+                    "glossy" => Medium::Glossy,
+                    other => bail!("--sharpen is screen, matte or glossy, not {other}"),
+                };
+                options.sharpen = Some(Sharpen { medium, ..Default::default() });
+            }
+            "--watermark" => {
+                let kind = MarkKind::Text(value()?.clone());
+                options.watermark = Some(Watermark { kind, ..Default::default() });
+            }
+            "--name" => options.naming = value()?.clone(),
+            "--overwrite" => options.existing = Existing::Overwrite,
+            "--skip" => options.existing = Existing::Skip,
+            "--no-metadata" => options.details = Metadata::Nothing,
+            "--with-place" => options.without_place = false,
             "--settings" => preset = Some(preset_from(Path::new(value()?))?),
             other if other.starts_with("--") => bail!("unknown option {other}\n\n{HELP}"),
             _ => photos.push(PathBuf::from(arg)),
@@ -124,26 +171,55 @@ fn export_all(args: &[String]) -> Result<()> {
     let catalog = data_folder()?.join(pm_catalog::CATALOG);
     let edits = if catalog.exists() { Some(EditReader::open(&catalog)?) } else { None };
     let gpu = Gpu::headless()?;
-    let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
+    let (send, outcomes) = std::sync::mpsc::channel();
+    let exporter = Exporter::new(&gpu, engine(&gpu)?, move |outcome| {
+        let _ = send.send(outcome);
+    });
+    let options = Arc::new(options);
     let mut failed = 0;
-    for photo in &photos {
-        let settings = || -> Result<Settings> {
+    for (i, photo) in photos.iter().enumerate() {
+        let edit = || -> Result<Edit> {
             let start = start_of(is_finished(photo));
             let Some(preset) = &preset else {
-                let Some(edits) = &edits else { return Ok(start) };
+                let Some(edits) = &edits else {
+                    return Ok(Edit { settings: start, ..Default::default() });
+                };
                 let id = edits.photo_at(&std::path::absolute(photo)?)?;
                 let saved = id.map(|id| edits.read(id)).transpose()?.flatten();
-                return Ok(saved.map_or(start, |(edit, _)| edit.settings));
+                return Ok(saved.map_or_else(
+                    || Edit { settings: start, ..Default::default() },
+                    |(edit, _)| edit,
+                ));
             };
             let iso = PhotoFile::open(photo)?.info()?.iso;
-            Ok(preset.apply(&start, 1.0, iso))
+            Ok(Edit { settings: preset.apply(&start, 1.0, iso), ..Default::default() })
         };
-        let result = settings().and_then(|s| export(&renderer, photo, &s, &options));
-        match result {
-            Ok(path) => println!("{}", path.display()),
+        let add = || -> Result<()> {
+            let edit = edit()?;
+            let name = Naming(&options.naming).name(photo, &facts_of(photo)?, options.first + i);
+            let path = photo.clone();
+            exporter.add(Job {
+                source: photo.clone(),
+                read: Box::new(move || PhotoFile::open(&path)?.decode()),
+                settings: edit.settings,
+                about: About::default(),
+                sidecar: None,
+                outputs: vec![Output { name, options: options.clone() }],
+            });
+            Ok(())
+        };
+        if let Err(e) = add() {
+            failed += 1;
+            eprintln!("{}: {e:#}", photo.display());
+        }
+    }
+    for outcome in outcomes.iter().take(photos.len() - failed) {
+        match outcome.result {
+            Ok(Made::File(path)) => println!("{}", path.display()),
+            Ok(Made::Skipped(path)) => println!("{} was there already", path.display()),
             Err(e) => {
                 failed += 1;
-                eprintln!("{}: {e:#}", photo.display());
+                eprintln!("{}: {e:#}", outcome.source.display());
             }
         }
     }
@@ -151,6 +227,20 @@ fn export_all(args: &[String]) -> Result<()> {
         bail!("{failed} of {} photos could not be exported", photos.len());
     }
     Ok(())
+}
+
+fn format_named(name: &str) -> Result<Format> {
+    Ok(match name {
+        "jpeg" | "jpg" => Format::Jpeg,
+        "png" => Format::Png,
+        "tiff" | "tif" => Format::Tiff,
+        "avif" => Format::Avif,
+        "jxl" => Format::JpegXl,
+        "heic" => Format::Heic,
+        "dng" => Format::Dng,
+        "original" => Format::Original,
+        _ => bail!("there is no format called {name}\n\n{HELP}"),
+    })
 }
 
 fn area(size: (u32, u32)) -> [f32; 2] {
@@ -340,10 +430,12 @@ fn check(files: &[PathBuf]) -> Result<()> {
                 exact = shown.iter().zip(row).map(|(a, b)| a.abs_diff(*b)).fold(exact, u8::max);
             }
 
-            let options =
-                ExportOptions { long_edge: Some(1600), quality: 95, ..Default::default() };
+            let size = Size::LongEdge(1600);
+            let options = ExportOptions { size, quality: 95, ..Default::default() };
             let screen = fitted(&gpu, develop, &photo, &settings, 1600)?;
-            let file = image::load_from_memory(&encode(still, &raw.info, &options)?)?.into_rgb8();
+            let drawn = draw(&renderer, &photo, &settings, &options)?;
+            let file = encode(drawn, &raw.info, &About::default(), &options)?;
+            let file = image::load_from_memory(&file)?.into_rgb8();
             if file.dimensions() != (screen.width, screen.height) {
                 bail!("sizes differ: {:?}, {}x{}", file.dimensions(), screen.width, screen.height);
             }
@@ -457,7 +549,14 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
 fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<()> {
     let renderer = StillRenderer::new(gpu, develop);
     let mut steps: [Vec<f64>; 4] = Default::default();
-    for long_edge in [None, Some(2048)] {
+    let web = Size::LongEdge(2048);
+    for (kind, size, format) in [
+        ("full JPEG", Size::Full, Format::Jpeg),
+        ("2048 px JPEG", web, Format::Jpeg),
+        ("16-bit TIFF", Size::Full, Format::Tiff),
+        ("2048 px AVIF", web, Format::Avif),
+    ] {
+        let options = ExportOptions { size, format, ..Default::default() };
         for path in files.iter().cycle().take(files.len().max(8)) {
             let start = Instant::now();
             let lap = || start.elapsed().as_secs_f64() * 1000.0;
@@ -465,20 +564,19 @@ fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<(
             let decoded = lap();
             let mut photo = renderer.develop.load(&raw);
             renderer.develop.add_detail(&mut photo, None);
-            let still = renderer.render(&photo, &everything(photo.size(0)), DisplaySpace::Srgb)?;
+            let drawn = draw(&renderer, &photo, &everything(photo.size(0)), &options)?;
             let rendered = lap();
-            encode(still, &raw.info, &ExportOptions { long_edge, ..Default::default() })?;
+            encode(drawn, &raw.info, &About::default(), &options)?;
             let encoded = lap();
             let parts = [decoded, rendered - decoded, encoded - rendered, encoded];
             for (step, value) in steps.iter_mut().zip(parts) {
                 step.push(value);
             }
         }
-        let size = long_edge.map_or("full size".into(), |edge| format!("{edge} pixels"));
         for (name, step) in ["decode", "render", "encode", "whole photo"].iter().zip(&mut steps) {
             let mut samples = std::mem::take(step);
             samples.sort_by(f64::total_cmp);
-            Timings(samples).report(&format!("export {size}: {name}"), 1000.0);
+            Timings(samples).report(&format!("export {kind}: {name}"), 1000.0);
         }
     }
     Ok(())

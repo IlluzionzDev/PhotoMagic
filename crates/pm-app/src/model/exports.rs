@@ -1,0 +1,268 @@
+//! What to export, and under which names.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Result;
+use pm_catalog::{Naming, PhotoId};
+use pm_edit::Canvas;
+use pm_export::{
+    About, Afterwards, ColourSpace, Existing, ExportOptions, ExportPreset, MarkKind, first_presets,
+    wanted_path,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{Change, ExportFile, ExportScope, Model};
+
+/// Saved export settings, and which of them are ticked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportList {
+    pub presets: Vec<ExportPreset>,
+    pub ticked: BTreeSet<String>,
+    /// The one the form was filled in from.
+    #[serde(skip)]
+    pub chosen: Option<String>,
+}
+
+impl Default for ExportList {
+    fn default() -> Self {
+        Self { presets: first_presets(), ticked: BTreeSet::new(), chosen: None }
+    }
+}
+
+impl ExportList {
+    fn path(data: &Path) -> PathBuf {
+        data.join("export-presets.json")
+    }
+
+    /// A file that cannot be read is put aside, as someone may want it back.
+    pub fn load(data: &Path) -> Self {
+        let path = Self::path(data);
+        let Ok(text) = std::fs::read(&path) else { return Self::default() };
+        serde_json::from_slice(&text).unwrap_or_else(|_| {
+            let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
+            Self::default()
+        })
+    }
+
+    pub fn save(&self, data: &Path) -> Result<()> {
+        pm_catalog::write_whole(&Self::path(data), &serde_json::to_vec_pretty(self)?)
+    }
+
+    pub fn tick(&mut self, index: usize) {
+        if let Some(preset) = self.presets.get(index)
+            && !self.ticked.remove(&preset.name)
+        {
+            self.ticked.insert(preset.name.clone());
+        }
+    }
+
+    /// Replaces the one of the same name, if there is one.
+    pub fn keep(&mut self, name: &str, options: &ExportOptions) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let preset = ExportPreset { name: name.into(), options: options.clone() };
+        match self.presets.iter_mut().find(|p| p.name == name) {
+            Some(old) => *old = preset,
+            None => self.presets.push(preset),
+        }
+        self.chosen = Some(name.into());
+    }
+
+    pub fn remove_chosen(&mut self) {
+        if let Some(name) = self.chosen.take() {
+            self.presets.retain(|p| p.name != name);
+            self.ticked.remove(&name);
+        }
+    }
+}
+
+/// One go at exporting: which files each photo becomes.
+#[derive(Debug, Default, PartialEq)]
+pub struct ExportBatch {
+    pub outputs: Vec<Arc<ExportOptions>>,
+    /// A name for each output.
+    pub names: HashMap<PhotoId, Vec<String>>,
+}
+
+impl Model {
+    pub fn photos_of(&self, scope: ExportScope) -> Vec<PhotoId> {
+        match scope {
+            ExportScope::ThisPhoto => self.current().into_iter().collect(),
+            ExportScope::SelectedPhotos => self.selected(),
+            ExportScope::EditedPhotos => self.edited(),
+            ExportScope::Targets => self.targets(),
+        }
+    }
+
+    /// What to make of each photo: all ticked presets, or else what is in the form.
+    pub fn export_outputs(&self) -> Vec<ExportOptions> {
+        let list = &self.exports;
+        let ticked = list.presets.iter().filter(|p| list.ticked.contains(&p.name));
+        let mut outputs: Vec<_> = ticked.map(|p| p.options.clone()).collect();
+        if outputs.is_empty() {
+            outputs.push(self.export.clone());
+        }
+        for options in &mut outputs {
+            if options.folder.is_none() {
+                options.folder = self.export.folder.clone();
+            }
+        }
+        outputs
+    }
+
+    /// Fills the form in from a preset. Those without a folder use the last one.
+    pub fn choose_export_preset(&mut self, index: usize) {
+        let Some(preset) = self.exports.presets.get(index) else { return };
+        let folder = preset.options.folder.clone().or_else(|| self.export.folder.take());
+        self.export = ExportOptions { folder, ..preset.options.clone() };
+        self.exports.chosen = Some(preset.name.clone());
+        self.export_form += 1;
+    }
+
+    /// Names every file. Two files of one go never get the same name.
+    pub fn export_batch(&self, photos: &[PhotoId], outputs: Vec<ExportOptions>) -> ExportBatch {
+        let mut taken = HashSet::new();
+        let mut names = HashMap::new();
+        for (i, id) in photos.iter().enumerate() {
+            let (Some(source), Some(file)) = (self.library.path(*id), self.library.file_of(*id))
+            else {
+                continue;
+            };
+            let mut name = |options: &ExportOptions| {
+                let pattern = options.naming.trim();
+                let pattern = if pattern.is_empty() { "{name}" } else { pattern };
+                let name = Naming(pattern).name(&source, &file.facts, options.first + i);
+                let is_free = |name: &str| {
+                    let path = wanted_path(&source, name, options).unwrap_or_default();
+                    // Most disks see no difference between large and small letters.
+                    (!taken.contains(&path.to_string_lossy().to_lowercase())).then_some(path)
+                };
+                let numbered = (2..).map(|n| format!("{name}-{n}"));
+                let (name, path) = std::iter::once(name.clone())
+                    .chain(numbered)
+                    .find_map(|n| is_free(&n).map(|path| (n, path)))
+                    .expect("some number is always free");
+                taken.insert(path.to_string_lossy().to_lowercase());
+                name
+            };
+            names.insert(*id, outputs.iter().map(&mut name).collect());
+        }
+        ExportBatch { outputs: outputs.into_iter().map(Arc::new).collect(), names }
+    }
+
+    /// How many files are there already, of those that the user wants to be asked
+    /// about.
+    pub fn in_the_way(&self, batch: &ExportBatch) -> usize {
+        let there = |(id, names): (&PhotoId, &Vec<String>)| {
+            let Some(source) = self.library.path(*id) else { return 0 };
+            let files = batch.outputs.iter().zip(names);
+            files
+                .filter(|(options, _)| options.existing == Existing::Ask)
+                .filter_map(|(options, name)| wanted_path(&source, name, options))
+                .filter(|path| path.exists())
+                .count()
+        };
+        batch.names.iter().map(there).sum()
+    }
+
+    /// Exports photos, reading the edits of any that have not been opened yet.
+    pub fn export_photos(&mut self, photos: &[PhotoId], batch: Arc<ExportBatch>) {
+        self.change_many(photos, &Change::Export(batch));
+    }
+
+    /// Photos whose edits have to be read before they can be exported.
+    pub fn exports_pending(&self) -> usize {
+        let files = |change: &Change| match change {
+            Change::Export(batch) => batch.outputs.len(),
+            _ => 0,
+        };
+        self.pending.iter().map(|(_, change)| files(change)).sum()
+    }
+
+    pub fn drop_pending_exports(&mut self) {
+        self.pending.retain(|(_, change)| !matches!(change, Change::Export(_)));
+    }
+
+    /// What has been written about a photo.
+    pub fn about(&self, id: PhotoId) -> About {
+        let Some(photo) = self.library.photo(id) else { return About::default() };
+        let path = |k: &pm_catalog::KeywordId| {
+            self.library.keyword_path(*k).iter().map(|k| k.name.clone()).collect()
+        };
+        About {
+            title: photo.words.title.to_string(),
+            caption: photo.words.caption.to_string(),
+            creator: photo.words.creator.to_string(),
+            copyright: photo.words.copyright.to_string(),
+            rating: photo.rating,
+            keywords: photo.keywords.iter().map(path).collect(),
+        }
+    }
+
+    /// What the form makes of the current photo, or what is wrong with it.
+    pub fn export_example(&self) -> Result<String, String> {
+        let outputs = self.export_outputs();
+        if outputs.iter().any(|o| matches!(&o.space, ColourSpace::Profile(p) if !p.is_file())) {
+            return Err("The colour profile is not there any more".into());
+        }
+        for mark in outputs.iter().filter_map(|o| o.watermark.as_ref()) {
+            match &mark.kind {
+                MarkKind::Image(path) if !path.is_file() => {
+                    return Err("Choose a picture for the watermark".into());
+                }
+                MarkKind::Text(text) if text.trim().is_empty() => {
+                    return Err("The watermark has no text yet".into());
+                }
+                _ => {}
+            }
+        }
+        let Some(photo) = self.current() else { return Ok(String::new()) };
+        if outputs.len() > 1 {
+            return Ok(format!("{} files from each photo", outputs.len()));
+        }
+        let batch = self.export_batch(&[photo], outputs);
+        let (Some(names), Some(source)) = (batch.names.get(&photo), self.library.path(photo))
+        else {
+            return Ok(String::new());
+        };
+        let options = &batch.outputs[0];
+        let own = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let mut text = format!("{}.{}", names[0], options.format.extension().unwrap_or(own));
+        let size = self.library.file_of(photo).map(|f| (f.facts.width, f.facts.height));
+        if let Some(size) = size.filter(|s| s.0 > 0 && options.format.is_drawn()) {
+            let (width, height) = options.size.of(self.cropped(photo, size), options.enlarge);
+            text += &format!(", {width} × {height}");
+        }
+        Ok(text)
+    }
+
+    /// The size of a photo after cropping, if its edit has been read.
+    fn cropped(&self, photo: PhotoId, size: (u32, u32)) -> (u32, u32) {
+        let Some(document) = self.documents.get(&photo) else { return size };
+        let settings = &document.history.now;
+        let size = if settings.turns % 2 == 1 { (size.1, size.0) } else { size };
+        let canvas = Canvas::cropped(size, settings.crop);
+        (canvas.width as u32, canvas.height as u32)
+    }
+
+    pub fn export_file_chosen(&mut self, which: ExportFile, chosen: Option<PathBuf>) {
+        if let Some(path) = chosen {
+            match which {
+                ExportFile::Profile => self.export.space = ColourSpace::Profile(path),
+                ExportFile::ProofProfile => self.proof.space = ColourSpace::Profile(path),
+                ExportFile::App => self.export.afterwards = Afterwards::OpenIn(path),
+                ExportFile::Logo => {
+                    let mark = self.export.watermark.get_or_insert_default();
+                    mark.kind = MarkKind::Image(path);
+                }
+            }
+        }
+        // Also if nothing was, as the form is ahead of what is known by then.
+        self.export_form += 1;
+    }
+}

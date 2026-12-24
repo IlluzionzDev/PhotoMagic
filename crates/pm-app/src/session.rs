@@ -9,7 +9,7 @@ use pm_engine::Overlay;
 use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Brush, Healing, LeftTab, Model, Screen, Section};
+use crate::model::{Brush, Healing, LeftTab, Model, ProofView, Screen, Section};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -20,6 +20,7 @@ pub struct Session {
     pub source: Option<Source>,
     pub photo: Option<PathBuf>,
     pub export: ExportOptions,
+    pub proof: ProofView,
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
     pub view: Option<LibraryView>,
@@ -76,6 +77,7 @@ impl Session {
             source: Some(model.query.source.clone()),
             photo: model.current().and_then(|id| model.library.path(id)),
             export: model.export.clone(),
+            proof: model.proof.clone(),
             panels: Some(Panels {
                 left: model.left_tab,
                 open: model.open_sections.clone(),
@@ -107,6 +109,7 @@ impl Session {
     /// Arranges everything as it was, apart from which photos are shown.
     pub fn restore(&self, model: &mut Model) {
         model.export = self.export.clone();
+        model.proof = self.proof.clone();
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);
             (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);
@@ -142,6 +145,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use pm_export::Size;
+
     use super::*;
 
     #[test]
@@ -152,7 +157,7 @@ mod tests {
         let session = Session {
             source: Some(Source::Folder("/photos".into())),
             photo: Some("/photos/a.cr3".into()),
-            export: ExportOptions { quality: 80, long_edge: Some(2048), ..Default::default() },
+            export: ExportOptions { quality: 80, size: Size::LongEdge(2048), ..Default::default() },
             panels: Some(Panels {
                 left: LeftTab::Presets,
                 open: Section::usual(),

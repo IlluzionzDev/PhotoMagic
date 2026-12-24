@@ -1,0 +1,485 @@
+import { ScrollView, Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Choice, Field, TextButton, Tick } from "controls.slint";
+
+// Everything in the form that is typed, ticked or chosen.
+export struct ExportForm {
+    subfolder: string,
+    naming: string,
+    first: string,
+    existing: int,
+    afterwards: int,
+    format: int,
+    quality: float,
+    limited: bool,
+    kilobytes: string,
+    depth: int,
+    space: int,
+    intent: int,
+    hdr: bool,
+    size: int,
+    wide: string,
+    high: string,
+    enlarge: bool,
+    resolution: string,
+    sharpen: int,
+    strength: int,
+    details: int,
+    with-place: bool,
+    with-people: bool,
+    mark: int,
+    mark-text: string,
+    mark-position: int,
+    mark-size: float,
+    mark-opacity: float,
+    mark-dark: bool,
+}
+
+export struct ExportPresetRow { name: string, ticked: bool, chosen: bool }
+
+export global Exporting {
+    in-out property <ExportForm> form;
+    // Something in the form has changed.
+    callback changed;
+
+    in property <[ExportPresetRow]> presets;
+    // How many are ticked.
+    in property <int> ticked;
+    callback choose-preset(int);
+    callback tick-preset(int);
+    callback save-preset(string);
+    callback remove-preset;
+
+    in property <string> folder;
+    in property <[string]> formats;
+    in property <[string]> spaces;
+    in property <string> app;
+    in property <string> logo;
+    in property <bool> has-quality;
+    in property <bool> has-depth;
+    in property <bool> has-hdr;
+    // Rather than being a copy of the file.
+    in property <bool> is-drawn;
+    in property <bool> has-number;
+    // Such as "pixels".
+    in property <string> unit;
+    // What the current photo turns into, or what is wrong.
+    in property <string> example;
+    in property <bool> has-problem;
+    in property <int> this-count;
+    in property <int> selected-count;
+    in property <int> edited-count;
+    callback choose-folder;
+    callback choose-app;
+    callback choose-logo;
+    callback choose-space(int);
+    callback insert-name(int);
+    // This photo, the selected ones, or every edited one.
+    callback export(int);
+    callback close;
+}
+
+component Heading inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.small;
+    font-weight: 600;
+}
+
+component Line inherits HorizontalLayout {
+    in property <string> name;
+    spacing: 8px;
+    Text { width: 74px; text: root.name; color: Theme.quiet; vertical-alignment: center; }
+    @children
+}
+
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Theme.edge;
+}
+
+component Level inherits HorizontalLayout {
+    in-out property <float> value;
+    in property <float> minimum;
+    in property <float> maximum: 100;
+    in property <string> unit;
+    spacing: 8px;
+    Slider { horizontal-stretch: 1; minimum: root.minimum; maximum: root.maximum; value <=> root.value; }
+    Text { text: round(root.value) + root.unit; width: 36px; vertical-alignment: center; color: Theme.text; }
+}
+
+component Presets inherits VerticalLayout {
+    private property <bool> naming;
+    width: 190px;
+    spacing: 4px;
+    Heading { text: "PRESETS"; }
+    Text {
+        text: "Click one to load it. Tick several to make all of those files at once.";
+        color: Theme.quiet;
+        font-size: Theme.small;
+        wrap: word-wrap;
+    }
+    ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        VerticalLayout {
+            alignment: start;
+            for preset[index] in Exporting.presets: Rectangle {
+                height: 26px;
+                border-radius: 4px;
+                background: preset.chosen ? Theme.chosen : row.has-hover ? Theme.hover : transparent;
+                row := TouchArea { clicked => { Exporting.choose-preset(index); } }
+                Tick {
+                    x: 6px;
+                    width: 20px;
+                    text: "";
+                    on: preset.ticked;
+                    toggled => { Exporting.tick-preset(index); }
+                }
+                Text {
+                    x: 28px;
+                    width: parent.width - 32px;
+                    text: preset.name;
+                    color: preset.chosen ? Theme.bright : Theme.text;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+    if root.naming: Field {
+        placeholder: "Name of the preset";
+        focus-at-start: true;
+        accepted(text) => { root.naming = false; Exporting.save-preset(text); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 2px;
+        TextButton {
+            text: root.naming ? "Cancel" : "Save as…";
+            compact: true;
+            clicked => { root.naming = !root.naming; }
+        }
+        TextButton { text: "Remove"; compact: true; clicked => { Exporting.remove-preset(); } }
+    }
+}
+
+component Form inherits VerticalLayout {
+    alignment: start;
+    padding-right: 14px;
+    spacing: 9px;
+
+    Heading { text: "WHERE"; }
+    Line {
+        name: "Folder";
+        Text {
+            text: Exporting.folder;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Theme.text;
+        }
+        TextButton { text: "Choose…"; compact: true; active: true; clicked => { Exporting.choose-folder(); } }
+    }
+    Line {
+        name: "Subfolder";
+        Field { horizontal-stretch: 1; placeholder: "None"; text <=> Exporting.form.subfolder; }
+    }
+    Line {
+        name: "Names";
+        Field { horizontal-stretch: 1; text <=> Exporting.form.naming; }
+        Choice {
+            width: 90px;
+            model: ["Name", "Date", "Time", "Number", "Camera"];
+            current: -1;
+            otherwise: "Insert";
+            chosen(index) => { Exporting.insert-name(index); }
+        }
+    }
+    if Exporting.has-number: Line {
+        name: "";
+        Text { text: "Start at number"; color: Theme.text; vertical-alignment: center; }
+        Field { width: 70px; text <=> Exporting.form.first; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Line {
+        name: "If it exists";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["Ask what to do", "Add a number to the name", "Replace the file", "Skip the photo"];
+            current: Exporting.form.existing;
+            chosen(index) => { Exporting.form.existing = index; }
+        }
+    }
+    Line {
+        name: "Afterwards";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["Do nothing", "Show the files", Exporting.app == "" ? "Open in another app…" : "Open in " + Exporting.app];
+            current: Exporting.form.afterwards;
+            chosen(index) => {
+                Exporting.form.afterwards = index;
+                if (index == 2) { Exporting.choose-app(); }
+            }
+        }
+    }
+
+    Rule { }
+    Heading { text: "FILE"; }
+    Line {
+        name: "Format";
+        Choice {
+            horizontal-stretch: 1;
+            model: Exporting.formats;
+            current: Exporting.form.format;
+            chosen(index) => { Exporting.form.format = index; }
+        }
+    }
+    if !Exporting.is-drawn: Text {
+        text: "Copies the photo as it is, with your edit in an XMP file next to it.";
+        color: Theme.quiet;
+        wrap: word-wrap;
+    }
+    if Exporting.has-quality: Line {
+        name: "Quality";
+        Level { horizontal-stretch: 1; minimum: 20; value <=> Exporting.form.quality; }
+    }
+    if Exporting.has-quality: Line {
+        name: "";
+        Tick {
+            text: "No larger than";
+            on: Exporting.form.limited;
+            toggled => { Exporting.form.limited = !Exporting.form.limited; }
+        }
+        Field { width: 70px; text <=> Exporting.form.kilobytes; }
+        Text { text: "KB"; color: Theme.text; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Exporting.has-depth: Line {
+        name: "Depth";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["8 bits (smaller)", "16 bits (for more editing)"];
+            current: Exporting.form.depth;
+            chosen(index) => { Exporting.form.depth = index; }
+        }
+    }
+    if Exporting.is-drawn: Line {
+        name: "Colour";
+        Choice {
+            horizontal-stretch: 1;
+            model: Exporting.spaces;
+            current: Exporting.form.space;
+            chosen(index) => { Exporting.choose-space(index); }
+        }
+        // Only profiles of the user's own have a choice.
+        if Exporting.form.space > 4: Choice {
+            width: 100px;
+            model: ["Relative", "Perceptual"];
+            current: Exporting.form.intent;
+            chosen(index) => { Exporting.form.intent = index; }
+        }
+    }
+    if Exporting.has-hdr: Tick {
+        text: "HDR: brighter highlights on screens that can show them";
+        on: Exporting.form.hdr;
+        toggled => { Exporting.form.hdr = !Exporting.form.hdr; }
+    }
+
+    if Exporting.is-drawn: Rule { }
+    if Exporting.is-drawn: Heading { text: "SIZE"; }
+    if Exporting.is-drawn: Line {
+        name: "Size";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["Full size", "Long edge", "Short edge", "Width and height", "Megapixels", "Percent"];
+            current: Exporting.form.size;
+            chosen(index) => { Exporting.form.size = index; }
+        }
+    }
+    if Exporting.is-drawn && Exporting.form.size != 0: Line {
+        name: "";
+        Field { width: 80px; text <=> Exporting.form.wide; }
+        if Exporting.form.size == 3: Text { text: "×"; color: Theme.text; vertical-alignment: center; }
+        if Exporting.form.size == 3: Field { width: 80px; text <=> Exporting.form.high; }
+        Text { text: Exporting.unit; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+    }
+    if Exporting.is-drawn && Exporting.form.size != 0: Line {
+        name: "";
+        Tick {
+            text: "Enlarge photos that are smaller";
+            on: Exporting.form.enlarge;
+            toggled => { Exporting.form.enlarge = !Exporting.form.enlarge; }
+        }
+    }
+    if Exporting.is-drawn: Line {
+        name: "Resolution";
+        Field { width: 80px; text <=> Exporting.form.resolution; }
+        Text {
+            text: "pixels per inch, for printing";
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+    }
+    if Exporting.is-drawn: Line {
+        name: "Sharpen for";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["No sharpening", "Screens", "Matte paper", "Glossy paper"];
+            current: Exporting.form.sharpen;
+            chosen(index) => { Exporting.form.sharpen = index; }
+        }
+        if Exporting.form.sharpen != 0: Choice {
+            width: 100px;
+            model: ["Low", "Standard", "High"];
+            current: Exporting.form.strength;
+            chosen(index) => { Exporting.form.strength = index; }
+        }
+    }
+
+    if Exporting.is-drawn: Rule { }
+    if Exporting.is-drawn: Heading { text: "WATERMARK"; }
+    if Exporting.is-drawn: Line {
+        name: "Watermark";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["None", "Text", "Picture"];
+            current: Exporting.form.mark;
+            chosen(index) => {
+                Exporting.form.mark = index;
+                if (index == 2 && Exporting.logo == "") { Exporting.choose-logo(); }
+            }
+        }
+    }
+    if Exporting.is-drawn && Exporting.form.mark == 1: Line {
+        name: "Text";
+        Field { horizontal-stretch: 1; placeholder: "Such as © and your name"; text <=> Exporting.form.mark-text; }
+        Tick {
+            width: 60px;
+            text: "Dark";
+            on: Exporting.form.mark-dark;
+            toggled => { Exporting.form.mark-dark = !Exporting.form.mark-dark; }
+        }
+    }
+    if Exporting.is-drawn && Exporting.form.mark == 2: Line {
+        name: "Picture";
+        Text {
+            text: Exporting.logo == "" ? "Not chosen yet" : Exporting.logo;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: Theme.text;
+        }
+        TextButton { text: "Choose…"; compact: true; active: true; clicked => { Exporting.choose-logo(); } }
+    }
+    if Exporting.is-drawn && Exporting.form.mark != 0: Line {
+        name: "Position";
+        Choice {
+            horizontal-stretch: 1;
+            model: [
+                "Top left", "Top", "Top right", "Left", "Middle", "Right",
+                "Bottom left", "Bottom", "Bottom right",
+            ];
+            current: Exporting.form.mark-position;
+            chosen(index) => { Exporting.form.mark-position = index; }
+        }
+    }
+    if Exporting.is-drawn && Exporting.form.mark != 0: Line {
+        name: "Width";
+        Level { horizontal-stretch: 1; minimum: 3; unit: "%"; value <=> Exporting.form.mark-size; }
+    }
+    if Exporting.is-drawn && Exporting.form.mark != 0: Line {
+        name: "Opacity";
+        Level { horizontal-stretch: 1; minimum: 5; unit: "%"; value <=> Exporting.form.mark-opacity; }
+    }
+
+    Rule { }
+    Heading { text: "DETAILS"; }
+    Line {
+        name: "Include";
+        Choice {
+            horizontal-stretch: 1;
+            model: ["Everything", "Only creator and copyright", "Nothing"];
+            current: Exporting.form.details;
+            chosen(index) => { Exporting.form.details = index; }
+        }
+    }
+    if Exporting.form.details == 0 && Exporting.is-drawn: Line {
+        name: "";
+        Tick {
+            text: "Where it was taken";
+            on: Exporting.form.with-place;
+            toggled => { Exporting.form.with-place = !Exporting.form.with-place; }
+        }
+    }
+    if Exporting.form.details == 0: Line {
+        name: "";
+        Tick {
+            text: "Names of people (keywords under “People”)";
+            on: Exporting.form.with-people;
+            toggled => { Exporting.form.with-people = !Exporting.form.with-people; }
+        }
+    }
+}
+
+export component ExportDialog inherits Rectangle {
+    in property <length> room;
+    private property <ExportForm> now: Exporting.form;
+    changed now => { Exporting.changed(); }
+    width: 700px;
+    height: min(640px, root.room);
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text { text: "Export"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 18px;
+            Presets { }
+            Rectangle { width: 1px; background: Theme.edge; }
+            ScrollView {
+                horizontal-stretch: 1;
+                content-width: self.visible-width;
+                Form { }
+            }
+        }
+        Rule { }
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: Exporting.example;
+                color: Exporting.has-problem ? Theme.problem : Theme.quiet;
+                font-size: Theme.small;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            TextButton { text: "Cancel"; clicked => { Exporting.close(); } }
+            if Exporting.edited-count > 0: TextButton {
+                text: Exporting.edited-count + " edited";
+                active: true;
+                enabled: !Exporting.has-problem;
+                clicked => { Exporting.export(2); }
+            }
+            if Exporting.selected-count > 1: TextButton {
+                text: Exporting.selected-count + " selected";
+                active: true;
+                enabled: !Exporting.has-problem;
+                clicked => { Exporting.export(1); }
+            }
+            TextButton {
+                text: "This photo";
+                primary: true;
+                enabled: !Exporting.has-problem;
+                clicked => { Exporting.export(0); }
+            }
+        }
+    }
+}

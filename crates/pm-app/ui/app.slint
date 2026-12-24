@@ -6,12 +6,14 @@ import { Browse, LeftPanel, PresetRow, StepRow } from "left.slint";
 import {
     Column, Details, Fact, FilterBar, Filters, Importing, RowKind, SourceRow, Sources, Tag, ValueRow,
 } from "library.slint";
+import { Exporting, ExportForm, ExportPresetRow } from "export.slint";
+import { ProofBar, Proofing } from "proof.slint";
 import { Knob, MaskRow, PartRow, PhotoMarks, Retouch } from "retouch.slint";
 import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow } from "dialogs.slint";
 
 export {
-    Adjust, Browse, Column, Commands, Details, Dialog, Dialogs, Fact, Filters, Frame, GroupRow, Handle,
-    Importing, ItemRow, Keys, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow,
+    Adjust, Browse, Column, Commands, Details, Dialog, Dialogs, Exporting, ExportForm, ExportPresetRow, Fact, Filters, Frame, GroupRow, Handle,
+    Importing, ItemRow, Keys, Proofing, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow,
     SectionRow, ShortcutRow, SliderRow, SourceRow, Sources, StepRow, Swatch, Tag, Theme, ValueRow,
 }
 
@@ -153,6 +155,10 @@ export component App inherits Window {
     // From 0 to 1.
     in property <float> activity-share;
     callback activity-clicked;
+    in property <bool> proofing;
+    in property <bool> can-pause;
+    in property <bool> is-paused;
+    callback pause-clicked;
     in property <bool> side-panels: true;
     in property <bool> bars: true;
     in property <length> titlebar-inset: 12px;
@@ -246,6 +252,10 @@ export component App inherits Window {
                     filters := FilterBar {
                         visible: root.filter-bar;
                         height: root.filter-bar ? 36px + (Filters.has-columns ? 170px : 0px) : 0px;
+                    }
+                    ProofBar {
+                        visible: root.proofing;
+                        height: root.proofing ? 36px : 0px;
                     }
                     middle := PhotoArea { vertical-stretch: 1; }
                     strip := Rectangle {
@@ -353,6 +363,11 @@ export component App inherits Window {
                                 background: Theme.knob;
                             }
                         }
+                    }
+                    if root.can-pause: TextButton {
+                        text: root.is-paused ? "Carry on" : "Pause";
+                        compact: true;
+                        clicked => { root.pause-clicked(); }
                     }
                     TextButton { text: "Stop"; compact: true; clicked => { root.activity-clicked(); } }
                 }

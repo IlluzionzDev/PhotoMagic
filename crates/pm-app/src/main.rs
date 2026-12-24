@@ -8,6 +8,7 @@ mod app;
 mod bin;
 mod colours;
 mod commands;
+mod exporting;
 mod folders;
 mod loader;
 mod menu;

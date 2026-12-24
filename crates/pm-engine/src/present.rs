@@ -4,6 +4,7 @@ use wgpu::SurfaceColorSpace as Space;
 
 use crate::Gpu;
 use crate::color::{self, Mat3, to_gpu};
+use crate::{Proof, output};
 
 /// The colour space the window is set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,9 @@ struct Params {
     surround: [f32; 4],
     warnings: [f32; 4],
     strip_rect: [f32; 4],
+    /// Steps along each side of the proof's table, or 0 without one, and whether
+    /// to mark what does not fit.
+    proof: [f32; 4],
 }
 
 /// Which clipped areas to mark on the photo.
@@ -82,6 +86,12 @@ pub struct Strip<'a> {
 pub struct Presenter {
     /// Brightness of the grey around the photo.
     pub surround: f32,
+    /// Shows the photo as it will look in a file or on paper.
+    pub proof: Option<Proof>,
+    /// Marks colours that change visibly on the way there.
+    pub mark_changes: bool,
+    no_proof: wgpu::TextureView,
+    smooth: wgpu::Sampler,
     gpu: Gpu,
     display: DisplaySpace,
     pipeline: wgpu::RenderPipeline,
@@ -116,6 +126,14 @@ impl Presenter {
         });
         Self {
             surround: 0.115,
+            proof: None,
+            mark_changes: false,
+            no_proof: output::empty_table(gpu),
+            smooth: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
             params: gpu.uniform(&Params::zeroed()),
             nothing: gpu.photo_target((1, 1)),
             pipeline,
@@ -153,6 +171,10 @@ impl Presenter {
                     0.0,
                 ],
                 strip_rect: strip.as_ref().map_or([0.0; 4], |s| s.rect),
+                proof: match self.proof {
+                    Some(_) => [output::STEPS as f32, self.mark_changes.into(), 0.0, 0.0],
+                    None => [0.0; 4],
+                },
             }),
         );
         let strip = strip.map_or(&self.nothing, |s| s.texture).create_view(&Default::default());
@@ -163,6 +185,8 @@ impl Presenter {
                 (1, Res::TextureView(photo)),
                 (2, Res::TextureView(ui)),
                 (3, Res::TextureView(&strip)),
+                (4, Res::TextureView(self.proof.as_ref().map_or(&self.no_proof, |p| &p.table))),
+                (5, Res::Sampler(&self.smooth)),
             ],
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

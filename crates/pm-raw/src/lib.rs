@@ -12,10 +12,11 @@ mod tiff;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use half::f16;
 use image::ImageFormat;
 use rawler::decoders::{Decoder, RawDecodeParams, WellKnownIFD};
+use rawler::dng::convert::{ConvertParams, convert_raw_source};
 use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::{RawImage, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
@@ -95,10 +96,44 @@ pub struct PhotoInfo {
     pub aperture: Option<f32>,
     pub focal_length: Option<f32>,
     pub capture: Capture,
+    /// Exports only pass this on when asked to.
+    pub place: Option<Place>,
 }
 
-/// How a photo was taken, exactly as the camera recorded it. Location, owner
-/// and serial numbers are left out on purpose, so exports cannot leak them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// In degrees, towards the north.
+    pub latitude: f64,
+    /// In degrees, towards the east.
+    pub longitude: f64,
+    /// In metres above the sea.
+    pub altitude: Option<f64>,
+}
+
+impl Place {
+    /// From degrees, minutes and seconds, and the letters for south and west.
+    fn new(
+        (latitude, north): ([f64; 3], &str),
+        (longitude, east): ([f64; 3], &str),
+        altitude: Option<f64>,
+    ) -> Option<Self> {
+        let degrees = |[d, m, s]: [f64; 3], back: bool| {
+            (d + m / 60.0 + s / 3600.0) * if back { -1.0 } else { 1.0 }
+        };
+        let latitude = degrees(latitude, north.starts_with(['S', 's']));
+        let longitude = degrees(longitude, east.starts_with(['W', 'w']));
+        // Phones without a signal write zeros.
+        let known = latitude.abs() <= 90.0 && longitude.abs() <= 180.0;
+        (known && (latitude, longitude) != (0.0, 0.0)).then_some(Self {
+            latitude,
+            longitude,
+            altitude: altitude.filter(|a| a.is_finite()),
+        })
+    }
+}
+
+/// How a photo was taken, exactly as the camera recorded it. Owner and serial
+/// numbers are left out on purpose, so exports cannot leak them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Capture {
     pub make: String,
@@ -261,6 +296,7 @@ impl RawFile {
                 artist: exif.artist.clone(),
                 copyright: exif.copyright.clone(),
             },
+            place: exif.gps.as_ref().and_then(place),
         })
     }
 
@@ -300,6 +336,36 @@ fn turns(orientation: rawler::Orientation) -> u32 {
         O::Rotate270 | O::Transpose => 3,
         _ => 0,
     }
+}
+
+fn place(gps: &rawler::exif::ExifGPS) -> Option<Place> {
+    let number = |r: &rawler::formats::tiff::Rational| f64::from(r.n) / f64::from(r.d.max(1));
+    let three = |v: &[rawler::formats::tiff::Rational; 3]| [&v[0], &v[1], &v[2]].map(number);
+    let below = if gps.gps_altitude_ref == Some(1) { -1.0 } else { 1.0 };
+    Place::new(
+        (three(gps.gps_latitude.as_ref()?), gps.gps_latitude_ref.as_deref().unwrap_or("N")),
+        (three(gps.gps_longitude.as_ref()?), gps.gps_longitude_ref.as_deref().unwrap_or("E")),
+        gps.gps_altitude.as_ref().map(|a| number(a) * below),
+    )
+}
+
+/// Turns a RAW file into Adobe's open format, without loss and with a preview
+/// inside.
+pub fn to_dng(path: &Path) -> Result<Vec<u8>> {
+    let source = RawSource::new(path).with_context(|| format!("cannot read {}", path.display()))?;
+    ensure!(
+        Picture::sniff(source.buf()).is_none_or(|f| f == ImageFormat::Tiff && !is_tiff(path)),
+        "only RAW files can become DNG files, and this is a finished picture"
+    );
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut out = std::io::Cursor::new(Vec::new());
+    guard(|| {
+        let params =
+            ConvertParams { embedded: false, software: "PhotoMagic".into(), ..Default::default() };
+        Ok(convert_raw_source(&source, &mut out, name.as_ref(), &params)?)
+    })
+    .context("this RAW file could not be turned into a DNG file")?;
+    Ok(out.into_inner())
 }
 
 fn shutter_text(seconds: f32) -> String {
@@ -444,6 +510,23 @@ mod tests {
         // The values cameras write: upright, upside down, and the two portraits.
         let turned = [1, 3, 6, 8].map(|v| turns(rawler::Orientation::from_u16(v)));
         assert_eq!(turned, [0, 2, 1, 3]);
+    }
+
+    #[test]
+    fn png_files_as_macos_writes_them_can_be_read() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(64, 48, image::Rgb([200, 100, 50]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let mut png = png.into_inner();
+        // After the header. The third value should be 0. Its checksum is right.
+        let note = [0, 0, 0, 4, b'c', b'I', b'C', b'P', 1, 13, 1, 0];
+        let mut sum = flate2::Crc::new();
+        sum.update(&note[4..]);
+        let sum = sum.sum().to_be_bytes();
+        png.splice(33..33, note.into_iter().chain(sum));
+        let photo = opened("macos.png", &png).decode().unwrap();
+        assert_eq!((photo.width, photo.height), (64, 48));
     }
 
     /// Writes a picture, and opens it as a photo.

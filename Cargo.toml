@@ -20,6 +20,7 @@ pm-raw = { path = "crates/pm-raw" }
 
 anyhow = "1"
 arboard = { version = "3.7", default-features = false }
+avif-serialize = "0.8.9"
 bytemuck = { version = "1.25", features = ["derive"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
@@ -28,7 +29,11 @@ half = { version = "2.7", features = ["bytemuck"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
 kamadak-exif = "0.6"
 moxcms = "0.8"
+# The same versions as in Slint, so that nothing is built twice.
+parley = "0.12"
+png = "0.18"
 pollster = "1"
+rav1e = { version = "0.8.1", default-features = false, features = ["threading"] }
 rayon = "1"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
@@ -45,10 +50,15 @@ i-slint-core = { version = "=1.19.1", default-features = false }
 muda = "0.22"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
+objc2-core-foundation = "0.3"
+objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageDestination", "CGImageSource"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
 rfd = "0.18"
+swash = "0.2.11"
 wgpu = "30"
 winit = "0.30"
+zune-core = "0.5"
+zune-jpegxl = "0.5.5"
 
 # Image code is unusably slow without optimisation, so dependencies and the
 # decoder are always optimised, even in debug builds.

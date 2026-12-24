@@ -1,223 +1,259 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use fast_image_resize as resize;
-use fast_image_resize::PixelType;
-use fast_image_resize::images::Image;
-use image::codecs::jpeg::JpegEncoder;
-use image::{ExtendedColorType, ImageEncoder};
-use moxcms::ColorProfile;
 use pm_edit::Settings;
-use pm_engine::{DisplaySpace, Still, StillRenderer};
-use pm_raw::{PhotoFile, PhotoInfo, RawPhoto};
-use serde::{Deserialize, Serialize};
+use pm_engine::{Photo, StillRenderer};
+use pm_raw::PhotoInfo;
 
-use crate::exif;
+use crate::exif::{self, Details};
+use crate::formats::{self, Extras, Pixels};
+use crate::picture::{self, Picture};
+use crate::{About, ColourSpace, Existing, ExportOptions, Format, watermark};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ColourSpace {
-    /// Looks right everywhere.
-    #[default]
-    Srgb,
-    /// Keeps more vivid colours, for screens and apps that support it.
-    DisplayP3,
+/// What came of one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Made {
+    File(PathBuf),
+    /// There was a file already, and it was to be left alone.
+    Skipped(PathBuf),
 }
 
-impl From<ColourSpace> for DisplaySpace {
-    fn from(space: ColourSpace) -> Self {
-        match space {
-            ColourSpace::Srgb => Self::Srgb,
-            ColourSpace::DisplayP3 => Self::DisplayP3,
+impl Made {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::File(path) | Self::Skipped(path) => path,
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ExportOptions {
-    /// `None` until the user has chosen one.
-    pub folder: Option<PathBuf>,
-    /// From 1 to 100.
-    pub quality: u8,
-    /// Longest side in pixels, or full size. Photos are never enlarged.
-    pub long_edge: Option<u32>,
-    pub space: ColourSpace,
-    /// Include camera, lens and exposure details.
-    pub metadata: bool,
+/// An edit to go next to a copied file, and how such files are named.
+#[derive(Clone)]
+pub struct Sidecar {
+    pub text: String,
+    pub name: fn(&Path) -> PathBuf,
 }
 
-impl Default for ExportOptions {
-    fn default() -> Self {
-        Self {
-            folder: None,
-            quality: 90,
-            long_edge: None,
-            space: ColourSpace::Srgb,
-            metadata: true,
-        }
+/// Draws a photo in the way that suits the file it is for.
+pub fn draw(
+    renderer: &StillRenderer,
+    photo: &Photo,
+    settings: &Settings,
+    options: &ExportOptions,
+) -> Result<Pixels> {
+    let space = options.colours();
+    let canvas = photo.canvas(settings);
+    let whole = (canvas.width as u32, canvas.height as u32);
+    let size = options.size.of(whole, options.enlarge);
+    // The engine's own rounding is what the screen shows, so nothing else is done
+    // where nothing else is asked for.
+    let plain = matches!(space, ColourSpace::Srgb | ColourSpace::DisplayP3)
+        && size == whole
+        && options.sharpen.is_none()
+        && options.watermark.is_none()
+        && !options.is_deep()
+        && options.format != Format::Avif;
+    if plain {
+        return Ok(Pixels::Eight(renderer.render(photo, settings, space.drawn_in())?));
     }
+    Ok(Pixels::Sixteen(renderer.render_deep(photo, settings, space.drawn_in())?))
 }
 
-/// Exports one photo and returns the new file's path. Existing files are never
-/// replaced.
-pub fn export(
-    renderer: &StillRenderer,
-    source: &Path,
-    settings: &Settings,
+/// Everything after drawing: size, sharpening, watermark, colours, then the file.
+pub fn encode(
+    pixels: Pixels,
+    info: &PhotoInfo,
+    about: &About,
     options: &ExportOptions,
-) -> Result<PathBuf> {
-    export_raw(renderer, PhotoFile::open(source)?.decode()?, source, settings, options)
-}
-
-/// The same for a photo that has been read already. The new file is named after
-/// `source`.
-pub fn export_raw(
-    renderer: &StillRenderer,
-    raw: RawPhoto,
-    source: &Path,
-    settings: &Settings,
-    options: &ExportOptions,
-) -> Result<PathBuf> {
-    let folder = options.folder.as_deref().context("no export folder has been chosen")?;
-    let mut photo = renderer.develop.load(&raw);
-    renderer.develop.add_detail(&mut photo, None);
-    let still = renderer.render(&photo, settings, options.space.into())?;
-    drop(photo);
-    let info = raw.info.clone();
-    drop(raw);
-    let jpeg = encode(still, &info, options)?;
-    std::fs::create_dir_all(folder)
-        .with_context(|| format!("cannot create {}", folder.display()))?;
-    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    // Written under another name first, so a partial file never looks finished.
-    let temporary = folder.join(format!(".{stem}.{}.part", std::process::id()));
-    let finish = || -> std::io::Result<PathBuf> {
-        std::fs::write(&temporary, &jpeg)?;
-        let path = free_name(folder, &stem);
-        std::fs::rename(&temporary, &path)?;
-        Ok(path)
+) -> Result<Vec<u8>> {
+    let space = options.colours();
+    let pixels = match pixels {
+        Pixels::Eight(still) => Pixels::Eight(still),
+        Pixels::Sixteen(picture) => Pixels::Sixteen(worked_on(picture, &space, options)?),
     };
-    finish().map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
-        anyhow::Error::from(e).context(format!("cannot write to {}", folder.display()))
-    })
+    let mut details = Details::new(info, about, options);
+    details.size = pixels.size();
+    details.is_srgb = space == ColourSpace::Srgb;
+    let extras = Extras {
+        exif: exif::exif(&details),
+        xmp: exif::xmp(&details),
+        profile: picture::profile_bytes(&space)?,
+        space,
+        resolution: details.resolution,
+    };
+    formats::encode(pixels, &details, &extras, options)
+}
+
+fn worked_on(drawn: Picture, space: &ColourSpace, options: &ExportOptions) -> Result<Picture> {
+    let whole = (drawn.width, drawn.height);
+    let size = options.size.of(whole, options.enlarge);
+    let deep = options.is_deep() || options.format == Format::Avif;
+    let mut picture = picture::resized(drawn, size, deep)?;
+    if let Some(sharpen) = options.sharpen {
+        picture::sharpened(&mut picture, sharpen, options.resolution);
+    }
+    if let Some(mark) = &options.watermark {
+        watermark::apply(&mut picture, mark, space)?;
+    }
+    picture::convert(&mut picture, options)?;
+    Ok(picture)
+}
+
+/// Copies the photo itself, or turns it into a DNG, with its edit next to it.
+pub(crate) fn copy(
+    source: &Path,
+    name: &str,
+    sidecar: Option<&Sidecar>,
+    options: &ExportOptions,
+) -> Result<Made> {
+    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let is_dng = extension.eq_ignore_ascii_case("dng");
+    let made = if options.format == Format::Dng && !is_dng {
+        let file = pm_raw::to_dng(source)?;
+        store(source, name, options, |out| Ok(out.write_all(&file)?))?
+    } else {
+        store(source, name, options, |out| {
+            let mut from = std::fs::File::open(source).context("the file is not there")?;
+            std::io::copy(&mut from, out)?;
+            Ok(())
+        })?
+    };
+    if let (Made::File(path), Some(sidecar)) = (&made, sidecar) {
+        let beside = (sidecar.name)(path);
+        // Never over someone's notes. A free name for the photo has a free name here.
+        if options.existing == Existing::Overwrite || !beside.exists() {
+            std::fs::write(&beside, &sidecar.text)
+                .with_context(|| format!("cannot write {}", beside.display()))?;
+        }
+    }
+    Ok(made)
+}
+
+/// The file a photo is going to be, before looking for a free name.
+pub fn wanted_path(source: &Path, name: &str, options: &ExportOptions) -> Option<PathBuf> {
+    let own = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let extension = options.format.extension().unwrap_or(own);
+    Some(options.target()?.join(format!("{name}.{extension}")))
 }
 
 /// `name.jpg`, or `name-2.jpg` and so on if that is taken.
-pub fn free_name(folder: &Path, stem: &str) -> PathBuf {
-    let first = folder.join(format!("{stem}.jpg"));
-    if !first.exists() {
-        return first;
+fn free(wanted: &Path) -> PathBuf {
+    if !wanted.exists() {
+        return wanted.to_owned();
     }
+    let stem = wanted.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = wanted.extension().unwrap_or_default().to_string_lossy();
     (2..)
-        .map(|n| folder.join(format!("{stem}-{n}.jpg")))
+        .map(|n| wanted.with_file_name(format!("{stem}-{n}.{extension}")))
         .find(|p| !p.exists())
         .expect("some number is always free")
 }
 
-pub fn encode(still: Still, info: &PhotoInfo, options: &ExportOptions) -> Result<Vec<u8>> {
-    let still = match options.long_edge {
-        Some(edge) if edge < still.width.max(still.height) => shrink(still, edge)?,
-        _ => still,
-    };
-    let (width, height) = (still.width, still.height);
-    ensure!(width.max(height) <= 65535, "JPEG files cannot be larger than 65,535 pixels");
-    let is_srgb = options.space == ColourSpace::Srgb;
-    let profile = if is_srgb { ColorProfile::new_srgb() } else { ColorProfile::new_display_p3() };
-    let mut out = Vec::with_capacity(still.rgb.len() / 6);
-    let mut encoder = JpegEncoder::new_with_quality(&mut out, options.quality.clamp(1, 100));
-    let profile = profile.encode().ok().context("cannot build the colour profile")?;
-    encoder.set_icc_profile(profile)?;
-    if options.metadata {
-        encoder.set_exif_metadata(exif::encode(info, (width, height), is_srgb))?;
+/// Writes a file under its final name, or not at all.
+pub(crate) fn store(
+    source: &Path,
+    name: &str,
+    options: &ExportOptions,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<Made> {
+    let folder = options.target().context("no export folder has been chosen")?;
+    let wanted = wanted_path(source, name, options).context("no export folder has been chosen")?;
+    if options.existing == Existing::Skip && wanted.exists() {
+        return Ok(Made::Skipped(wanted));
     }
-    encoder.write_image(&still.rgb, width, height, ExtendedColorType::Rgb8)?;
-    Ok(out)
+    std::fs::create_dir_all(&folder)
+        .with_context(|| format!("cannot create {}", folder.display()))?;
+    // Written under another name first, so a partial file never looks finished.
+    let temporary = folder.join(format!(".{name}.{}.part", std::process::id()));
+    let finish = || -> Result<PathBuf> {
+        let mut file = std::fs::File::create(&temporary)?;
+        write(&mut file)?;
+        file.flush()?;
+        drop(file);
+        // The photo itself is never replaced, whatever was asked for.
+        let is_source = same_file(&wanted, source);
+        let path = match options.existing {
+            Existing::Overwrite if !is_source => wanted.clone(),
+            _ => free(&wanted),
+        };
+        std::fs::rename(&temporary, &path)?;
+        Ok(path)
+    };
+    let made = finish().map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        e.context(format!("cannot write to {}", folder.display()))
+    })?;
+    ensure!(made.exists(), "the file disappeared from {}", folder.display());
+    Ok(Made::File(made))
 }
 
-/// Averages light rather than encoded values, which would darken fine detail.
-fn shrink(still: Still, edge: u32) -> Result<Still> {
-    let scale = f64::from(edge) / f64::from(still.width.max(still.height));
-    let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
-    let (width, height) = (side(still.width), side(still.height));
-    // Both export colour spaces use this same brightness encoding.
-    let encoding = resize::create_srgb_mapper();
-    let source = Image::from_vec_u8(still.width, still.height, still.rgb, PixelType::U8x3)?;
-    let mut light = Image::new(still.width, still.height, PixelType::U16x3);
-    encoding.forward_map(&source, &mut light)?;
-    drop(source);
-    let mut small = Image::new(width, height, PixelType::U16x3);
-    let method = resize::ResizeAlg::Convolution(resize::FilterType::Lanczos3);
-    resize::Resizer::new().resize(
-        &light,
-        &mut small,
-        &resize::ResizeOptions::new().resize_alg(method),
-    )?;
-    let mut out = Image::new(width, height, PixelType::U8x3);
-    encoding.backward_map(&small, &mut out)?;
-    Ok(Still { width, height, rgb: out.into_vec() })
+fn same_file(a: &Path, b: &Path) -> bool {
+    let whole = |p: &Path| std::fs::canonicalize(p).ok();
+    whole(a).is_some_and(|a| whole(b) == Some(a))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::ImageDecoder;
 
-    fn checks(width: u32, height: u32) -> Still {
-        // Black and white pixels alternate, so the average light is one half.
-        let rgb = (0..width * height)
-            .flat_map(|i| [if (i % width + i / width).is_multiple_of(2) { 255 } else { 0 }; 3])
-            .collect();
-        Still { width, height, rgb }
-    }
-
-    #[test]
-    fn shrinking_preserves_brightness() {
-        let small = shrink(checks(400, 200), 40).unwrap();
-        assert_eq!((small.width, small.height), (40, 20));
-        // Half the light is 188 when encoded, not 128.
-        let centre = small.rgb[(10 * 40 + 20) * 3];
-        assert!((186..=190).contains(&centre), "{centre}");
-    }
-
-    #[test]
-    fn files_carry_their_colour_profile_and_metadata() {
-        let info = PhotoInfo { lens: "Test lens".into(), ..Default::default() };
-        for (space, metadata) in [(ColourSpace::Srgb, true), (ColourSpace::DisplayP3, false)] {
-            let options =
-                ExportOptions { space, metadata, long_edge: Some(9999), ..Default::default() };
-            let jpeg = encode(checks(64, 48), &info, &options).unwrap();
-            let mut read =
-                image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&jpeg)).unwrap();
-            // Never enlarged.
-            assert_eq!(read.dimensions(), (64, 48));
-            let profile = read.icc_profile().unwrap().expect("a colour profile");
-            let profile = ColorProfile::new_from_slice(&profile).unwrap();
-            let expected = match space {
-                ColourSpace::Srgb => ColorProfile::new_srgb(),
-                ColourSpace::DisplayP3 => ColorProfile::new_display_p3(),
-            };
-            assert!((profile.red_colorant.x - expected.red_colorant.x).abs() < 1e-3);
-            assert_eq!(read.exif_metadata().unwrap().is_some(), metadata);
-        }
-    }
-
-    #[test]
-    fn existing_files_are_never_replaced() {
-        let folder = std::env::temp_dir().join(format!("pm-names-{}", std::process::id()));
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("pm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        for expected in ["a.jpg", "a-2.jpg", "a-3.jpg"] {
-            let path = free_name(&folder, "a");
-            assert_eq!(path, folder.join(expected));
-            std::fs::write(path, b"").unwrap();
-        }
+        folder
+    }
+
+    #[test]
+    fn existing_files_are_treated_as_asked() {
+        let folder = scratch("existing");
+        let source = folder.join("a.jpg");
+        std::fs::write(&source, b"the photo").unwrap();
+        let put = |existing: Existing, text: &str| {
+            let options =
+                ExportOptions { folder: Some(folder.clone()), existing, ..Default::default() };
+            let made = store(&source, "a", &options, |f| Ok(f.write_all(text.as_bytes())?));
+            made.unwrap()
+        };
+        let named = |n: &str| Made::File(folder.join(n));
+        assert_eq!(put(Existing::Rename, "2"), named("a-2.jpg"));
+        assert_eq!(put(Existing::Rename, "3"), named("a-3.jpg"));
+        assert_eq!(put(Existing::Skip, "4"), Made::Skipped(source.clone()));
+        // It would be the photo itself.
+        assert_eq!(put(Existing::Overwrite, "5"), named("a-4.jpg"));
+        assert_eq!(std::fs::read(&source).unwrap(), b"the photo");
+        // Any other file is replaced.
+        let options = ExportOptions {
+            folder: Some(folder.clone()),
+            existing: Existing::Overwrite,
+            ..Default::default()
+        };
+        store(&source, "a-2", &options, |f| Ok(f.write_all(b"new")?)).unwrap();
+        assert_eq!(std::fs::read(folder.join("a-2.jpg")).unwrap(), b"new");
+        // Nothing half done is left behind.
+        let failed = store(&source, "b", &options, |_| anyhow::bail!("no more room"));
+        assert!(format!("{:#}", failed.unwrap_err()).contains("no more room"));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
-    fn options_survive_a_round_trip() {
-        let options = ExportOptions { long_edge: Some(2048), quality: 80, ..Default::default() };
-        let text = serde_json::to_string(&options).unwrap();
-        assert_eq!(serde_json::from_str::<ExportOptions>(&text).unwrap(), options);
+    fn originals_are_copied_with_their_edit() {
+        let (folder, from) = (scratch("copies"), scratch("copied"));
+        let source = from.join("a.cr3");
+        std::fs::write(&source, b"raw data").unwrap();
+        let options = ExportOptions {
+            folder: Some(folder.clone()),
+            format: Format::Original,
+            ..Default::default()
+        };
+        let sidecar = Sidecar { text: "<edit/>".into(), name: |p| p.with_extension("xmp") };
+        for expected in ["a", "a-2"] {
+            copy(&source, "a", Some(&sidecar), &options).unwrap();
+            let made = folder.join(format!("{expected}.cr3"));
+            assert_eq!(std::fs::read(&made).unwrap(), b"raw data");
+            assert_eq!(std::fs::read(made.with_extension("xmp")).unwrap(), b"<edit/>");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&from).unwrap();
     }
 }

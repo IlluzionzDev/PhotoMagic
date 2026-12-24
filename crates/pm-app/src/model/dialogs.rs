@@ -259,6 +259,13 @@ impl Model {
         self.actions.push(super::Action::ShortcutsChanged);
     }
 
+    /// Tells about several things at once, unless something else is open.
+    pub fn report(&mut self, title: String, lines: Vec<String>) {
+        if self.dialog.is_none() {
+            self.dialog = Some(Dialog::Report(title, lines));
+        }
+    }
+
     pub fn close_dialog(&mut self) {
         self.dialog = None;
         self.shortcuts = ShortcutEditor::default();

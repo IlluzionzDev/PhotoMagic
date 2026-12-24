@@ -4,7 +4,7 @@ use pm_catalog::{
     Arrival, ContentId, Facts, Flag, Handling, ImportPlan, Kind, Label, Sort, SortBy, Source, Write,
 };
 use pm_edit::{
-    Combine, CurvePoint, LocalSlider, Mask, PointColour, Shape, Slider, SpotKind, UprightMode,
+    Combine, Crop, CurvePoint, LocalSlider, Mask, PointColour, Shape, Slider, SpotKind, UprightMode,
 };
 use pm_engine::Show;
 
@@ -1364,4 +1364,59 @@ fn every_row_can_be_found_by_its_number() {
     press(&mut m, ".");
     press(&mut m, "Up");
     assert_eq!(m.masks()[0].amount, 101.0);
+}
+
+#[test]
+fn exports_get_names_that_do_not_clash() {
+    let mut model = model();
+    let photos = model.photos.clone();
+    let folder = Some(PathBuf::from("/out"));
+    let dated =
+        ExportOptions { folder: folder.clone(), naming: "{date}".into(), ..Default::default() };
+    let small = ExportOptions { subfolder: "small".into(), ..dated.clone() };
+    let numbered =
+        ExportOptions { folder, naming: "{name}-{number}".into(), first: 7, ..Default::default() };
+    let batch = model.export_batch(&photos, vec![dated.clone(), dated, small, numbered]);
+    // All were taken on one day. Another folder starts afresh.
+    assert_eq!(batch.names[&photos[0]], ["2026-09-21", "2026-09-21-2", "2026-09-21", "a-0007"]);
+    assert_eq!(batch.names[&photos[1]], ["2026-09-21-3", "2026-09-21-4", "2026-09-21-2", "b-0008"]);
+    // Every photo is asked for, and what was waiting can be dropped.
+    model.export_photos(&photos, Arc::new(batch));
+    let asked = model.actions.iter().filter(|a| matches!(a, Action::ExportPhoto(..))).count();
+    assert_eq!((asked, model.exports_pending()), (5, 0));
+    assert!(edited(&model).is_empty() && saves(&model).is_empty());
+}
+
+#[test]
+fn ticked_export_presets_are_all_used() {
+    let mut model = model();
+    model.export.folder = Some("/out".into());
+    assert_eq!(model.export_outputs(), [model.export.clone()]);
+    assert_eq!(model.export_example().unwrap(), "a.jpg, 6000 × 4000");
+
+    model.choose_export_preset(1);
+    assert_eq!(model.export.folder, Some("/out".into()), "the preset has no folder of its own");
+    assert_eq!(model.export_example().unwrap(), "a.jpg, 2048 × 1365");
+    model.edit("Crop", "", |s| {
+        s.turn(1);
+        s.crop = Some(Crop { width: 0.5, height: 0.5, ..Crop::FULL });
+    });
+    assert_eq!(model.export_example().unwrap(), "a.jpg, 1365 × 2048");
+
+    model.export.quality = 33;
+    let mine = model.export.clone();
+    model.exports.keep(" Mine ", &mine);
+    let last = model.exports.presets.len() - 1;
+    model.exports.tick(0);
+    model.exports.tick(last);
+    let outputs = model.export_outputs();
+    assert_eq!(outputs.iter().map(|o| o.quality).collect::<Vec<_>>(), [92, 33]);
+    assert!(outputs.iter().all(|o| o.folder == Some("/out".into())));
+    assert_eq!(model.export_example().unwrap(), "2 files from each photo");
+    model.exports.remove_chosen();
+    assert_eq!((model.export_outputs().len(), model.exports.presets.len()), (1, last));
+
+    model.exports.ticked.clear();
+    model.export.watermark = Some(Default::default());
+    assert!(model.export_example().is_err(), "a watermark without any text");
 }

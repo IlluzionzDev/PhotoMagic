@@ -174,6 +174,7 @@ commands! {
     SideBySide "View" "Before and After Side by Side" ["Y"];
     Reference "View" "Compare with a Reference Photo" ["Shift+R"];
     Clipping "View" "Show Clipping" ["J"] Develop;
+    SoftProof "View" "Soft Proof" ["S"] Develop;
     Zoom "View" "Zoom to 100% and Back" ["Z", "Space"];
     ZoomIn "View" "Zoom In" ["Cmd+=", "Cmd+Shift+="];
     ZoomOut "View" "Zoom Out" ["Cmd+-"];

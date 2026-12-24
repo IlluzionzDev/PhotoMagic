@@ -2,13 +2,14 @@
 //! and snapshots.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use pm_catalog::PhotoId;
 use pm_edit::{Group, Patch, Profile, Settings, Slider, Snapshot};
 use pm_engine::GridLayout;
 use pm_preset::Preset;
 
-use super::{Action, Compare, Dialog, Done, Model, Offer, Screen, Tool};
+use super::{Action, Compare, Dialog, Done, ExportBatch, Model, Offer, Screen, Tool};
 
 /// Settings being tried out while the pointer is over a preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,7 +51,7 @@ pub enum Change {
     Nudge(Slider, f32),
     Reset,
     Turn(u32),
-    Export,
+    Export(Arc<ExportBatch>),
 }
 
 /// A line in the list of presets.
@@ -399,7 +400,7 @@ impl Model {
     /// a time, so that the window never freezes.
     pub(super) fn change_many(&mut self, targets: &[PhotoId], change: &Change) {
         self.finish_pending();
-        let exports = matches!(change, Change::Export);
+        let exports = matches!(change, Change::Export(_));
         if !exports {
             self.log.add(Done::Together(Vec::new()));
         }
@@ -455,7 +456,9 @@ impl Model {
                 new.turn(*turns);
                 ("Rotate".into(), new)
             }
-            Change::Export => return self.actions.push(Action::ExportPhoto(id)),
+            Change::Export(batch) => {
+                return self.actions.push(Action::ExportPhoto(id, batch.clone()));
+            }
         };
         document.history.now = new;
         if document.history.commit(&label, "", false) {

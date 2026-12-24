@@ -150,7 +150,7 @@ impl App {
             let library = &model.library;
             let is_new = |path: &PathBuf| match library.at(path) {
                 Some(id) => opened && library.photo(id).is_some_and(|p| p.removed),
-                None => true,
+                None => opened || !library.is_export(path),
             };
             photos.iter().filter(|p| is_new(p)).cloned().collect()
         };
@@ -434,9 +434,11 @@ impl App {
             total += running.total;
         }
         if self.is_exporting() {
-            parts.push(format!("Exporting {} of {}", self.exports.done + 1, self.exports.total));
+            let all = self.exports.total + self.model.borrow().exports_pending();
+            let verb = if self.is_export_paused() { "Paused at" } else { "Exporting" };
+            parts.push(format!("{verb} {} of {all}", (self.exports.done + 1).min(all)));
             done += self.exports.done;
-            total += self.exports.total;
+            total += all;
         }
         if self.smart_left > 0 {
             parts.push(format!("Smart previews: {} left", self.smart_left));
@@ -520,8 +522,17 @@ impl App {
     /// Everything to write about a photo. Virtual copies have no file of their
     /// own to write it next to.
     fn notes_of(&self, id: PhotoId) -> Option<(PathBuf, Notes)> {
+        let path = {
+            let model = self.model.borrow();
+            model.library.photo(id).filter(|p| p.copy == 0)?;
+            model.library.path(id)?
+        };
+        Some((path, self.notes(id)?))
+    }
+
+    pub(super) fn notes(&self, id: PhotoId) -> Option<Notes> {
         let mut model = self.model.borrow_mut();
-        let photo = model.library.photo(id).filter(|p| p.copy == 0)?.clone();
+        let photo = model.library.photo(id)?.clone();
         let edit = if photo.saved && model.load_document(id) {
             let document = model.documents.get(&id)?;
             let (settings, snapshots) = (document.history.now.clone(), document.snapshots.clone());
@@ -533,15 +544,14 @@ impl App {
         let path = |k: &pm_catalog::KeywordId| {
             library.keyword_path(*k).iter().map(|k| k.name.clone()).collect()
         };
-        let notes = Notes {
+        Some(Notes {
             rating: Some(photo.rating),
             flag: photo.flag,
             label: photo.label,
             words: photo.words.clone(),
             keywords: photo.keywords.iter().map(path).collect(),
             edit,
-        };
-        Some((library.path(id)?, notes))
+        })
     }
 
     pub(super) fn save_metadata(&mut self, targets: &[PhotoId], tell: bool) {

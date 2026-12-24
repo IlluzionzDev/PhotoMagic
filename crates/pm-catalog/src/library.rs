@@ -389,6 +389,32 @@ impl Library {
     }
 }
 
+// Files that were exported from here. They are not taken for new photos when they
+// turn up in a folder of the library.
+impl Library {
+    fn exports_in(folder: &Path) -> String {
+        format!("exported: {}", folder.display())
+    }
+
+    pub fn note_export(&mut self, path: &Path) {
+        if self.is_export(path) {
+            return;
+        }
+        if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
+            let key = Self::exports_in(folder);
+            let before = self.setting(&key).unwrap_or_default();
+            let all = format!("{before}{}\n", name.to_string_lossy());
+            self.set_setting(&key, all);
+        }
+    }
+
+    pub fn is_export(&self, path: &Path) -> bool {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return false };
+        let names = self.setting(&Self::exports_in(folder)).unwrap_or_default();
+        names.lines().any(|n| n == name.to_string_lossy())
+    }
+}
+
 // Used while reading the catalog from disk.
 impl Library {
     pub(crate) fn name(&mut self, name: &str) -> Arc<str> {

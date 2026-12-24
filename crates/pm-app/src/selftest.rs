@@ -641,7 +641,7 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(app.model.borrow().dialog == Some(Dialog::Export), "the export panel did not open");
     app.model.borrow_mut().export.folder = Some(folder.join("exports"));
     let start = Instant::now();
-    app.ui.global::<ui::Dialogs>().invoke_export(0);
+    app.ui.global::<ui::Exporting>().invoke_export(0);
     app.act()?;
     wait_until(app, "exporting", |app| !app.is_exporting())?;
     let path = app.last_export.clone().context("nothing was exported")?;
@@ -652,7 +652,29 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
         start.elapsed().as_secs_f64() * 1000.0
     );
     ensure!(width.abs_diff(height) <= 1, "the exported crop is not square");
-    screenshot(app, folder, "28-exported")
+    screenshot(app, folder, "28-exported")?;
+
+    // Two presets at once, which wait until they may go on.
+    command(app, Command::Export)?;
+    let exporting = || app.ui.global::<ui::Exporting>();
+    exporting().invoke_choose_preset(1);
+    exporting().invoke_tick_preset(1);
+    exporting().invoke_tick_preset(3);
+    app.act()?;
+    screenshot(app, folder, "28b-export-presets")?;
+    app.pause_exports();
+    app.ui.global::<ui::Exporting>().invoke_export(0);
+    app.act()?;
+    screenshot(app, folder, "28c-export-paused")?;
+    ensure!(app.is_exporting() && app.exported_files() == 0, "exports did not wait");
+    app.pause_exports();
+    wait_until(app, "exporting", |app| !app.is_exporting())?;
+    let status = app.ui.get_status();
+    ensure!(status.starts_with("2 files exported"), "two presets at once: {status}");
+    let tiff = app.last_export.clone().context("nothing was exported")?;
+    ensure!(tiff.extension().is_some_and(|e| e == "tif"), "the last one is not a TIFF");
+    app.model.borrow_mut().exports.ticked.clear();
+    Ok(())
 }
 
 fn next_photo(app: &mut App, folder: &Path) -> Result<()> {
@@ -1069,7 +1091,7 @@ fn away(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<(
     screenshot(app, folder, "46-smart-preview")?;
     command(app, Command::Export)?;
     app.model.borrow_mut().export.folder = Some(folder.join("exports"));
-    app.ui.global::<ui::Dialogs>().invoke_export(0);
+    app.ui.global::<ui::Exporting>().invoke_export(0);
     app.act()?;
     wait_until(app, "exporting", |app| !app.is_exporting())?;
     screenshot(app, folder, "47-smart-exported")?;

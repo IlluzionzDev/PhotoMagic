@@ -4,6 +4,7 @@
 mod crop;
 mod details;
 mod dialogs;
+mod exports;
 mod import;
 mod input;
 mod library;
@@ -38,6 +39,7 @@ pub use crop::{CropTool, RATIOS};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::Item;
 use dialogs::{Palette, ShortcutEditor};
+pub use exports::{ExportBatch, ExportList};
 pub use import::{Candidate, ImportFolder, ImportScreen};
 pub use input::{FOOTER, FRAME, Held, STRIP};
 use library::{Done, Log};
@@ -49,7 +51,7 @@ use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
 pub use sections::Section;
 pub use spots::{HealTool, Healing};
-pub use view::Compare;
+pub use view::{Compare, ProofView};
 
 /// Things that need the window, the disk or the GPU.
 #[derive(Debug, PartialEq)]
@@ -112,8 +114,12 @@ pub enum Action {
     ShortcutsChanged,
 
     ChooseExportFolder,
+    ChooseExportFile(ExportFile),
+    ExportPresetsChanged,
     Export(ExportScope),
-    ExportPhoto(PhotoId),
+    ExportPhoto(PhotoId, Arc<ExportBatch>),
+    /// Let exports wait, or carry on.
+    PauseExports,
     /// Stop whatever is going on in the background.
     StopActivity,
     /// A choice in the settings has changed.
@@ -147,6 +153,18 @@ pub enum ExportScope {
     ThisPhoto,
     SelectedPhotos,
     EditedPhotos,
+    /// Whatever other commands would act on.
+    Targets,
+}
+
+/// Something for an export that is chosen in a window of the system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFile {
+    Profile,
+    /// The same, but for looking at how it turns out.
+    ProofProfile,
+    Logo,
+    App,
 }
 
 /// What presets may depend on.
@@ -361,7 +379,13 @@ pub struct Model {
     /// Show a colour chart instead of photos.
     pub chart: bool,
 
+    /// What is in the export form.
     pub export: ExportOptions,
+    /// Goes up when something other than the form has changed that.
+    pub export_form: u64,
+    pub exports: ExportList,
+    pub proof: ProofView,
+    pub proofing: bool,
     pub import: ImportScreen,
 
     pub actions: Vec<Action>,
@@ -471,6 +495,10 @@ impl Model {
             show_info: false,
             chart: false,
             export: ExportOptions::default(),
+            export_form: 0,
+            exports: ExportList::default(),
+            proof: ProofView::default(),
+            proofing: false,
             import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,
@@ -655,15 +683,5 @@ impl Model {
     /// Shows a short message at the bottom of the window.
     pub fn say(&mut self, text: impl Into<String>) {
         self.actions.push(Action::Say { text: text.into(), offer: None });
-    }
-
-    /// Exports photos, reading the edits of any that have not been opened yet.
-    pub fn export_photos(&mut self, scope: ExportScope) {
-        let photos = match scope {
-            ExportScope::ThisPhoto => self.current().into_iter().collect(),
-            ExportScope::SelectedPhotos => self.selected(),
-            ExportScope::EditedPhotos => self.edited(),
-        };
-        self.change_many(&photos, &Change::Export);
     }
 }

@@ -1,6 +1,7 @@
 //! Ties the window, the engine and the interface together.
 
 mod actions;
+mod exports;
 mod library;
 mod photos;
 mod thumbs;
@@ -23,8 +24,8 @@ use pm_catalog::{
 };
 use pm_edit::Settings;
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Show,
-    Strip, choose_surface, memory_in_use_mb,
+    Develop, DisplaySpace, Gpu, Histogram, HistogramReader, Photo, Presenter, PreviewImage, Proof,
+    ProofLook, Show, Strip, choose_surface, memory_in_use_mb,
 };
 use pm_export::{Exporter, Outcome};
 use pm_preset::PresetLibrary;
@@ -35,16 +36,17 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::Window;
 
+use self::exports::Exports;
 use crate::commands::{Command, Keymap};
 use crate::loader::{Loaded, Loader};
 use crate::menu::MenuBar;
-use crate::model::{Compare, Held, Model, Offer, Screen};
+use crate::model::{Compare, ExportList, Held, Model, Offer, ProofView, Screen};
 use crate::panels::{self, Panels};
 use crate::pictures::{self, Pictures};
 use crate::session::Session;
 use crate::sidecars::{Sidecars, Written};
 use crate::window::{UiPlatform, UiWindow};
-use crate::{Start, Wake, colours, pen, selftest, shelf, tracing, ui};
+use crate::{Start, Wake, colours, exporting, pen, selftest, shelf, tracing, ui};
 
 pub enum Next {
     Wait(ControlFlow),
@@ -76,16 +78,6 @@ struct Entry {
     millis: f32,
     /// Why there is nothing to show.
     failure: Option<String>,
-}
-
-/// How the current batch of exports is going.
-#[derive(Default)]
-struct Exports {
-    total: usize,
-    done: usize,
-    failures: Vec<String>,
-    /// Made from smart previews.
-    reduced: usize,
 }
 
 struct Status {
@@ -160,6 +152,8 @@ pub struct App {
     /// When the list was last brought up to date during an import.
     relisted: Instant,
 
+    /// What the presenter's proof was made from.
+    proof_of: Option<ProofView>,
     exporter: Option<Exporter>,
     exports: Exports,
     pub last_export: Option<PathBuf>,
@@ -281,7 +275,7 @@ impl App {
         let mut model = Model::new(presets, profiles, keymap, library, read_edit);
         model.chart = start.chart;
         session.restore(&mut model);
-        panels::show_export_options(&ui, &model.export);
+        model.exports = ExportList::load(&start.data);
         let model = Rc::new(RefCell::new(model));
         panels::connect(&ui, &model, {
             let ui_window = ui_window.clone();
@@ -326,6 +320,7 @@ impl App {
             smart_left: 0,
             ahead_left: 0,
             relisted: Instant::now(),
+            proof_of: None,
             exporter: None,
             exports: Exports::default(),
             last_export: None,
@@ -400,10 +395,6 @@ impl App {
         self.status = Some(Status { text: text.into(), is_problem, until, offer: None });
     }
 
-    pub(super) fn read_export_options(&self) {
-        panels::read_export_options(&self.ui, &mut self.model.borrow_mut().export);
-    }
-
     /// Tells the buttons that the shortcuts in their hints have changed.
     pub(super) fn refresh_hints(&self) {
         let commands = self.ui.global::<ui::Commands>();
@@ -423,7 +414,7 @@ impl App {
         if !self.is_exporting() {
             return true;
         }
-        let left = self.exports.total - self.exports.done;
+        let left = self.exports.total - self.exports.done + self.model.borrow().exports_pending();
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
             .set_title("Photos are still being exported")
@@ -438,7 +429,6 @@ impl App {
         self.model.borrow_mut().let_go();
         self.model.borrow_mut().finish_pending();
         let _ = self.act();
-        self.read_export_options();
         self.save_session();
         if self.sidecars_due.is_some() {
             self.sidecars_due = Some(Instant::now());
@@ -536,13 +526,19 @@ impl App {
             self.panels.cache_bytes = self.cache.bytes();
         }
         self.presenter.surround = if model.light_theme { 0.62 } else { 0.115 };
+        self.presenter.mark_changes = model.proof.marks;
         self.panels.show(&self.ui, &model);
+        exporting::show_proof(&self.ui, &model);
+        let proof = model.is_proofing().then(|| model.proof.clone());
         let browsing = model.browse;
         drop(model);
+        self.prepare_proof(proof);
         self.show_small_histogram();
         let activity = self.activity();
         self.ui.set_activity(activity.as_ref().map_or("", |a| a.0.as_str()).into());
         self.ui.set_activity_share(activity.map_or(0.0, |a| a.1));
+        self.ui.set_can_pause(self.is_exporting());
+        self.ui.set_is_paused(self.is_export_paused());
 
         self.status.take_if(|s| s.until.is_some_and(|t| t <= Instant::now()));
         let (text, is_problem, offer) = match &self.status {
@@ -565,6 +561,26 @@ impl App {
             }
             .into(),
         );
+    }
+
+    /// Works out what colours turn into, whenever another profile is chosen.
+    fn prepare_proof(&mut self, wanted: Option<ProofView>) {
+        // Marking what is lost needs no new table.
+        let wanted = wanted.map(|proof| ProofView { marks: false, ..proof });
+        if self.proof_of == wanted {
+            return;
+        }
+        self.presenter.proof = None;
+        if let Some(proof) = &wanted {
+            let look = ProofLook { paper: proof.paper };
+            let made = pm_export::output_of(&proof.space, proof.perceptual)
+                .and_then(|output| Proof::new(&self.gpu, &output, look, self.display));
+            match made {
+                Ok(proof) => self.presenter.proof = Some(proof),
+                Err(e) => self.say(format!("{e:#}"), true),
+            }
+        }
+        self.proof_of = wanted;
     }
 
     /// The photo area in physical window pixels.

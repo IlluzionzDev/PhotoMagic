@@ -6,12 +6,15 @@ struct Params {
     surround: vec4f,
     warnings: vec4f,         // mark clipped highlights, mark clipped shadows, only show 1 or 2
     strip_rect: vec4f,       // the row of small pictures, or nothing
+    proof: vec4f,            // steps of the table or 0, mark what does not fit
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var ui: texture_2d<f32>;
 @group(0) @binding(3) var strip: texture_2d<f32>;
+@group(0) @binding(4) var proof: texture_3d<f32>;
+@group(0) @binding(5) var smooth_table: sampler;
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -26,13 +29,23 @@ fn encode(x: vec3f) -> vec3f {
     return select(high, x * 12.92, x <= vec3f(0.0031308));
 }
 
+// The photo as it will look in a file or on paper.
+fn proofed(rgb: vec3f) -> vec3f {
+    if p.proof.x == 0.0 { return rgb; }
+    let place = (clamp(rgb, vec3f(0.0), vec3f(1.0)) * (p.proof.x - 1.0) + 0.5) / p.proof.x;
+    let found = textureSampleLevel(proof, smooth_table, place, 0.0);
+    // Clearly different from the original, in tenths of a step in Lab.
+    if p.proof.y > 0.0 && found.a > 0.4 { return vec3f(0.95, 0.2, 0.6); }
+    return found.rgb;
+}
+
 @fragment
 fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
     var colour = p.surround.rgb;
     let local = at.xy - p.photo_rect.xy;
     if all(local >= vec2f(0.0)) && all(local < p.photo_rect.zw) {
         let c = textureLoad(photo, vec2u(local), 0);
-        colour = mix(colour, c.rgb, c.a);
+        colour = mix(colour, proofed(c.rgb), c.a);
         if c.a > 0.0 && p.warnings.z == 1.0 {
             colour = select(vec3f(0.0), vec3f(1.0), c.rgb >= vec3f(0.999));
         } else if c.a > 0.0 && p.warnings.z == 2.0 {
