@@ -32,11 +32,14 @@ pub(crate) struct GpuPart {
     kind: u32,
     how: u32,
     inverted: u32,
-    /// Which brush map, or how many colours.
+    /// Which map, or how many colours.
     pub extra: u32,
     pub a: [f32; 4],
     b: [f32; 4],
 }
+
+/// Stands for a map that is not there. The same as in masks.wgsl.
+const NOT_FOUND: u32 = u32::MAX;
 
 /// What one mask adds to each adjustment: light, ends, colour, balance and
 /// tint. See `local.wgsl`.
@@ -140,13 +143,13 @@ impl<'a> Plan<'a> {
             if mask.matters() {
                 plan.locals.set(plan.count, local(photo, settings, mask));
             }
-            plan.add(mask, half);
+            plan.add(photo, mask, half);
         }
         plan.locals.layers = plan.layers.len() as u32;
         plan
     }
 
-    fn add(&mut self, mask: &'a Mask, half: [f64; 2]) {
+    fn add(&mut self, photo: &Photo, mask: &'a Mask, half: [f64; 2]) {
         let at = self.count / 4;
         if at == self.layers.len() {
             self.layers.push(Layer::default());
@@ -184,6 +187,22 @@ impl<'a> Plan<'a> {
                     let range = range / 100.0;
                     (4, [0.03 + 0.05 * range + 0.45 * range * range, first, 0.0, 0.0], [0.0; 4])
                 }
+                Shape::Depth { range, falloff } => {
+                    let [low, high] = range.map(|v| v / 100.0);
+                    let [below, above] = falloff.map(|v| (v / 100.0).max(0.01));
+                    (6, [low, high, below, above], [0.0; 4])
+                }
+                Shape::Subject | Shape::Sky | Shape::People { .. } | Shape::Object { .. } => {
+                    (5, [0.0; 4], [0.0; 4])
+                }
+            };
+            let mut b = b;
+            if let Some(find) = part.shape.find() {
+                let maps = photo.maps.as_ref();
+                // Without its map, a part covers nothing.
+                extra = maps.and_then(|m| m.place(&find)).unwrap_or(NOT_FOUND);
+                // The shader has no use for this. It shows that the maps are new.
+                b[0] = f32::from_bits(maps.map_or(0, |m| m.id));
             };
             layer.parts.push(GpuPart {
                 kind,

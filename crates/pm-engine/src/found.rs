@@ -1,0 +1,182 @@
+//! Maps of what was found in a photo, for masks. Whoever finds things needs a
+//! small version of the photo, and hands back a map of the same size.
+//!
+//! A map does not hold how much is covered, but how to work it out from the colour
+//! of a pixel ("Guided Image Filtering", He, Sun and Tang, 2010). So a small map
+//! still follows the finest edges in the photo.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use half::f16;
+use pm_edit::Find;
+use rayon::prelude::*;
+use wgpu::TextureUsages as Use;
+
+use crate::{Develop, Photo, color};
+
+/// A small upright version of a photo, as the camera saw it: before the lens and
+/// anything else is corrected.
+pub struct Small {
+    pub width: usize,
+    pub height: usize,
+    /// White-balanced light in the camera's own colours.
+    pub pixels: Vec<[f32; 3]>,
+    /// How far each pixel has run into the sensor's limit, from 0 to 1. Its colour
+    /// then says nothing.
+    pub blown: Vec<f32>,
+    /// Turns them into linear sRGB.
+    pub to_srgb: [[f32; 3]; 3],
+}
+
+/// Where something is in a photo. The cube roots of a pixel's three colours, times
+/// the first three numbers, plus the last one, is how much of it is covered.
+pub struct Map {
+    pub width: usize,
+    pub height: usize,
+    pub texels: Vec<[f16; 4]>,
+}
+
+/// The maps of one photo.
+#[derive(Clone)]
+pub(crate) struct Maps {
+    pub all: Vec<(Find, Arc<Map>)>,
+    /// One layer for each.
+    pub texture: wgpu::TextureView,
+    /// Tells them apart when deciding what has to be drawn again.
+    pub id: u32,
+}
+
+impl Maps {
+    pub fn place(&self, find: &Find) -> Option<u32> {
+        self.all.iter().position(|(known, _)| known == find).map(|i| i as u32)
+    }
+}
+
+impl Photo {
+    /// Whether the photo has the map for this.
+    pub fn has_map(&self, find: &Find) -> bool {
+        self.maps.as_ref().is_some_and(|maps| maps.place(find).is_some())
+    }
+
+    /// The maps it has, to give them to another version of the same photo.
+    pub fn maps(&self) -> Vec<(Find, Arc<Map>)> {
+        self.maps.as_ref().map(|m| m.all.clone()).unwrap_or_default()
+    }
+}
+
+/// Room for a number of maps, one to a layer.
+pub(crate) fn room(gpu: &crate::Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("found"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: Use::TEXTURE_BINDING | Use::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+pub(crate) fn layered(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+impl Develop {
+    /// Replaces the maps of a photo. All of them have the same size.
+    pub fn set_maps(&self, photo: &mut Photo, maps: Vec<(Find, Arc<Map>)>) -> Result<()> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let Some((_, first)) = maps.first() else {
+            photo.maps = None;
+            return Ok(());
+        };
+        let (width, height) = (first.width, first.height);
+        let fits = |map: &Map| {
+            (map.width, map.height) == (width, height) && map.texels.len() == width * height
+        };
+        ensure!(maps.iter().all(|(_, map)| fits(map)), "the maps differ in size");
+        let texture = room(&self.gpu, (width as u32, height as u32), maps.len() as u32);
+        for (i, (_, map)) in maps.iter().enumerate() {
+            self.gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: i as u32 },
+                    ..texture.as_image_copy()
+                },
+                bytemuck::cast_slice(&map.texels),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width as u32 * 8),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d { depth_or_array_layers: 1, ..texture.size() },
+            );
+        }
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        photo.maps = Some(Maps { all: maps, texture: layered(&texture), id });
+        Ok(())
+    }
+
+    /// A small version of a photo with at least this many pixels on its long side,
+    /// unless the photo itself has fewer. For threads in the background.
+    pub fn small(&self, photo: &Photo, long_side: u32) -> Result<Small> {
+        let half = photo.half.texture();
+        let longest = half.width().max(half.height());
+        let level = (longest / long_side.max(1)).checked_ilog2().unwrap_or(0);
+        let level = level.min(half.mip_level_count() - 1);
+        let size = ((half.width() >> level).max(1), (half.height() >> level).max(1));
+        let copy = self.gpu.texture("small", size, 1, half.format(), Use::COPY_DST | Use::COPY_SRC);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { mip_level: level, ..half.as_image_copy() },
+            copy.as_image_copy(),
+            copy.size(),
+        );
+        let bytes = self.gpu.read(encoder, &copy, &self.gpu.room_for(&copy)?)?;
+        let texels = bytes.as_chunks::<8>().0;
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        ensure!(texels.len() == w * h, "an incomplete picture");
+        let turns = photo.frame.quarter_turns % 4;
+        let (width, height) = if turns % 2 == 1 { (h, w) } else { (w, h) };
+        let (pixels, blown) = (0..width * height)
+            .into_par_iter()
+            .map(|i| {
+                let (x, y) = (i % width, i / width);
+                let (x, y) = match turns {
+                    1 => (y, h - 1 - x),
+                    2 => (w - 1 - x, h - 1 - y),
+                    3 => (w - 1 - y, x),
+                    _ => (x, y),
+                };
+                let texel: [f16; 4] = bytemuck::pod_read_unaligned(&texels[y * w + x]);
+                let [r, g, b, blown] = texel.map(f16::to_f32);
+                ([r, g, b], blown)
+            })
+            .unzip();
+        let to_srgb = color::mul(&color::work_to_srgb(), &color::camera_to_work(&photo.xyz_to_cam));
+        let to_srgb = to_srgb.map(|row| row.map(|v| v as f32));
+        Ok(Small { width, height, pixels, blown, to_srgb })
+    }
+}
+
+impl Map {
+    /// The numbers one after the other, for keeping them in a file.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let size = [self.width as u32, self.height as u32];
+        [bytemuck::cast_slice(&size), bytemuck::cast_slice::<_, u8>(&self.texels)].concat()
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let (size, texels) = bytes.split_first_chunk::<8>().context("it is too short")?;
+        let [width, height] = bytemuck::pod_read_unaligned::<[u32; 2]>(size).map(|v| v as usize);
+        let whole = width.checked_mul(height).and_then(|n| n.checked_mul(8));
+        ensure!(whole == Some(texels.len()) && width > 0 && height > 0, "it has another size");
+        let read = |texel: &[u8; 8]| bytemuck::pod_read_unaligned::<[f16; 4]>(texel);
+        let texels = texels.as_chunks::<8>().0.iter().map(read).collect();
+        Ok(Self { width, height, texels })
+    }
+}

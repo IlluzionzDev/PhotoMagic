@@ -18,6 +18,7 @@ use wgpu::TextureUsages as Use;
 use crate::brush::BrushMaps;
 use crate::color::{self, to_gpu, vec4};
 use crate::develop::view;
+use crate::found;
 use crate::look::GpuLook;
 use crate::masks::{Layer, Locals, MaskParams, Plan};
 use crate::photo::{scaled, unturned};
@@ -194,6 +195,7 @@ pub(crate) struct Stages {
     /// Stand in when there are no masks.
     no_covers: wgpu::TextureView,
     pub no_maps: wgpu::Buffer,
+    nothing_found: wgpu::TextureView,
     no_changes: wgpu::Buffer,
 }
 
@@ -245,6 +247,7 @@ impl Stages {
             around: sampler(wgpu::AddressMode::Repeat),
             no_covers: covers(gpu, (1, 1), 1),
             no_maps: gpu.storage(&[0u32; 4]),
+            nothing_found: found::layered(&found::room(gpu, (1, 1), 1)),
             no_changes: gpu.uniform(&NoiseParams::zeroed()),
         }
     }
@@ -443,6 +446,8 @@ impl Develop {
                 cast_slice(&layer.samples),
             ];
             if changed(&mut covers_from[i], &parts) || again {
+                let found = photo.maps.as_ref().map_or(&stages.nothing_found, |m| &m.texture);
+                let maps = (&*maps, found);
                 self.cover(encoder, layers, maps, &plan.params, layer, [&params, &lens], size);
                 new_covers = true;
             }
@@ -541,7 +546,7 @@ impl Develop {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         layers: &Layers,
-        maps: &BrushMaps,
+        (maps, found): (&BrushMaps, &wgpu::TextureView),
         params: &MaskParams,
         layer: &Layer,
         [geometry, lens]: [&wgpu::Buffer; 2],
@@ -571,6 +576,8 @@ impl Develop {
                 (7, samples.as_entire_binding()),
                 (8, maps.as_entire_binding()),
                 (9, Res::TextureView(output)),
+                (10, Res::TextureView(found)),
+                (11, Res::Sampler(&stages.clamped)),
             ],
             size,
         );

@@ -447,12 +447,18 @@ fn render(input: &Path, output: &Path, preset: Option<&Path>) -> Result<()> {
         Pixels::Finished(_) => println!("a finished picture"),
     }
     let develop = engine(&gpu)?;
-    let photo = develop.load(&raw);
+    let mut photo = develop.load(&raw);
     println!("as shot {:?}", photo.as_shot());
     println!("lens    {}", photo.lens().unwrap_or("not measured"));
     let preset = preset.map(preset_from).transpose()?.unwrap_or_default();
     let mut settings = preset.apply(&start_of(file.is_finished()), 1.0, raw.info.iso);
     photo.measure_upright(&mut settings);
+    if !pm_ai::needed(&settings).is_empty() {
+        let start = Instant::now();
+        let content = ContentId::of(input)?.0;
+        photo = assistant()?.complete(&develop, &content, &raw, photo, &settings, &|_| Ok(()))?;
+        println!("AI tools took {:.1} s", start.elapsed().as_secs_f32());
+    }
     let still = fitted(&gpu, &develop, &photo, &settings, 1600)?;
     let ours = image::RgbImage::from_raw(still.width, still.height, still.rgb).context("size")?;
     ours.save(output)?;

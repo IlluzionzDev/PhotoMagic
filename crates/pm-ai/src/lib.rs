@@ -7,8 +7,11 @@
 mod assistant;
 mod denoise;
 mod download;
+mod find;
 mod models;
 mod net;
+mod picture;
+mod refine;
 mod saved;
 #[cfg(test)]
 mod scratch;

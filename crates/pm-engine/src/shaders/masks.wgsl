@@ -24,10 +24,10 @@ struct Params {
 struct Mask { first: u32, count: u32, inverted: u32, pad: u32 }
 
 struct Part {
-    kind: u32,          // brush, linear, radial, luminance, colour
+    kind: u32,          // brush, linear, radial, luminance, colour, found, depth
     how: u32,           // add, subtract, intersect
     inverted: u32,
-    extra: u32,         // which brush map, or how many colours
+    extra: u32,         // which map, or how many colours
     a: vec4f,
     b: vec4f,
 }
@@ -42,6 +42,19 @@ struct Part {
 @group(0) @binding(7) var<storage, read> samples: array<vec4f>;
 @group(0) @binding(8) var<storage, read> maps: array<u32>;
 @group(0) @binding(9) var covers: texture_storage_2d_array<rgba8unorm, write>;
+@group(0) @binding(10) var found: texture_2d_array<f32>;
+@group(0) @binding(11) var smoothly: sampler;
+
+const NOT_FOUND = 0xffffffffu;
+
+// A map holds how the value at a place follows from its colour, so that it keeps
+// to edges that are far too fine for the map itself.
+fn find(which: u32, id: vec2i, place: vec2f) -> f32 {
+    let at = clamp(place / p.half * 0.5 + 0.5, vec2f(0.0), vec2f(1.0));
+    let map = textureSampleLevel(found, smoothly, at, which, 0.0);
+    let colour = pow(max(textureLoad(photo, id, 0).rgb, vec3f(0.0)), vec3f(1.0 / 3.0));
+    return clamp(dot(map.rgb, colour) + map.a, 0.0, 1.0);
+}
 
 fn map_texel(start: u32, at: vec2f) -> f32 {
     let c = vec2u(clamp(at, vec2f(0.0), p.map - 1.0));
@@ -100,6 +113,18 @@ fn covered(part: Part, id: vec2i, place: vec2f) -> f32 {
             var v = 1.0;
             if part.a.x > 0.0 { v = smoothstep(part.a.x - part.b.x, part.a.x, l); }
             if part.a.y < 1.0 { v *= 1.0 - smoothstep(part.a.y, part.a.y + part.b.y, l); }
+            return v;
+        }
+        case 5u: {
+            if part.extra == NOT_FOUND { return 0.0; }
+            return find(part.extra, id, place);
+        }
+        case 6u: {
+            if part.extra == NOT_FOUND { return 0.0; }
+            let far = find(part.extra, id, place);
+            var v = 1.0;
+            if part.a.x > 0.0 { v = smoothstep(part.a.x - part.a.z, part.a.x, far); }
+            if part.a.y < 1.0 { v *= 1.0 - smoothstep(part.a.y, part.a.y + part.a.w, far); }
             return v;
         }
         default: {

@@ -4417,6 +4417,8 @@ name = "pm-ai"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
+ "fast_image_resize",
  "flate2",
  "half",
  "ort",

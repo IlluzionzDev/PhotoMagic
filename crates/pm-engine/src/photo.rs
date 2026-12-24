@@ -6,6 +6,7 @@ use pm_raw::PhotoInfo;
 
 use crate::color;
 use crate::develop::DemosaicParams;
+use crate::found::Maps;
 use crate::measure::Measurements;
 
 /// Dimensions as stored, and the turns needed to show the photo upright.
@@ -125,6 +126,8 @@ pub struct Photo {
     pub(crate) wb: [f32; 3],
     pub(crate) xyz_to_cam: [[f32; 3]; 3],
     pub(crate) measured: Arc<Measurements>,
+    /// Where things are that masks are about.
+    pub(crate) maps: Option<Maps>,
     optics: Arc<Optics>,
 }
 
@@ -185,6 +188,7 @@ impl Photo {
             wb: raw.wb,
             xyz_to_cam: raw.xyz_to_cam,
             measured: Arc::new(parts.measured),
+            maps: None,
             optics: Arc::new(Optics::new(&raw.info)),
         }
     }
@@ -205,6 +209,7 @@ impl Photo {
             wb: self.wb,
             xyz_to_cam: self.xyz_to_cam,
             measured: self.measured.clone(),
+            maps: self.maps.clone(),
             optics: self.optics.clone(),
         }
     }
@@ -247,6 +252,11 @@ impl Photo {
         let sources = 1 + u64::from(self.source.clean.is_some());
         pixels * u64::from(self.source.texel) * sources
             + pixels / 4 * 8 * 4 / 3
+            + self.maps.as_ref().map_or(0, |m| {
+                let size = m.texture.texture().size();
+                let area = u64::from(size.width) * u64::from(size.height);
+                area * u64::from(size.depth_or_array_layers) * 8
+            })
             + if with_detail { pixels * 8 } else { 0 }
     }
 

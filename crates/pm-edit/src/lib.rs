@@ -15,8 +15,8 @@ pub use curve::{CurvePoint, STRAIGHT, curve_table, curve_tables, look_up, region
 pub use geometry::{Canvas, Crop, Placement};
 pub use history::{History, HistoryRecord, Snapshot, Step, StepRecord};
 pub use mask::{
-    Combine, Local, LocalSlider, MOST_MASKS, MOST_PARTS, MOST_SAMPLES, MOST_STROKE, Mask, Part,
-    Shape, Stroke,
+    Body, Combine, Find, Local, LocalSlider, MOST_MASKS, MOST_PARTS, MOST_PICKS, MOST_SAMPLES,
+    MOST_STROKE, Mask, Part, Pick, Shape, Stroke,
 };
 pub use patch::{Group, Patch};
 pub use path::{Dab, Path};

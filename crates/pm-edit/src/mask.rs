@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::Settings;
 use crate::path::Path;
 
 /// How many masks one photo can have.
@@ -14,6 +15,9 @@ pub const MOST_MASKS: usize = 32;
 pub const MOST_PARTS: usize = 32;
 /// How many colours one colour range can hold.
 pub const MOST_SAMPLES: usize = 5;
+
+/// How many clicks can tell what an object is.
+pub const MOST_PICKS: usize = 32;
 
 /// What a part does to the mask made by the parts before it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +59,61 @@ impl Default for Stroke {
     }
 }
 
+/// Part of a person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Body {
+    Face,
+    Skin,
+    Hair,
+    Clothes,
+    /// Glasses, hats, bags and the like.
+    Extras,
+}
+
+impl Body {
+    pub const ALL: [Self; 5] = [Self::Face, Self::Skin, Self::Hair, Self::Clothes, Self::Extras];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Face => "Face",
+            Self::Skin => "Body skin",
+            Self::Hair => "Hair",
+            Self::Clothes => "Clothes",
+            Self::Extras => "Accessories",
+        }
+    }
+}
+
+/// A click that tells what belongs to an object, or what does not.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pick {
+    pub at: [f32; 2],
+    #[serde(default = "yes")]
+    pub inside: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Something that a trained model has to find in the photo. Only this is kept with
+/// the edit, so it is found again in every photo that the edit is used on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Find {
+    Subject,
+    Sky,
+    /// These parts of all people. None stands for all of them.
+    People(Vec<Body>),
+    /// Whatever is at these places, and within the area if there is one.
+    Object {
+        area: Option<[f32; 4]>,
+        picks: Vec<Pick>,
+    },
+    /// How far away everything is.
+    Depth,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Shape {
@@ -84,9 +143,41 @@ pub enum Shape {
         samples: Vec<[f32; 3]>,
         range: f32,
     },
+    Subject,
+    Sky,
+    /// These parts of all people. None stands for all of them.
+    People {
+        #[serde(default)]
+        parts: Vec<Body>,
+    },
+    /// Left, top, right and bottom of an area around it, clicks on it, or both.
+    Object {
+        #[serde(default)]
+        area: Option<[f32; 4]>,
+        #[serde(default)]
+        picks: Vec<Pick>,
+    },
+    /// Everything between two distances, from 0 for the nearest thing in the photo
+    /// to 100 for the farthest, fading out beyond.
+    Depth {
+        range: [f32; 2],
+        falloff: [f32; 2],
+    },
 }
 
 impl Shape {
+    /// What has to be found in the photo before this can be drawn.
+    pub fn find(&self) -> Option<Find> {
+        Some(match self {
+            Self::Subject => Find::Subject,
+            Self::Sky => Find::Sky,
+            Self::People { parts } => Find::People(parts.clone()),
+            Self::Object { area, picks } => Find::Object { area: *area, picks: picks.clone() },
+            Self::Depth { .. } => Find::Depth,
+            _ => return None,
+        })
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Self::Brush { .. } => "Brush",
@@ -94,6 +185,11 @@ impl Shape {
             Self::Radial { .. } => "Radial gradient",
             Self::Luminance { .. } => "Luminance range",
             Self::Colour { .. } => "Colour range",
+            Self::Subject => "Subject",
+            Self::Sky => "Sky",
+            Self::People { .. } => "People",
+            Self::Object { .. } => "Object",
+            Self::Depth { .. } => "Depth range",
         }
     }
 
@@ -129,7 +225,29 @@ impl Shape {
                 *angle = angle.rem_euclid(360.0);
                 place(centre) && radius.iter().all(|r| r.is_finite()) && angle.is_finite()
             }
-            Self::Luminance { range, falloff } => {
+            Self::Subject | Self::Sky => true,
+            Self::People { parts } => {
+                parts.sort_unstable();
+                parts.dedup();
+                // All of them is the same as none in particular.
+                if parts.len() == Body::ALL.len() {
+                    parts.clear();
+                }
+                true
+            }
+            Self::Object { area, picks } => {
+                let inside = |v: f32| v.clamp(0.0, 1.0);
+                picks.retain(|p| p.at.iter().all(|v| v.is_finite()));
+                picks.truncate(MOST_PICKS);
+                picks.iter_mut().for_each(|p| p.at = p.at.map(inside));
+                *area = area.filter(|a| a.iter().all(|v| v.is_finite())).and_then(|a| {
+                    let [left, top, right, bottom] = a.map(inside);
+                    let area = [left.min(right), top.min(bottom), left.max(right), top.max(bottom)];
+                    (area[2] - area[0] > 1e-3 && area[3] - area[1] > 1e-3).then_some(area)
+                });
+                area.is_some() || picks.iter().any(|p| p.inside)
+            }
+            Self::Luminance { range, falloff } | Self::Depth { range, falloff } => {
                 percent(&mut range[0], 0.0);
                 percent(&mut range[1], 100.0);
                 range[1] = range[1].max(range[0]);
@@ -300,5 +418,74 @@ impl LocalSlider {
             (_, true) => format!("{value:+.places$}"),
             _ => format!("{value:.places$}"),
         }
+    }
+}
+
+impl Settings {
+    /// Everything that has to be found in the photo for its masks, each thing once.
+    pub fn finds(&self) -> Vec<Find> {
+        let mut finds: Vec<Find> = Vec::new();
+        for find in self.masks.iter().flat_map(|m| &m.parts).filter_map(|p| p.shape.find()) {
+            if !finds.contains(&find) {
+                finds.push(find);
+            }
+        }
+        finds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_has_to_be_found_is_kept_as_a_description() {
+        let shapes = [
+            Shape::Subject,
+            Shape::Sky,
+            Shape::People { parts: vec![Body::Face, Body::Hair] },
+            Shape::Object {
+                area: Some([0.1, 0.2, 0.5, 0.6]),
+                picks: vec![Pick { at: [0.3, 0.4], inside: false }],
+            },
+            Shape::Depth { range: [0.0, 40.0], falloff: [0.0, 20.0] },
+        ];
+        for shape in shapes {
+            let text = serde_json::to_string(&shape).unwrap();
+            assert_eq!(serde_json::from_str::<Shape>(&text).unwrap(), shape, "{text}");
+            assert_eq!(shape.clone().sanitised(), Some(shape));
+        }
+        let short: Shape = serde_json::from_str(r#"{"kind": "people"}"#).unwrap();
+        assert_eq!(short, Shape::People { parts: Vec::new() });
+    }
+
+    #[test]
+    fn odd_descriptions_are_put_right() {
+        let everyone = Shape::People { parts: [Body::ALL, Body::ALL].concat() };
+        assert_eq!(everyone.sanitised(), Some(Shape::People { parts: Vec::new() }));
+        let object = |area, picks| Shape::Object { area, picks }.sanitised();
+        // Nothing says what the object is.
+        let outside = Pick { at: [0.5, 0.5], inside: false };
+        assert_eq!(object(None, vec![outside]), None);
+        assert_eq!(object(Some([0.3, 0.3, 0.3, 0.8]), Vec::new()), None);
+        let Some(Shape::Object { area, .. }) = object(Some([0.9, 2.0, 0.1, 0.5]), Vec::new())
+        else {
+            panic!()
+        };
+        assert_eq!(area, Some([0.1, 0.5, 0.9, 1.0]));
+    }
+
+    #[test]
+    fn the_same_thing_is_only_looked_for_once() {
+        let near = Shape::Depth { range: [0.0, 40.0], falloff: [0.0; 2] };
+        let far = Shape::Depth { range: [60.0, 100.0], falloff: [0.0; 2] };
+        let mask = |shapes: Vec<Shape>| Mask {
+            parts: shapes.into_iter().map(Part::from).collect(),
+            ..Mask::default()
+        };
+        let line = Shape::Linear { from: [0.0; 2], to: [1.0; 2] };
+        let masks = vec![mask(vec![near, line, Shape::Sky]), mask(vec![far, Shape::Subject])];
+        let settings = Settings { masks, ..Settings::default() };
+        assert_eq!(settings.finds(), [Find::Depth, Find::Sky, Find::Subject]);
     }
 }

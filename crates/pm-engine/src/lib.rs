@@ -4,6 +4,7 @@ mod brush;
 pub mod color;
 mod curve;
 mod develop;
+mod found;
 mod gpu;
 mod grid;
 mod histogram;
@@ -21,6 +22,7 @@ mod upright;
 mod view;
 
 pub use develop::{Develop, needs_detail};
+pub use found::{Map, Small};
 pub use gpu::Gpu;
 pub use grid::{GridLayout, Mark, ThumbnailGrid, Tile};
 pub use histogram::{Histogram, HistogramReader};

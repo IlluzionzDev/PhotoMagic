@@ -1,12 +1,15 @@
 //! Brings a photo to what its settings ask for, wherever it is to be shown.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use pm_edit::Settings;
-use pm_engine::{Develop, Photo};
+use pm_engine::{Develop, Map, Photo};
 use pm_raw::RawPhoto;
 
+use crate::find::{self, Studied, find};
+use crate::picture::{self, Picture};
 use crate::saved::{name, pack, unpack};
 use crate::{Models, Report, Runtime, Saved, Skill, denoise};
 
@@ -17,6 +20,7 @@ const ROOM: u64 = 5 << 30;
 pub struct Assistant {
     pub runtime: Runtime,
     pub saved: Saved,
+    studied: Studied,
 }
 
 /// What a photo's settings ask of the models.
@@ -24,6 +28,11 @@ pub fn needed(settings: &Settings) -> Vec<Skill> {
     let mut skills = Vec::new();
     if settings.denoise > 0.0 {
         skills.push(Skill::Denoise);
+    }
+    for skill in settings.finds().iter().map(find::skill) {
+        if !skills.contains(&skill) {
+            skills.push(skill);
+        }
     }
     skills
 }
@@ -33,7 +42,7 @@ pub type Content = [u8; 16];
 
 impl Assistant {
     pub fn new(runtime: Runtime, saved: Saved) -> Self {
-        Self { runtime, saved }
+        Self { runtime, saved, studied: Studied::default() }
     }
 
     /// With everything in its usual place: models stay with the library, and
@@ -68,6 +77,55 @@ impl Assistant {
         Ok(samples)
     }
 
+    /// Lets go of all memory that is not needed right now.
+    pub fn rest(&self) {
+        self.runtime.clear();
+        self.studied.forget();
+    }
+
+    /// Finds what the masks of these settings need, and adds it to the photo.
+    /// Whatever else it had is dropped.
+    pub fn add_maps(
+        &self,
+        develop: &Develop,
+        content: &Content,
+        photo: &mut Photo,
+        settings: &Settings,
+        report: Report<'_>,
+    ) -> Result<()> {
+        let known = photo.maps();
+        let finds = settings.finds();
+        let mut picture = None;
+        let mut maps = Vec::new();
+        for (i, what) in finds.iter().enumerate() {
+            report(i as f32 / finds.len() as f32)?;
+            if let Some((_, map)) = known.iter().find(|(of, _)| of == what) {
+                maps.push((what.clone(), map.clone()));
+                continue;
+            }
+            let version = find::skill(what).model().version();
+            let name =
+                name(&[content, b"find 1", version.as_bytes(), format!("{what:?}").as_bytes()]);
+            let saved = self.saved.load(&name).and_then(|bytes| Map::from_bytes(&bytes).ok());
+            let map = match saved {
+                Some(map) => map,
+                None => {
+                    if picture.is_none() {
+                        let small = develop.small(photo, picture::LONG_SIDE as u32)?;
+                        picture = Some(Picture::new(&small)?);
+                    }
+                    let picture = picture.as_ref().expect("it was made just now");
+                    let map = find(&self.runtime, &self.studied, content, picture, what)?;
+                    let _ = self.saved.keep(&name, &map.to_bytes());
+                    map
+                }
+            };
+            maps.push((what.clone(), Arc::new(map)));
+        }
+        report(1.0)?;
+        develop.set_maps(photo, maps)
+    }
+
     /// Adds all that the settings ask for to a photo that was just loaded. Full
     /// resolution has to be added after this. For threads in the background.
     pub fn complete(
@@ -75,10 +133,14 @@ impl Assistant {
         develop: &Develop,
         content: &Content,
         raw: &RawPhoto,
-        photo: Photo,
+        mut photo: Photo,
         settings: &Settings,
         report: Report<'_>,
     ) -> Result<Photo> {
+        // Things are looked for with the noise still there, so that they stay the
+        // same whatever becomes of it.
+        self.add_maps(develop, content, &mut photo, settings, report)
+            .context("something that a mask is about was not found")?;
         if settings.denoise <= 0.0 || !photo.is_mosaic() {
             return Ok(photo);
         }

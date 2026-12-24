@@ -3,11 +3,15 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{SIZE, Studio, difference, gradient, on_screen, photo_of, pixel, showing, studio};
+use half::f16;
 use pm_edit::{
-    Combine, Crop, Dab, Local, LocalSlider, Mask, Part, Path, Settings, Shape, Stroke, WhiteBalance,
+    Combine, Crop, Dab, Find, Local, LocalSlider, Mask, Part, Path, Settings, Shape, Stroke,
+    WhiteBalance,
 };
-use pm_engine::{Overlay, Photo, Show, View};
+use pm_engine::{Map, Overlay, Photo, Show, View};
 
 fn mask(parts: Vec<Part>) -> Mask {
     Mask { parts, ..Mask::default() }
@@ -196,6 +200,121 @@ fn shapes_stay_on_the_same_part_of_the_photo() {
     settings.crop = Some(Crop { x: 0.75, width: 0.5, ..Crop::FULL });
     let found = covered(&studio, &photo, &settings, &[[0.0, 0.5], [0.2, 0.5]]);
     assert!((45..=55).contains(&found[0]) && found[1] == 0, "{found:?}");
+}
+
+/// A map of made-up numbers: how much is covered, by place.
+fn map(size: usize, texel: impl Fn(f32, f32) -> [f32; 4]) -> Arc<Map> {
+    let (width, height) = (size * 3, size * 2);
+    let at = |i: usize, n: usize| (i as f32 + 0.5) / n as f32;
+    let texels = (0..width * height)
+        .map(|i| texel(at(i % width, width), at(i / width, height)).map(f16::from_f32))
+        .collect();
+    Arc::new(Map { width, height, texels })
+}
+
+#[test]
+fn what_was_found_is_covered_wherever_it_is() {
+    let Some(studio) = studio() else { return };
+    let develop = &studio.stills.develop;
+    let mut settings = Settings::default();
+    settings.masks.push(mask(vec![Shape::Subject.into()]));
+    for camera_turns in 0..4 {
+        let mut photo = studio.load(&photo_of(gradient, camera_turns));
+        assert_eq!(covered(&studio, &photo, &settings, &[[0.2, 0.2]]), [0], "nothing found yet");
+        // The upper left quarter of the photo as it is seen.
+        let corner = map(20, |x, y| [0.0, 0.0, 0.0, f32::from(u8::from(x < 0.5 && y < 0.5))]);
+        develop.set_maps(&mut photo, vec![(Find::Subject, corner)]).unwrap();
+        for turns in 0..4 {
+            let settings = Settings { turns, ..settings.clone() };
+            let turned = |[x, y]: [f32; 2]| match turns {
+                1 => [1.0 - y, x],
+                2 => [1.0 - x, 1.0 - y],
+                3 => [y, 1.0 - x],
+                _ => [x, y],
+            };
+            let places = [[0.2, 0.3], [0.8, 0.3], [0.2, 0.8]].map(turned);
+            let found = covered(&studio, &photo, &settings, &places);
+            assert_eq!(found, [100, 0, 0], "turned {camera_turns} and {turns}");
+        }
+    }
+}
+
+#[test]
+fn distances_are_covered_by_their_range() {
+    let Some(studio) = studio() else { return };
+    let mut photo = studio.load(&photo_of(gradient, 0));
+    // From near on the left to far on the right, and a sky in the upper half.
+    let depth = map(100, |x, _| [0.0, 0.0, 0.0, x]);
+    let sky = map(100, |_, y| [0.0, 0.0, 0.0, f32::from(u8::from(y < 0.5))]);
+    let maps = vec![(Find::Sky, sky), (Find::Depth, depth)];
+    studio.stills.develop.set_maps(&mut photo, maps).unwrap();
+    let places = [0.05, 0.3, 0.5, 0.7, 0.95].map(|x| [x, 0.75]);
+    let test = |range, falloff| {
+        let mut settings = Settings::default();
+        settings.masks.push(mask(vec![Shape::Depth { range, falloff }.into()]));
+        covered(&studio, &photo, &settings, &places)
+    };
+    assert_eq!(test([0.0, 100.0], [0.0; 2]), [100; 5]);
+    assert_eq!(test([0.0, 40.0], [0.0; 2]), [100, 100, 0, 0, 0]);
+    assert_eq!(test([40.0, 60.0], [5.0; 2]), [0, 0, 100, 0, 0]);
+    let half = test([90.0, 100.0], [40.0, 0.0]);
+    assert!(half[2] == 0 && (45..=55).contains(&half[3]) && half[4] == 100, "{half:?}");
+}
+
+#[test]
+fn a_tiny_map_still_follows_the_finest_edge() {
+    let Some(studio) = studio() else { return };
+    // Bright from one pixel to the next. The map has one texel for ten pixels.
+    const EDGE: u32 = 333;
+    let light = |bright: bool| if bright { 0.512f32 } else { 0.064 };
+    let mut photo = studio.load(&photo_of(|x, _| [light(x >= EDGE); 3], 0));
+    // With cube roots of 0.8 and 0.4, this makes 1 of one and 0 of the other.
+    let follows = map(20, |_, _| [0.0, 2.5, 0.0, -1.0]);
+    studio.stills.develop.set_maps(&mut photo, vec![(Find::Subject, follows)]).unwrap();
+    let mut settings = Settings::default();
+    settings.masks.push(mask(vec![Shape::Subject.into()]));
+    let places =
+        [-3i32, -2, 2, 3].map(|off| [(EDGE as i32 + off) as f32 / SIZE.0 as f32 + 0.0005, 0.5]);
+    let found = covered(&studio, &photo, &settings, &places);
+    assert!(found[0] <= 2 && found[1] <= 5 && found[2] >= 95 && found[3] >= 98, "{found:?}");
+}
+
+#[test]
+fn the_small_version_is_the_photo_as_it_is_seen() {
+    let Some(studio) = studio() else { return };
+    for turns in 0..4 {
+        // Red in the corner that ends up at the upper left.
+        let photo = studio.load(&photo_of(
+            |x, y| {
+                let (x, y) = (x < SIZE.0 / 4, y < SIZE.1 / 4);
+                let (right, bottom) = (!x, !y);
+                let here = match turns {
+                    1 => x && bottom,
+                    2 => right && bottom,
+                    3 => right && y,
+                    _ => x && y,
+                };
+                if here { [0.4, 0.1, 0.1] } else { [0.1; 3] }
+            },
+            turns,
+        ));
+        let small = studio.stills.develop.small(&photo, 100).unwrap();
+        let (w, h) = (small.width, small.height);
+        let tall = turns % 2 == 1;
+        assert_eq!((w, h), if tall { (100, 150) } else { (150, 100) }, "{turns}");
+        let red = |x: usize, y: usize| small.pixels[y * w + x][0] > 0.2;
+        assert!(red(2, 2) && !red(w - 3, h - 3), "{turns}");
+        assert!(!red(w - 3, h / 2) && !red(w / 2, h - 3), "{turns}");
+    }
+}
+
+#[test]
+fn maps_survive_being_kept() {
+    let map = map(7, |x, y| [x, y, -1.5, 0.25]);
+    let bytes = map.to_bytes();
+    let back = Map::from_bytes(&bytes).unwrap();
+    assert!((back.width, back.height) == (21, 14) && back.texels == map.texels);
+    assert!(Map::from_bytes(&bytes[..bytes.len() - 1]).is_err() && Map::from_bytes(&[]).is_err());
 }
 
 #[test]
