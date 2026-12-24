@@ -83,18 +83,10 @@ fn cell_of(place: vec2f) -> u32 {
     return cell.y * CELLS + cell.x;
 }
 
-fn has_spots(place: vec2f) -> bool {
-    if spots[0].z == 0.0 { return false; }
-    let cell = cell_of(place);
-    return lists[cell] < lists[cell + 1u];
-}
+struct Nearest { far: f32, piece: u32 }
 
-// How much of a spot there is at a place, from 0 to 1, and the nearest piece of
-// its line.
-struct Cover { amount: f32, piece: u32 }
-
-fn coverage(spot: u32, place: vec2f) -> Cover {
-    let shape = spots[spot * 3u + 1u];
+// How far a place is from the line of a spot, and from which piece of it.
+fn nearest_piece(spot: u32, place: vec2f) -> Nearest {
     let span = vec4u(spots[spot * 3u + 3u]);
     var nearest = 1e9;
     var piece = 0u;
@@ -106,7 +98,26 @@ fn coverage(spot: u32, place: vec2f) -> Cover {
         if far < nearest { piece = i; }
         nearest = min(nearest, far);
     }
-    return Cover((1.0 - smoothstep(shape.y, shape.x, nearest)) * shape.z, piece);
+    return Nearest(nearest, piece);
+}
+
+struct Cover { amount: f32, piece: u32 }
+
+// How much of a spot there is at a place, from 0 to 1.
+fn coverage(spot: u32, place: vec2f) -> Cover {
+    let shape = spots[spot * 3u + 1u];
+    let line = nearest_piece(spot, place);
+    return Cover((1.0 - smoothstep(shape.y, shape.x, line.far)) * shape.z, line.piece);
+}
+
+// Whether any spot comes within `margin` of a place.
+fn has_spots(place: vec2f, margin: f32) -> bool {
+    let cell = cell_of(place);
+    for (var i = lists[cell]; i < lists[cell + 1u]; i++) {
+        let spot = lists[i];
+        if nearest_piece(spot, place).far < spots[spot * 3u + 1u].x + margin { return true; }
+    }
+    return false;
 }
 
 // How much lighter a healed place has to be than its source, in stops of each

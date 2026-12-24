@@ -31,7 +31,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let fringed = p.lens == 1u && (bend.x != bend.y || bend.z != bend.y);
     var all = Repaired();
     if REPAIRS {
-        if !has_spots(at) { return; }
+        // Red and blue come from slightly different places.
+        let apart = max(abs(bend.x - bend.y), abs(bend.z - bend.y)) * length(place);
+        if !has_spots(at, apart) { return; }
         all = repaired(at, level, 0xffffffffu);
         if fringed {
             all.texel.r = repaired(place * bend.x, level, 0xffffffffu).texel.r;
