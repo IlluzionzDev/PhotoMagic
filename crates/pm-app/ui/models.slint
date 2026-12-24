@@ -8,8 +8,11 @@ export struct AiRow {
     // What it does, as the end of a sentence.
     about: string,
     size: string,
-    // Who made it, and its licence.
+    // Who made it.
     by: string,
+    licence: string,
+    // What else to know before using it.
+    caution: string,
     is-ready: bool,
     is-coming: bool,
     share: float,
@@ -75,7 +78,8 @@ export component GetModelDialog inherits Sheet {
             wrap: word-wrap;
         }
         Text {
-            text: "Models run on this computer, and your photos never leave it. " + AiModels.wanted.by + ".";
+            text: "Models run on this computer, and your photos never leave it. " + AiModels.wanted.by + ". Licence: " + AiModels.wanted.licence + "."
+                + (AiModels.wanted.caution != "" ? " " + AiModels.wanted.caution + "." : "");
             color: Theme.quiet;
             wrap: word-wrap;
         }
@@ -120,7 +124,8 @@ export component ModelsDialog inherits Sheet {
         }
         Rectangle {
             min-height: 120px;
-            preferred-height: AiModels.rows.length * 46px + 8px;
+            // One of them has a third line.
+            preferred-height: AiModels.rows.length * 46px + 24px;
             border-radius: 4px;
             background: Theme.sunken;
             ListView {
@@ -129,7 +134,7 @@ export component ModelsDialog inherits Sheet {
                 width: parent.width - 8px;
                 height: parent.height - 8px;
                 for row[index] in AiModels.rows: Rectangle {
-                    height: 46px;
+                    height: row.caution != "" ? 62px : 46px;
                     accessible-role: list-item;
                     accessible-label: row.title;
                     Text {
@@ -137,6 +142,13 @@ export component ModelsDialog inherits Sheet {
                         y: 6px;
                         text: row.title;
                         color: row.is-ready ? Theme.bright : Theme.text;
+                    }
+                    Text {
+                        x: 8px;
+                        y: 24px;
+                        text: row.licence;
+                        color: Theme.quiet;
+                        font-size: Theme.small;
                     }
                     Text {
                         x: 90px;
@@ -154,6 +166,13 @@ export component ModelsDialog inherits Sheet {
                         color: Theme.quiet;
                         font-size: Theme.small;
                         overflow: elide;
+                    }
+                    if row.caution != "": Text {
+                        x: 90px;
+                        y: 40px;
+                        text: row.caution;
+                        color: Theme.text;
+                        font-size: Theme.small;
                     }
                     Text {
                         x: parent.width - button.width - 14px - self.width;

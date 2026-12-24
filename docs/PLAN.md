@@ -1,6 +1,6 @@
 # PhotoMagic: implementation plan
 
-Written 23 December 2026. Status: Phases 0 to 5 are done. Results are in [PHASE0.md](PHASE0.md), [PHASE1.md](PHASE1.md), [PHASE2.md](PHASE2.md), [PHASE3.md](PHASE3.md), [PHASE4.md](PHASE4.md) and [PHASE5.md](PHASE5.md).
+Written 23 December 2026. Status: Phases 0 to 6 are done. Results are in [PHASE0.md](PHASE0.md), [PHASE1.md](PHASE1.md), [PHASE2.md](PHASE2.md), [PHASE3.md](PHASE3.md), [PHASE4.md](PHASE4.md), [PHASE5.md](PHASE5.md) and [PHASE6.md](PHASE6.md).
 
 PhotoMagic is a fast, cross-platform RAW editor and photo library in the style of Lightroom Classic. Rust does the work, the GPU renders the photo, and edits never touch the original file.
 
@@ -337,15 +337,17 @@ HDR export uses gain maps so files still look right on ordinary screens.
 
 All run locally. Models download the first time a feature is used, and the app is fully usable without them.
 
-| Feature | Approach | Candidates to evaluate |
+| Feature | Approach | Chosen in Phase 6 |
 |---|---|---|
-| Subject and background masks | Segmentation, refined at edges | BiRefNet |
-| Click or box to select an object | Promptable segmentation | SAM 2 family |
-| Sky and people masks | Dedicated segmentation models | To be chosen |
+| Subject and background masks | Segmentation, refined at edges | IS-Net |
+| Click or box to select an object | Promptable segmentation | SAM 2.1 tiny |
+| Sky and people masks | Dedicated segmentation models | A U²-Net for skies; D-FINE and MediaPipe for people |
 | Depth range mask, lens blur | Depth estimation | Depth Anything V2 Small |
-| Denoise | Runs on RAW data, result cached | To be chosen; see below |
-| Object removal | Local inpainting | LaMa-class model |
-| Assisted culling | Focus, eyes open, similar-shot grouping | To be chosen |
+| Denoise | Runs on RAW data, result cached | TreeNet from RawForge |
+| Object removal | Local inpainting | LaMa |
+| Assisted culling | Focus, eyes open, similar-shot grouping | YuNet and OCEC for faces and eyes, the rest without a model |
+
+[PHASE6.md](PHASE6.md) lists the licences, and what is still open about the data that some models were trained on.
 
 **Check licences before shipping any model.** Training data can restrict the weights even when the code is permissive. Two denoisers found during research show this: a RawNIND Bayer model is listed as GPL-3.0, and Nagi Denoise has Apache-2.0 code but non-commercial weights.
 
@@ -499,4 +501,4 @@ Checked on 23 December 2026.
 - Camera profiles: [RawPedia](https://rawpedia.rawtherapee.com/Getting_LCP_lens_profiles)
 - Denoise model licences: [RawLab models](https://huggingface.co/AyedaOk/rawlab-models), [Nagi Denoise](https://huggingface.co/uniuyuni/nagi_denoise)
 
-The AI model candidates in section 11 come from general knowledge and were not checked during this research. Their licences need confirming in Phase 6.
+The AI models in section 11 were chosen in Phase 6. [PHASE6.md](PHASE6.md) has their sources and licences.

@@ -2,7 +2,7 @@
 
 A fast, cross-platform RAW photo editor and library, written in Rust with GPU rendering. Edits never touch your original files.
 
-**Status: usable as an everyday editor.** You can import and organise RAW photos, JPEGs, PNGs and TIFFs, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots, build and import presets, merge exposures and panoramas, and export in eight formats that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
+**Status: usable as an everyday editor.** You can import and organise RAW photos, JPEGs, PNGs and TIFFs, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots and larger things, take out noise, blur the background, build and import presets, merge exposures and panoramas, and export in eight formats that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
 
 ## Run it
 
@@ -61,6 +61,7 @@ Press Cmd+Shift+P to find any command, slider, preset or profile by typing part 
 | Cmd+E | Edit in another app |
 | S in Develop | Soft proof: see the photo in the colours of a printer or file |
 | Cmd+Shift+H / Cmd+Shift+M | Merge the selected photos to HDR / to a panorama |
+| Cmd+Shift+U | Assisted culling: find soft photos, closed eyes and repeats |
 
 Double-click a slider to reset it, or click its number to type a value. Hold Option while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects. On Windows and Linux, use Ctrl instead of Cmd and Alt instead of Option.
 
@@ -86,6 +87,27 @@ A mask limits its own set of sliders to part of the photo. It is made of one or 
 | Return, Esc | Close the tool. Esc first calls off what you are doing |
 
 On macOS and Windows, pressing harder with a pen paints a mask more strongly. Hold Option while dragging the slider of a range or feather to see only the mask.
+
+## Tools that use AI
+
+Some tools need a trained model. The first time you use one, PhotoMagic asks before it downloads the model. After that it works without the internet. Everything runs on your computer, and your photos never leave it. Everything else works without any model.
+
+| Tool | Where | Download |
+|---|---|---|
+| Denoise, for RAW photos | Detail > Noise | 10 MB |
+| Masks for the subject or the background | Masks | 179 MB |
+| Masks for the sky | Masks | 176 MB |
+| Masks for people, or only their skin, hair or clothes | Masks | 32 MB |
+| Masks for any object: click it or draw a box around it | Masks | 156 MB |
+| Masks by distance, and Lens Blur | Masks, Lens Blur | 99 MB |
+| Remove: paint over something to make it disappear | Heal (Q) | 208 MB |
+| Assisted Culling | Photo menu | 2 MB |
+
+AI masks can be copied to other photos and saved in presets. They are worked out again for each photo.
+
+**Assisted Culling** looks at the selected photos, or at all on show, and finds those that are out of focus, where someone's eyes are closed, or that repeat a shot. It only suggests: you choose whether to select, stack or reject them. Photos that you have picked, rated or edited are left alone.
+
+File > AI Models lists all models, who made them and their licences, and can delete them again. If removing noise gives strange results, start PhotoMagic with `PHOTOMAGIC_NO_CHIP=1` to do it without the graphics chip.
 
 ## Presets and profiles
 
@@ -143,6 +165,8 @@ target/release/pm export *.cr3 --to folder --settings look.xmp   # or with any p
 target/release/pm render photo.cr3 out.png       # draw one photo to a PNG
 target/release/pm hdr a.cr3 b.cr3 c.cr3           # merge exposures into a DNG
 target/release/pm panorama *.cr3                 # join photos taken side by side
+target/release/pm assess *.cr3                   # how sharp photos are, and whose eyes are closed
+target/release/pm models download all            # get the models for the AI tools
 target/release/pm presets folder                 # try an import and list what is not supported
 target/release/pm check photo.cr3                # confirm that exports match the screen
 target/release/pm bench all photo.cr3            # measure performance

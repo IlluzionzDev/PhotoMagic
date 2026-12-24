@@ -39,6 +39,10 @@ pub struct Model {
     /// The models inside and who made them.
     pub by: &'static str,
     pub licence: &'static str,
+    /// What the licence does not tell, if it matters to those who use the model. The
+    /// one of IS-Net is only for its code. Nothing is said about the trained model,
+    /// and the pictures it learned from are for research and teaching.
+    pub caution: Option<&'static str>,
     /// Where to read more.
     pub home: &'static str,
     pub(crate) files: &'static [File],
@@ -82,6 +86,7 @@ static ALL: [Model; 8] = [
         about: "removes noise from RAW photos and keeps the detail",
         by: "TreeNet Denoise by rymuelle (RawForge)",
         licence: "MIT",
+        caution: None,
         home: "https://github.com/rymuelle/RawForge",
         files: &[file!(
             "treenet.onnx",
@@ -97,6 +102,7 @@ static ALL: [Model; 8] = [
         about: "finds what a photo is about, and its background",
         by: "IS-Net by Xuebin Qin and others",
         licence: "Apache-2.0",
+        caution: Some("Trained on pictures that are not for commercial use"),
         home: "https://github.com/xuebinqin/DIS",
         files: &[file!(
             "isnet.onnx",
@@ -112,6 +118,7 @@ static ALL: [Model; 8] = [
         about: "finds the sky",
         by: "Sky segmentation by xiongzhu666, a U²-Net",
         licence: "MIT",
+        caution: None,
         home: "https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing",
         files: &[file!(
             "sky.onnx",
@@ -127,6 +134,7 @@ static ALL: [Model; 8] = [
         about: "finds people, and their skin, hair and clothes",
         by: "D-FINE by Yansong Peng and others, and MediaPipe by Google",
         licence: "Apache-2.0",
+        caution: None,
         home: "https://github.com/Peterande/D-FINE",
         files: &[
             file!(
@@ -151,6 +159,7 @@ static ALL: [Model; 8] = [
         about: "selects whatever you point at",
         by: "Segment Anything 2.1 (tiny) by Meta",
         licence: "Apache-2.0",
+        caution: None,
         home: "https://github.com/facebookresearch/sam2",
         files: &[
             sam!(
@@ -181,6 +190,7 @@ static ALL: [Model; 8] = [
         about: "tells near from far, for depth masks and lens blur",
         by: "Depth Anything V2 (small) by Lihe Yang and others",
         licence: "Apache-2.0",
+        caution: None,
         home: "https://github.com/DepthAnything/Depth-Anything-V2",
         files: &[file!(
             "depth.onnx",
@@ -196,6 +206,7 @@ static ALL: [Model; 8] = [
         about: "fills the place of things you brush away",
         by: "LaMa by Roman Suvorov and others (Samsung AI)",
         licence: "Apache-2.0",
+        caution: None,
         home: "https://github.com/advimman/lama",
         files: &[file!(
             "lama.onnx",
@@ -211,6 +222,7 @@ static ALL: [Model; 8] = [
         about: "finds faces, and whether their eyes are open",
         by: "YuNet by Shiqi Yu, and OCEC by Katsuya Hyodo",
         licence: "MIT",
+        caution: None,
         home: "https://github.com/PINTO0309/OCEC",
         files: &[
             file!(
@@ -326,6 +338,8 @@ mod tests {
     fn every_model_is_complete_and_free_to_use() {
         for model in Models::all() {
             assert!(["MIT", "Apache-2.0"].contains(&model.licence), "{}", model.title);
+            // A new one needs a decision, and a line in `docs/PHASE6.md`.
+            assert_eq!(model.caution.is_some(), model.skill == Skill::Subject, "{}", model.title);
             assert!(!model.files.is_empty());
             for file in model.files {
                 assert!(file.url.starts_with("https://"), "{}", file.name);
