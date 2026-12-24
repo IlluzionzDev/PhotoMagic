@@ -342,6 +342,10 @@ impl RawFile {
     fn decode(&self) -> Result<RawPhoto> {
         let raw = guard(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
+        });
+        let raw = raw.map_err(|e| {
+            let ends = format!("{e:#}").contains("EOF");
+            if ends { anyhow!("the file ends before the image is complete") } else { e }
         })?;
         // The decoder leaves `raw.orientation` unset, so take it from the metadata.
         convert(raw, self.brighter(), self.info().unwrap_or_default(), self.quarter_turns())
@@ -607,6 +611,14 @@ mod tests {
         let file = opened("light.tif", bytes.get_ref());
         let Pixels::Light(pixels) = file.decode().unwrap().pixels else { panic!("not light") };
         assert!(pixels[0][..3].iter().all(|v| (v.to_f32() - 3.0).abs() < 0.02), "{:?}", pixels[0]);
+    }
+
+    #[test]
+    fn a_file_that_was_cut_short_says_so() {
+        let bytes = sample::Sample::default().dng();
+        let photo = opened("short.dng", &bytes[..bytes.len() / 2]).decode();
+        let problem = photo.err().unwrap().to_string();
+        assert_eq!(problem, "the file ends before the image is complete");
     }
 
     #[test]

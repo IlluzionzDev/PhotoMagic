@@ -1,3 +1,7 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;
 
@@ -10,8 +14,19 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
-/// A picture on its way back from the graphics card.
-pub(crate) struct Copied {
+/// Whether the graphics card has got to some point.
+#[derive(Clone, Default)]
+struct Done(Arc<AtomicBool>);
+
+impl Done {
+    fn setter(&self) -> impl FnOnce() + Send + 'static {
+        let done = self.0.clone();
+        move || done.store(true, Ordering::Release)
+    }
+}
+
+/// Where a picture from the graphics card can be read.
+pub(crate) struct Room {
     buffer: wgpu::Buffer,
     /// In a row, without and with the gap at its end.
     bytes: u32,
@@ -51,16 +66,32 @@ impl Gpu {
     /// Starts what has been recorded. If patient, it also waits until that is done,
     /// so that frames of the window never have more than one such piece ahead of them.
     pub(crate) fn submit(&self, encoder: wgpu::CommandEncoder, patient: bool) {
-        let submission = self.queue.submit([encoder.finish()]);
+        let done = Done::default();
         if patient {
-            self.wait_for(submission);
+            encoder.on_submitted_work_done(done.setter());
+        }
+        self.queue.submit([encoder.finish()]);
+        if patient {
+            self.wait_for(&done);
         }
     }
 
-    /// Whatever others have submitted since does not matter.
-    fn wait_for(&self, submission: wgpu::SubmissionIndex) {
-        let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
-        let _ = self.device.poll(wait);
+    /// Asks again and again, because one long wait would keep the window from
+    /// showing its frames. Waits with a time limit are no way out: when several
+    /// threads use them, wgpu 30 can stop the program.
+    fn wait_for(&self, done: &Done) {
+        const PAUSE: Duration = Duration::from_micros(200);
+        // Only a graphics card that is gone takes this long.
+        const LIMIT: Duration = Duration::from_secs(60);
+        let start = Instant::now();
+        while !done.0.load(Ordering::Acquire) && start.elapsed() < LIMIT {
+            if self.device.poll(wgpu::PollType::Poll).is_err() {
+                return;
+            }
+            if !done.0.load(Ordering::Acquire) {
+                std::thread::sleep(PAUSE);
+            }
+        }
     }
 
     pub(crate) fn shader(&self, name: &str, source: &str) -> wgpu::ShaderModule {
@@ -170,17 +201,51 @@ impl Gpu {
 
     /// Copies a texture back to memory. For tests, screenshots and export only.
     pub fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>> {
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        let copy = self.copy_out(&mut encoder, texture)?;
-        self.read(encoder, &copy)
+        let encoder = self.device.create_command_encoder(&Default::default());
+        self.read(encoder, texture, &self.room_for(texture)?)
     }
 
-    /// Records a copy for [`Self::read`] to fetch.
-    pub(crate) fn copy_out(
+    /// Sends a whole picture. The queue's own way to do that keeps everyone else
+    /// from drawing until all of it is copied, which can hold up the window by
+    /// several frames.
+    pub(crate) fn fill_texture(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
-    ) -> Result<Copied> {
+        bytes: &[u8],
+        row: u32,
+        patient: bool,
+    ) {
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("upload"),
+            size: u64::from(stride) * u64::from(texture.height()),
+            usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut to = buffer.get_mapped_range_mut(..).expect("a buffer that is new");
+            for (i, from) in bytes.chunks_exact(row as usize).enumerate() {
+                let start = i * stride as usize;
+                to.slice(start..start + row as usize).copy_from_slice(from);
+            }
+        }
+        buffer.unmap();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride),
+            rows_per_image: None,
+        };
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            texture.as_image_copy(),
+            texture.size(),
+        );
+        self.submit(encoder, patient);
+    }
+
+    /// Memory for [`Self::read`], which can be used again for the next picture.
+    pub(crate) fn room_for(&self, texture: &wgpu::Texture) -> Result<Room> {
         let (width, height) = (texture.width(), texture.height());
         let bytes = texture.format().block_copy_size(None).context("unreadable format")? * width;
         let stride = bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -190,33 +255,41 @@ impl Gpu {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride),
-                    rows_per_image: None,
-                },
-            },
-            texture.size(),
-        );
-        Ok(Copied { buffer, bytes, stride, height })
+        Ok(Room { buffer, bytes, stride, height })
     }
 
-    /// Starts what has been recorded, waits for the copy that it ends with, and
-    /// returns the rows of that without gaps.
-    pub(crate) fn read(&self, encoder: wgpu::CommandEncoder, copy: &Copied) -> Result<Vec<u8>> {
-        let Copied { buffer, bytes, stride, height } = copy;
-        let submission = self.queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.wait_for(submission);
+    /// Starts what has been recorded, waits until it is done, and returns the rows
+    /// of a texture without gaps. Drawing and copying go together, as each trip to
+    /// the graphics card may have to wait for a frame of the window.
+    pub(crate) fn read(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        room: &Room,
+    ) -> Result<Vec<u8>> {
+        let Room { buffer, bytes, stride, height } = room;
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(*stride),
+            rows_per_image: None,
+        };
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer, layout },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        let done = Done::default();
+        let set = done.setter();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| set());
+        self.wait_for(&done);
         let mapped = buffer.slice(..).get_mapped_range()?;
         let mut out = Vec::with_capacity((bytes * height) as usize);
         for row in mapped.chunks_exact(*stride as usize) {
             out.extend_from_slice(&row[..*bytes as usize]);
         }
+        drop(mapped);
+        buffer.unmap();
         Ok(out)
     }
 }

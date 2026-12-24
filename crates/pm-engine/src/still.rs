@@ -6,6 +6,7 @@ use wgpu::TextureUsages as Use;
 
 use std::sync::Arc;
 
+use crate::gpu::Room;
 use crate::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
 /// A finished picture in memory, as packed RGB with 8 or 16 bits.
@@ -44,6 +45,16 @@ pub struct StillRenderer {
 enum Depth {
     Eight,
     Sixteen,
+}
+
+/// Where tiles are drawn, one after the other. Setting this up takes a while, so
+/// a photo does it once.
+struct Bench {
+    depth: Depth,
+    size: (u32, u32),
+    target: wgpu::Texture,
+    output: wgpu::Texture,
+    room: Room,
 }
 
 impl StillRenderer {
@@ -98,17 +109,20 @@ impl StillRenderer {
         let (width, height) = (canvas.width as u32, canvas.height as u32);
         let mut rgb = vec![T::zeroed(); width as usize * height as usize * 3];
         let stride = width as usize * 3;
-        for top in (0..height).step_by(TILE as usize) {
-            for left in (0..width).step_by(TILE as usize) {
-                let size = ((width - left).min(TILE), (height - top).min(TILE));
+        // All of one size, so that everything can be used again.
+        let [across, down] = [width, height].map(|side| side.div_ceil(side.div_ceil(TILE)));
+        let bench = self.bench((across, down), depth)?;
+        for top in (0..height).step_by(down as usize) {
+            for left in (0..width).step_by(across as usize) {
+                let size = ((width - left).min(across), (height - top).min(down));
                 let margin = MARGIN as f32;
                 let origin = [margin - left as f32, margin - top as f32];
                 let placement = Placement { canvas, zoom: 1.0, origin };
                 let show = Show::Picture;
                 let scene = Scene { photo, settings, placement, space, show, headroom };
-                let tile = self.tile(&mut view, &scene, [left, top], size, depth)?;
+                let tile = self.tile(&mut view, &scene, [left, top], &bench)?;
                 let tile: Vec<T> = bytemuck::pod_collect_to_vec(&tile);
-                let rows = tile.chunks_exact(size.0 as usize * 4);
+                let rows = tile.chunks_exact(across as usize * 4).take(size.1 as usize);
                 for (row, source) in rows.enumerate() {
                     let start = (top as usize + row) * stride + left as usize * 3;
                     let out = &mut rgb[start..start + size.0 as usize * 3];
@@ -141,10 +155,21 @@ impl StillRenderer {
         let placement = Placement { canvas, zoom, origin: [MARGIN as f32; 2] };
         let show = Show::Picture;
         let scene = Scene { photo, settings, placement, space, show, headroom: 0.0 };
-        let rgba =
-            self.tile(&mut View::default(), &scene, [0, 0], (width, height), Depth::Eight)?;
+        let bench = self.bench((width, height), Depth::Eight)?;
+        let rgba = self.tile(&mut View::default(), &scene, [0, 0], &bench)?;
         let rgb = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         Ok(Still { width, height, rgb })
+    }
+
+    fn bench(&self, size: (u32, u32), depth: Depth) -> Result<Bench> {
+        let format = match depth {
+            Depth::Eight => wgpu::TextureFormat::Rgba8Unorm,
+            Depth::Sixteen => wgpu::TextureFormat::Rgba16Uint,
+        };
+        let usage = Use::STORAGE_BINDING | Use::COPY_SRC;
+        let output = self.gpu.texture("tile", size, 1, format, usage);
+        let target = self.gpu.photo_target((size.0 + 2 * MARGIN, size.1 + 2 * MARGIN));
+        Ok(Bench { depth, size, target, room: self.gpu.room_for(&output)?, output })
     }
 
     fn tile(
@@ -152,18 +177,15 @@ impl StillRenderer {
         view: &mut View,
         scene: &Scene<'_>,
         offset: [u32; 2],
-        size: (u32, u32),
-        depth: Depth,
+        bench: &Bench,
     ) -> Result<Vec<u8>> {
-        let (pipeline, format, slot) = match depth {
-            Depth::Eight => (&self.finish, wgpu::TextureFormat::Rgba8Unorm, 2),
-            Depth::Sixteen => (&self.finish_deep, wgpu::TextureFormat::Rgba16Uint, 3),
+        let Bench { depth, size, target, output, room } = bench;
+        let (pipeline, slot) = match depth {
+            Depth::Eight => (&self.finish, 2),
+            Depth::Sixteen => (&self.finish_deep, 3),
         };
-        let target = self.gpu.photo_target((size.0 + 2 * MARGIN, size.1 + 2 * MARGIN));
-        let output =
-            self.gpu.texture("tile", size, 1, format, Use::STORAGE_BINDING | Use::COPY_SRC);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.develop.render(&mut encoder, view, scene, &target);
+        self.develop.render(&mut encoder, view, scene, target);
         let params = self.gpu.uniform(&Params {
             offset: [offset[0], offset[1], MARGIN, 0],
             peak: [scene.headroom.exp2(), 0.0, 0.0, 0.0],
@@ -181,8 +203,6 @@ impl StillRenderer {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         drop(pass);
-        // Drawing and copying go together, as each trip may have to wait for a frame.
-        let copy = self.gpu.copy_out(&mut encoder, &output)?;
-        self.gpu.read(encoder, &copy)
+        self.gpu.read(encoder, output, room)
     }
 }

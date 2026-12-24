@@ -172,11 +172,7 @@ impl Develop {
     fn prepare(&self, raw: &RawPhoto, patient: bool) -> Photo {
         let gpu = &self.gpu;
         let size = (raw.width, raw.height);
-        let source = self.upload(raw);
-        if patient {
-            // Sending the photo there takes a moment by itself.
-            gpu.submit(gpu.device.create_command_encoder(&Default::default()), true);
-        }
+        let source = self.upload(raw, patient);
         let half_size = (raw.width / 2, raw.height / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
         let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
@@ -236,7 +232,7 @@ impl Develop {
 
     /// Sends what the file holds to the graphics card, with what is needed to
     /// make sense of it.
-    fn upload(&self, raw: &RawPhoto) -> Source {
+    fn upload(&self, raw: &RawPhoto, patient: bool) -> Source {
         use wgpu::TextureFormat as Format;
         let gpu = &self.gpu;
         let wb = [raw.wb[0], raw.wb[1], raw.wb[2], 0.0];
@@ -275,16 +271,7 @@ impl Develop {
         let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
         let texture = gpu.texture("source", (raw.width, raw.height), 1, format, usage);
         let texel = format.block_copy_size(None).expect("a plain format");
-        gpu.queue.write_texture(
-            texture.as_image_copy(),
-            bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(raw.width * texel),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        gpu.fill_texture(&texture, bytes, raw.width * texel, patient);
         Source { view: view(&texture), params, texel, is_mosaic: format == Format::R16Uint }
     }
 
@@ -329,7 +316,7 @@ impl Develop {
         let usage = Use::STORAGE_BINDING | Use::COPY_SRC;
         let format = wgpu::TextureFormat::Rgba16Float;
         let detail = self.gpu.texture("light", (raw.width, raw.height), 1, format, usage);
-        self.fill_detail(&self.upload(raw), &detail, true);
+        self.fill_detail(&self.upload(raw, true), &detail, true);
         let bytes = self.gpu.read_texture(&detail)?;
         let less = raw.wb.map(|gain| 1.0 / gain);
         let read = |b: &[u8; 8]| {
@@ -392,16 +379,7 @@ impl Develop {
             wgpu::TextureFormat::Rgba8Unorm,
             Use::TEXTURE_BINDING | Use::COPY_DST,
         );
-        self.gpu.queue.write_texture(
-            texture.as_image_copy(),
-            &preview.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(preview.width * 4),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        self.gpu.fill_texture(&texture, &preview.rgba, preview.width * 4, false);
         PreviewImage {
             frame: Frame { width: preview.width, height: preview.height, quarter_turns },
             texture: view(&texture),
