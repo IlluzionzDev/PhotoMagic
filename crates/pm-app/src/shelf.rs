@@ -134,6 +134,14 @@ impl Shelf {
             Some(true) => 1,
             Some(false) => 2,
         });
+        filters.set_flaws(match (filter.soft_below, filter.closed_eyes) {
+            (None, false) => 0,
+            (Some(_), false) => 1,
+            (None, true) => 2,
+            (Some(_), true) => 3,
+        });
+        let is_set = filter.soft_below.is_some() || filter.closed_eyes;
+        filters.set_has_flaws(is_set || model.ai.has(pm_ai::Skill::Cull));
         filters.set_has_columns(model.filter_columns);
         if !model.filter_columns || !model.filter_bar {
             return;
@@ -522,6 +530,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
             }
         });
     });
+    on!(Filters.on_next_flaw release, |m, _s| m.next_flaw());
     on!(Filters.on_next_edited release, |m, s| m.change_filter(|f| {
         f.edited = match f.edited {
             None => Some(true),

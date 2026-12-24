@@ -3,6 +3,7 @@
 
 mod ai;
 mod crop;
+mod culling;
 mod details;
 mod dialogs;
 mod exports;
@@ -29,7 +30,8 @@ use std::time::Instant;
 
 use pm_ai::Skill;
 use pm_catalog::{
-    CollectionId, Edit, ImportPlan, InStack, KeywordId, Library, PhotoId, Query, Rules, look_of,
+    CollectionId, Edit, FileId, ImportPlan, InStack, KeywordId, Library, PhotoId, Query, Rules,
+    look_of,
 };
 use pm_edit::{Group, History, Patch, Settings, Snapshot, Spot, Warp, WhiteBalance};
 use pm_engine::{Overlay, Warnings};
@@ -42,6 +44,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::Keymap;
 pub use ai::Ai;
 pub use crop::{CropTool, RATIOS};
+pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::Item;
 use dialogs::{Palette, ShortcutEditor};
@@ -93,6 +96,9 @@ pub enum Action {
     PrepareMerge(Kind),
     ChangeMerge,
     Merge,
+    /// Look at these files, to help with choosing between them.
+    LookAt(Vec<FileId>),
+    StopLooking,
     MoveWindow,
     FullScreen,
     /// Make this spot of the corrected photo neutral grey.
@@ -172,6 +178,8 @@ pub enum Offer {
     ShowExported,
     /// Ask for a model that the photo needs.
     GetModel,
+    /// Show what was found in the photos.
+    Culling,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +272,7 @@ pub enum Dialog {
     GetModel(Skill),
     /// All models.
     Models,
+    Culling,
 }
 
 /// Which list is shown on the left.
@@ -433,6 +442,8 @@ pub struct Model {
     pub editor: Option<PathBuf>,
     pub merge: MergeOptions,
     pub merge_form: MergeForm,
+    pub cull: CullOptions,
+    pub cull_form: CullForm,
     pub take_over: TakeOver,
     pub import: ImportScreen,
 
@@ -554,6 +565,8 @@ impl Model {
             editor: None,
             merge: MergeOptions::default(),
             merge_form: MergeForm::default(),
+            cull: CullOptions::default(),
+            cull_form: CullForm::default(),
             take_over: TakeOver::default(),
             import: ImportScreen::default(),
             actions: Vec::new(),

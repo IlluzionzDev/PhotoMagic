@@ -9,7 +9,9 @@ use pm_engine::Overlay;
 use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Brush, Healing, LeftTab, MergeOptions, Model, ProofView, Screen, Section};
+use crate::model::{
+    Brush, CullOptions, Healing, LeftTab, MergeOptions, Model, ProofView, Screen, Section,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -23,6 +25,7 @@ pub struct Session {
     pub proof: ProofView,
     pub editor: Option<PathBuf>,
     pub merge: MergeOptions,
+    pub cull: CullOptions,
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
     pub view: Option<LibraryView>,
@@ -82,6 +85,7 @@ impl Session {
             proof: model.proof.clone(),
             editor: model.editor.clone(),
             merge: model.merge,
+            cull: model.cull,
             panels: Some(Panels {
                 left: model.left_tab,
                 open: model.open_sections.clone(),
@@ -116,6 +120,7 @@ impl Session {
         model.proof = self.proof.clone();
         model.editor = self.editor.clone();
         model.merge = self.merge;
+        model.change_culling(|c| *c = self.cull);
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);
             (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);

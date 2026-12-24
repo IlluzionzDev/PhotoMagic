@@ -478,7 +478,7 @@ impl App {
             done += share;
             total += 1.0;
         }
-        for (what, share) in self.assist_activity() {
+        for (what, share) in self.cull_activity().into_iter().chain(self.assist_activity()) {
             parts.push(what);
             done += share;
             total += 1.0;
@@ -499,6 +499,7 @@ impl App {
         self.is_importing()
             || (self.is_exporting() && !self.is_export_paused())
             || self.merge_activity().is_some()
+            || self.is_culling()
             || self.smart_left > 0
             || !self.assist_activity().is_empty()
     }
@@ -509,6 +510,7 @@ impl App {
         }
         self.cancel_exports();
         self.stop_merge();
+        self.stop_culling();
         self.stop_assist();
         // Thumbnails are made when they are needed, or the next time.
         self.loader.stop();

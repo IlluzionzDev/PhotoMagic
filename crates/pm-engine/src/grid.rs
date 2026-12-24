@@ -144,6 +144,9 @@ pub struct Mark {
     pub missing: bool,
     /// Dimmed, as something to pass over.
     pub faded: bool,
+    /// Out of focus.
+    pub soft: bool,
+    pub closed_eyes: bool,
     /// Counting from 1, and how many there are in all. 0 if not in a stack.
     pub stack: (u16, u16),
 }
@@ -164,6 +167,8 @@ impl Mark {
             | u32::from(self.copy) << 11
             | u32::from(self.missing) << 12
             | u32::from(self.faded) << 13
+            | u32::from(self.soft) << 14
+            | u32::from(self.closed_eyes) << 15
     }
 }
 

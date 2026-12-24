@@ -163,6 +163,10 @@ export global Filters {
     in property <[bool]> labels;
     // Any, edited or not edited.
     in property <int> edited;
+    // Any, out of focus, eyes closed, or either. Only of use once photos can be
+    // looked at.
+    in property <int> flaws;
+    in property <bool> has-flaws;
     in property <bool> has-columns;
     in property <[Column]> columns;
     in property <[string]> sorts;
@@ -176,6 +180,7 @@ export global Filters {
     callback next-compare;
     callback toggle-label(int);
     callback next-edited;
+    callback next-flaw;
     callback toggle-columns;
     callback toggle-value(int, int);
     callback clear;
@@ -327,6 +332,15 @@ export component FilterBar inherits Rectangle {
                     compact: true;
                     active: Filters.edited != 0;
                     clicked => { Filters.next-edited(); }
+                }
+            }
+            if Filters.has-flaws: VerticalLayout {
+                alignment: center;
+                TextButton {
+                    text: ["Flaws?", "Out of focus", "Eyes closed", "Any flaw"][Filters.flaws];
+                    compact: true;
+                    active: Filters.flaws != 0;
+                    clicked => { Filters.next-flaw(); }
                 }
             }
             VerticalLayout {

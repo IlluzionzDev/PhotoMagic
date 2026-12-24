@@ -66,6 +66,7 @@ fn mark_of(model: &Model, index: usize) -> Mark {
     let (Some(photo), Some(file)) = (model.library.photo(id), model.library.file_of(id)) else {
         return Mark::default();
     };
+    let (soft, closed_eyes) = model.flaws(id);
     let stack = model.stacks.get(&id).map_or((0, 0), |s| (s.place as u16, s.count as u16));
     Mark {
         current: index == model.index,
@@ -81,6 +82,8 @@ fn mark_of(model: &Model, index: usize) -> Mark {
         copy: photo.copy > 0,
         missing: file.missing,
         faded: photo.flag == Flag::Rejected,
+        soft,
+        closed_eyes,
         stack,
     }
 }

@@ -15,6 +15,7 @@ pub(super) enum Then {
     /// Removing things with the healing tool.
     Remove,
     PickFocus,
+    Cull,
 }
 
 /// A model on its way to this computer.
@@ -126,6 +127,7 @@ impl Model {
             Some((_, Then::Shape(kind, how))) => self.start_shape(kind, how),
             Some((_, Then::Remove)) => self.set_heal_kind(SpotKind::Remove),
             Some((_, Then::PickFocus)) => self.pick_focus(),
+            Some((_, Then::Cull)) => self.open_culling(),
             _ => {}
         }
     }

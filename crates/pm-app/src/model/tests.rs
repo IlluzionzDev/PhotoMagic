@@ -1597,3 +1597,135 @@ fn focus_is_picked_for_lens_blur() {
     m.pick_focus();
     assert_eq!((m.tool.clone(), m.settings().blur_amount), (Tool::None, 50.0));
 }
+
+/// As if a photo had been looked at. The same `scene` looks the same.
+fn see(model: &mut Model, photo: usize, scene: usize, sharp: u8, closed: u8) {
+    let file = model.library.file_of(model.photos[photo]).unwrap().id;
+    let mut look: Vec<u8> = (0..289).map(|i| (i * (scene * 7 + 3) % 251) as u8).collect();
+    look[288] = 0;
+    let looked = pm_catalog::Looked {
+        version: pm_ai::ASSESSMENT,
+        sharp: Some(sharp),
+        faces: 1,
+        closed,
+        look: look.into(),
+    };
+    model.library.set_looked(file, looked);
+}
+
+/// Three shots of one thing, one that is out of focus, and one not looked at yet.
+fn seen() -> Model {
+    let mut model = model();
+    model.screen = Screen::Grid;
+    model.ai.ready = vec![pm_ai::Skill::Cull];
+    see(&mut model, 0, 1, 95, 1);
+    see(&mut model, 1, 1, 80, 0);
+    see(&mut model, 2, 1, 70, 0);
+    see(&mut model, 3, 2, 30, 0);
+    model.refresh();
+    model.run(Command::AssistCulling);
+    model
+}
+
+#[test]
+fn culling_asks_for_its_model_first() {
+    let mut model = model();
+    model.run(Command::AssistCulling);
+    assert_eq!(model.dialog, Some(Dialog::GetModel(pm_ai::Skill::Cull)));
+    model.ai.ready = vec![pm_ai::Skill::Cull];
+    model.model_arrived(pm_ai::Skill::Cull, None);
+    assert_eq!(model.dialog, Some(Dialog::Culling));
+    let form = &model.cull_form;
+    assert!(form.found.unseen.len() == 5 && form.found.chosen.is_empty());
+    model.look_at_photos();
+    model.look_at_photos();
+    let looks = model.actions.iter().filter(|a| matches!(a, Action::LookAt(f) if f.len() == 5));
+    assert_eq!(looks.count(), 1, "once is enough");
+}
+
+#[test]
+fn culling_finds_flaws_and_the_best_of_similar_shots() {
+    let mut model = seen();
+    let photos = model.photos.clone();
+    let found = model.cull_form.found.clone();
+    assert_eq!((found.soft, found.closed), (vec![photos[3]], vec![photos[0]]));
+    // Open eyes count more than sharpness.
+    assert_eq!(found.groups, [[photos[1], photos[2], photos[0]]]);
+    assert_eq!(found.unseen.len(), 1);
+    assert_eq!(found.chosen, [photos[0], photos[3]]);
+    model.change_culling(|o| o.repeats = true);
+    model.update_culling();
+    assert_eq!(model.cull_form.found.chosen, [photos[0], photos[2], photos[3]]);
+    // What the user thinks counts before anything else, and is never undone.
+    let precious = |p: &mut pm_catalog::Photo| p.rating = 3;
+    model.step("Rate", |l| l.change_all(&[photos[0]], precious));
+    model.update_culling();
+    let found = &model.cull_form.found;
+    assert_eq!(found.groups, [[photos[0], photos[1], photos[2]]]);
+    assert_eq!((&found.chosen[..], found.spared), (&photos[1..4], 1));
+    model.change_culling(|o| o.soft_below = 20);
+    model.update_culling();
+    assert!(model.cull_form.found.soft.is_empty());
+}
+
+#[test]
+fn what_culling_finds_can_be_selected_stacked_and_rejected() {
+    let mut model = seen();
+    let photos = model.photos.clone();
+    model.select_found();
+    assert_eq!((model.dialog.clone(), model.selected()), (None, vec![photos[0], photos[3]]));
+
+    // Two selected photos are what the next look is about.
+    model.run(Command::AssistCulling);
+    assert_eq!(model.cull_form.photos, [photos[0], photos[3]]);
+    model.reject_found();
+    let flags = |m: &Model| -> Vec<Flag> {
+        photos.iter().map(|id| m.library.photo(*id).unwrap().flag).collect()
+    };
+    let (no, yes) = (Flag::None, Flag::Rejected);
+    assert_eq!(flags(&model), [yes, no, no, yes, no]);
+    // Rejected photos are not suggested again.
+    model.run(Command::AssistCulling);
+    let found = &model.cull_form.found;
+    assert!(found.chosen.is_empty() && found.rejected == 2);
+    model.close_dialog();
+    model.undo();
+    assert_eq!(flags(&model), [no; 5]);
+
+    model.selection = [0].into();
+    model.run(Command::AssistCulling);
+    model.stack_found();
+    let stack = model.library.photo(photos[0]).unwrap().stack.unwrap();
+    assert_eq!(model.library.stack(stack), [photos[1], photos[2], photos[0]]);
+}
+
+#[test]
+fn shots_far_apart_are_not_similar() {
+    let mut model = model();
+    model.ai.ready = vec![pm_ai::Skill::Cull];
+    let mut later = arrival(0);
+    later.path = "/photos/z.cr3".into();
+    later.facts.taken = later.facts.taken.map(|t| t + 3600);
+    later.facts.content = ContentId([99; 16]);
+    model.library.add_file(&later, 1);
+    model.relist();
+    see(&mut model, 0, 1, 90, 0);
+    see(&mut model, 5, 1, 90, 0);
+    model.run(Command::AssistCulling);
+    assert!(model.cull_form.found.groups.is_empty());
+}
+
+#[test]
+fn the_filter_goes_through_the_flaws() {
+    let mut model = seen();
+    model.close_dialog();
+    let all = model.photos.clone();
+    let mut next = || {
+        model.next_flaw();
+        model.photos.clone()
+    };
+    assert_eq!(next(), [all[3]]);
+    assert_eq!(next(), [all[0]]);
+    assert_eq!(next(), [all[0], all[3]]);
+    assert_eq!(next(), all);
+}

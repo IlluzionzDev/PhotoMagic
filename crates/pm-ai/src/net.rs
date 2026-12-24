@@ -16,6 +16,10 @@ use crate::{Models, Skill};
 /// How long a model stays in memory after its last use.
 const IDLE: Duration = Duration::from_secs(45);
 
+/// How many skills have their models in memory at the same time. Some need more
+/// than a gigabyte.
+const AT_ONCE: usize = 2;
+
 /// Numbers that go in, with how they are arranged.
 pub(crate) enum Data {
     Float(Vec<f32>),
@@ -57,6 +61,22 @@ pub(crate) enum Place {
     Chip(&'static [(&'static str, i64)]),
 }
 
+/// Whose models to forget before those of another skill are loaded: whatever was
+/// used the longest time ago. What is at work right now stays.
+fn to_forget(loaded: impl Iterator<Item = (Skill, Instant, bool)>, wanted: Skill) -> Vec<Skill> {
+    let mut others: Vec<(Skill, Instant, bool)> = Vec::new();
+    for (skill, used, is_busy) in loaded.filter(|(skill, ..)| *skill != wanted) {
+        match others.iter_mut().find(|(other, ..)| *other == skill) {
+            Some(known) => (known.1, known.2) = (known.1.max(used), known.2 | is_busy),
+            None => others.push((skill, used, is_busy)),
+        }
+    }
+    let too_many = (others.len() + 1).saturating_sub(AT_ONCE);
+    others.retain(|(_, _, is_busy)| !is_busy);
+    others.sort_unstable_by_key(|(_, used, _)| *used);
+    others.into_iter().take(too_many).map(|(skill, ..)| skill).collect()
+}
+
 /// Loads models, and keeps those used last.
 pub struct Runtime {
     models: Models,
@@ -64,6 +84,7 @@ pub struct Runtime {
 }
 
 struct Loaded {
+    skill: Skill,
     path: PathBuf,
     place: Place,
     used: Instant,
@@ -106,8 +127,11 @@ impl Runtime {
             "“{}” has to be downloaded first",
             skill.model().title
         );
+        let known = loaded.iter().map(|l| (l.skill, l.used, Arc::strong_count(&l.net) > 1));
+        let old = to_forget(known, skill);
+        loaded.retain(|l| !old.contains(&l.skill));
         let net = Arc::new(Mutex::new(Net::open(&path, place)?));
-        loaded.push(Loaded { path, place, used: Instant::now(), net: net.clone() });
+        loaded.push(Loaded { skill, path, place, used: Instant::now(), net: net.clone() });
         Ok(net)
     }
 
@@ -256,5 +280,30 @@ mod without_runtime {
         pub fn run(&mut self, _: Vec<(&str, Tensor)>, _: &[&str]) -> Result<Vec<Answer>> {
             anyhow::bail!("this version of PhotoMagic was made without AI tools")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_few_models_stay_in_memory() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let forget =
+            |loaded: &[(Skill, Instant, bool)], wanted| to_forget(loaded.iter().copied(), wanted);
+        assert!(forget(&[(Skill::Sky, at(1), false)], Skill::Depth).is_empty());
+        // By its last use, whichever of its files that was.
+        let two = [
+            (Skill::People, at(1), false),
+            (Skill::Sky, at(2), false),
+            (Skill::People, at(3), false),
+        ];
+        assert_eq!(forget(&two, Skill::Depth), [Skill::Sky]);
+        assert!(forget(&two, Skill::People).is_empty(), "another file of the same skill");
+        // Noise is taken out on another thread, which may take a while.
+        let busy = [(Skill::Denoise, at(1), true), (Skill::Sky, at(2), false)];
+        assert_eq!(forget(&busy, Skill::Depth), [Skill::Sky]);
     }
 }

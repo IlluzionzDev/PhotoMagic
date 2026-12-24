@@ -121,6 +121,7 @@ commands! {
     ToggleStack "Photo" "Open or Close Stack" ["S"] Library;
     TopOfStack "Photo" "Move to Top of Stack" ["Shift+S"] Library;
     StackByTime "Photo" "Stack by Capture Time…" [];
+    AssistCulling "Photo" "Assisted Culling…" ["Cmd+Shift+U"];
     RemovePhotos "Photo" "Remove from Library or Collection" ["Backspace", "Delete"] Library;
     RemoveRejected "Photo" "Remove Rejected Photos…" ["Cmd+Backspace"];
     Crop "Photo" "Crop and Straighten" ["R"];

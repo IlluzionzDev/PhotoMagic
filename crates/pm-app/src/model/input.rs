@@ -632,6 +632,7 @@ impl Model {
             Dialog::Keywords => Command::Keywords,
             Dialog::Settings => Command::Settings,
             Dialog::Models => Command::Models,
+            Dialog::Culling => Command::AssistCulling,
             Dialog::Lightroom => Command::ImportLightroom,
             Dialog::Merge(Kind::Hdr) => Command::MergeHdr,
             Dialog::Merge(Kind::Panorama) => Command::MergePanorama,
@@ -749,6 +750,7 @@ impl Model {
                 }
             }
             C::StackByTime => self.open_stack_times(),
+            C::AssistCulling => self.open_culling(),
             C::Collect => self.toggle_collected(self.target_collection()),
             C::NewCollection => self.dialog = Some(Dialog::Collection { id: None, is_set: false }),
             C::NewCollectionSet => {

@@ -216,6 +216,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "models" {
         return assisted::run(app, folder);
     }
+    if part == "culling" {
+        return assisted::culling(app, folder);
+    }
 
     sliders(app, folder)?;
     presets(app, folder)?;

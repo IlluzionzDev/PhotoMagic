@@ -372,6 +372,18 @@ impl Model {
         if photo.saved {
             lines.push(("Edited", Civil::from_seconds(here(photo.edited)).read_out()));
         }
+        if let Some(looked) = self.looked(id) {
+            let sharp = looked.sharp.map(|s| format!("{s} of 100"));
+            lines.push(("Sharpness", sharp.unwrap_or_default()));
+            let eyes = match (looked.faces, looked.closed) {
+                (_, 0) => String::new(),
+                (1, _) => ", eyes closed".into(),
+                (_, n) => format!(", {n} with eyes closed"),
+            };
+            if looked.faces > 0 {
+                lines.push(("Faces", format!("{}{eyes}", looked.faces)));
+            }
+        }
         lines.retain(|(_, value)| !value.is_empty());
         lines
     }

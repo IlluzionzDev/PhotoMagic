@@ -28,8 +28,10 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     masks(app, folder)?;
     removing(app, folder)?;
     blur(app, folder)?;
-    noise(app, folder)?;
     memory(app, "with models at work")?;
+    noise(app, folder)?;
+    memory(app, "after removing noise")?;
+    culling(app, folder)?;
     app.model.borrow_mut().edit("Test", "over", |s| *s = before);
     settle(app)
 }
@@ -215,4 +217,72 @@ fn noise(app: &mut App, folder: &Path) -> Result<()> {
     screenshot(app, folder, "103-with-and-without")?;
     command(app, Command::SideBySide)?;
     command(app, Command::ZoomFit)
+}
+
+/// Suggests what to leave out. Everything is taken back at the end.
+pub fn culling(app: &mut App, folder: &Path) -> Result<()> {
+    command(app, Command::Library)?;
+    app.model.borrow_mut().selection.clear();
+    command(app, Command::AssistCulling)?;
+    ensure!(app.model.borrow().dialog == Some(Dialog::Culling), "no dialog for culling");
+    screenshot(app, folder, "110-culling")?;
+    let start = Instant::now();
+    let count = app.model.borrow().cull_form.found.unseen.len();
+    app.model.borrow_mut().look_at_photos();
+    app.idle()?;
+    let mut slowest = Duration::ZERO;
+    let mut pictured = false;
+    while app.is_culling() {
+        ensure!(start.elapsed() < Duration::from_secs(400), "looking at photos took too long");
+        let frame = Instant::now();
+        app.idle()?;
+        app.draw()?;
+        slowest = slowest.max(frame.elapsed());
+        if !pictured && start.elapsed() > Duration::from_secs(3) {
+            pictured = true;
+            screenshot(app, folder, "111-culling-going-on")?;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let each = start.elapsed().as_secs_f64() * 1000.0 / count.max(1) as f64;
+    println!(
+        "looking at {count} photos: {:.1} s, {each:.0} ms each, slowest frame {:.0} ms",
+        start.elapsed().as_secs_f64(),
+        slowest.as_secs_f64() * 1000.0
+    );
+    settle(app)?;
+    app.model.borrow_mut().change_culling(|o| o.repeats = true);
+    screenshot(app, folder, "112-culling-found")?;
+    {
+        let model = app.model.borrow();
+        let found = &model.cull_form.found;
+        println!(
+            "{} out of focus, {} with eyes closed, {} similar in {} groups, {} left alone",
+            found.soft.len(),
+            found.closed.len(),
+            found.repeats(),
+            found.groups.len(),
+            found.spared
+        );
+        ensure!(found.unseen.is_empty(), "{} photos were left out", found.unseen.len());
+    }
+    let groups = app.model.borrow().cull_form.found.groups.len();
+    app.model.borrow_mut().stack_found();
+    settle(app)?;
+    screenshot(app, folder, "113-culling-stacks")?;
+    if groups > 0 {
+        app.model.borrow_mut().undo();
+        settle(app)?;
+    }
+    command(app, Command::AssistCulling)?;
+    app.model.borrow_mut().select_found();
+    settle(app)?;
+    screenshot(app, folder, "114-culling-selected")?;
+    let bar = std::mem::replace(&mut app.model.borrow_mut().filter_bar, true);
+    app.model.borrow_mut().next_flaw();
+    settle(app)?;
+    screenshot(app, folder, "115-out-of-focus")?;
+    app.model.borrow_mut().filter_bar = bar;
+    app.model.borrow_mut().change_filter(|f| *f = pm_catalog::Filter::default());
+    command(app, Command::Develop)
 }

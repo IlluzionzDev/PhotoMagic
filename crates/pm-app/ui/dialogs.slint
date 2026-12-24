@@ -2,6 +2,7 @@ import { ListView, Slider } from "std-widgets.slint";
 import { Keys, Theme } from "theme.slint";
 import { ExportDialog } from "export.slint";
 import { LightroomDialog } from "lightroom.slint";
+import { CullingDialog } from "culling.slint";
 import { MergeDialog } from "merge.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
 import { Choice, Field, TextButton, Tick } from "controls.slint";
@@ -21,7 +22,7 @@ export struct GroupRow { label: string, on: bool }
 // What is open on top of everything else.
 export enum Dialog {
     none, palette, shortcuts, groups, rename, report, export, collection, rules, keywords, keyword, rejected,
-    settings, merge, lightroom, get-model, models,
+    settings, merge, lightroom, get-model, models, culling,
 }
 
 // A rule of a smart collection.
@@ -665,6 +666,7 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.export: ExportDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.merge: MergeDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.lightroom: LightroomDialog { }
+    if Dialogs.current == Dialog.culling: CullingDialog { }
     if Dialogs.current == Dialog.get-model: GetModelDialog { }
     if Dialogs.current == Dialog.models: ModelsDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.collection: CollectionName { }

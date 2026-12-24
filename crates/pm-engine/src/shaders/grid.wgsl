@@ -6,7 +6,8 @@ struct Cell {
     @location(1) photo: vec4f,   // where the picture is
     @location(2) layer: u32,     // atlas layer, or NONE while loading
     // bit 0: current, 1: edited, 2: selected, 3-5: stars, 6-7: picked or rejected,
-    // 8-10: label, 11: virtual copy, 12: missing, 13: faded
+    // 8-10: label, 11: virtual copy, 12: missing, 13: faded, 14: out of focus,
+    // 15: eyes closed
     @location(3) state: u32,
     @location(4) stack: u32,     // place, and count in the upper half
     @location(5) footer: f32,    // height of the strip for stars and flags
@@ -172,6 +173,29 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         colour = vec4f(mix(colour.rgb, vec3f(0.90), fold), colour.a);
         let shade = cover(abs(at.x + at.y - 16.0 * s) * 0.7071 - 0.8 * s) * inside;
         colour = vec4f(mix(colour.rgb, vec3f(0.12), shade), colour.a);
+    }
+    // What a look at the photo has found wrong with it, in the upper right corner.
+    let from_top_right = vec2f(in.photo.x + in.photo.z - in.at.x, in.at.y - in.photo.y);
+    var corner_used = 0.0;
+    if (in.state & 0x8000u) != 0u {
+        // A closed eye: a lid with three lashes.
+        let at = from_top_right - vec2f(13.0, 12.0) * s;
+        let back = cover(box(at, vec2f(9.0, 8.0) * s, 3.0 * s));
+        let lid = max(abs(length(at + vec2f(0.0, 5.6) * s) - 7.4 * s) - 0.65 * s, -at.y - 1.6 * s);
+        var eye = min(lid, line(at, vec2f(0.0, 2.2) * s, vec2f(0.0, 4.6) * s, 0.6 * s));
+        let side = vec2f(abs(at.x), at.y);
+        eye = min(eye, line(side, vec2f(3.6, 1.2) * s, vec2f(4.9, 3.3) * s, 0.6 * s));
+        colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
+        colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(eye) * inside), colour.a);
+        corner_used = 22.0 * s;
+    }
+    if (in.state & 0x4000u) != 0u {
+        // A spot that fades out.
+        let at = from_top_right - vec2f(13.0 * s + corner_used, 12.0 * s);
+        let back = cover(box(at, vec2f(9.0, 8.0) * s, 3.0 * s));
+        let spot = 1.0 - smoothstep(0.5 * s, 6.0 * s, length(at));
+        colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
+        colour = vec4f(mix(colour.rgb, vec3f(0.92), spot * inside), colour.a);
     }
     let count = in.stack >> 16u;
     if count > 1u {

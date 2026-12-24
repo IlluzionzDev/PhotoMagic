@@ -79,6 +79,8 @@ impl App {
             Action::PrepareMerge(kind) => self.prepare_merge(kind),
             Action::ChangeMerge => self.change_merge(),
             Action::Merge => self.merge(),
+            Action::LookAt(files) => self.look_at(&files),
+            Action::StopLooking => self.stop_culling(),
             Action::ShowInFolder(path) => {
                 if let Err(e) = folders::reveal(&path) {
                     self.say(format!("{e:#}"), true);
@@ -265,6 +267,7 @@ impl App {
                 }
             }
             Offer::GetModel => self.model.borrow_mut().ask_for_missing(),
+            Offer::Culling => self.model.borrow_mut().show_culling(),
             Offer::ShowExported => {
                 if let Some(Err(e)) = self.last_export.as_deref().map(folders::reveal) {
                     self.say(format!("{e:#}"), true);
@@ -313,6 +316,7 @@ impl App {
     pub(super) fn inform(&mut self) {
         self.measure();
         let mut model = self.model.borrow_mut();
+        model.update_culling();
         model.is_grey = self.develop.is_monochrome(&model.settings());
         match model.tool {
             Tool::Guide(_) if model.warp.is_some() => {}

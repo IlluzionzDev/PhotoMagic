@@ -2,6 +2,7 @@
 
 mod actions;
 mod assist;
+mod culling;
 mod editors;
 mod exports;
 mod library;
@@ -68,6 +69,7 @@ enum Message {
     Exported(Outcome),
     Import(i64, ImportEvent),
     Merge(u64, merges::MergeEvent),
+    Cull(u64, culling::CullEvent),
     /// A catalog of Lightroom's was looked at.
     Lightroom(Box<Result<TakeOver>>),
     /// Files that another app has written to.
@@ -186,6 +188,7 @@ pub struct App {
     exports: Exports,
     handed: Vec<editors::Handed>,
     merging: Option<merges::Merging>,
+    culling: Option<culling::Culling>,
     merges_made: u64,
     /// Files that other apps may be working on, as they were last seen.
     watched: Vec<(PathBuf, (u64, i64))>,
@@ -375,6 +378,7 @@ impl App {
             exports: Exports::default(),
             handed: Vec::new(),
             merging: None,
+            culling: None,
             merges_made: 0,
             watched: Vec::new(),
             last_export: None,
@@ -627,6 +631,7 @@ impl App {
                 None => "",
                 Some(Offer::ShowExported) => "Show file",
                 Some(Offer::GetModel) => "Download…",
+                Some(Offer::Culling) => "Suggestions…",
                 Some(_) => "Undo",
             }
             .into(),
@@ -927,6 +932,7 @@ impl App {
                 Message::Import(id, event) => self.import_event(id, event),
                 Message::Lightroom(found) => self.lightroom_opened(*found),
                 Message::Merge(number, event) => self.merge_event(number, event),
+                Message::Cull(number, event) => self.cull_event(number, event),
                 Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),
                 Message::FoldersChecked(missing) => {

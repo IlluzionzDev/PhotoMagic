@@ -1,0 +1,171 @@
+import { Slider } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Choice, TextButton, Tick } from "controls.slint";
+
+// Suggests which photos to leave out.
+export global Culling {
+    // Which photos this is about, and how many of them nobody has looked at.
+    in property <string> scope;
+    in property <string> unseen;
+    in property <bool> is-going;
+    in property <float> progress;
+    in property <string> progress-text;
+
+    in property <bool> soft;
+    in property <float> soft-below;
+    in property <int> soft-count;
+    in property <bool> closed;
+    in property <int> closed-count;
+    in property <bool> repeats;
+    in property <int> alike;
+    // How many there are apart from the best shots, and of how many things.
+    in property <int> repeat-count;
+    in property <int> group-count;
+    // Everything that is ticked.
+    in property <int> chosen-count;
+    in property <string> note;
+    callback toggle-soft;
+    callback set-soft-below(float);
+    callback toggle-closed;
+    callback toggle-repeats;
+    callback choose-alike(int);
+    callback look;
+    callback stop;
+    callback select;
+    callback stack;
+    callback reject;
+    callback close;
+}
+
+component Count inherits Text {
+    in property <int> count;
+    width: 44px;
+    text: count == 0 ? "none" : count;
+    color: count == 0 ? Theme.quiet : Theme.bright;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+}
+
+component Label inherits Text {
+    color: Theme.quiet;
+    vertical-alignment: center;
+}
+
+export component CullingDialog inherits Rectangle {
+    width: 500px;
+    height: content.preferred-height;
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text { text: "Assisted culling"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: Culling.scope + (Culling.is-going || Culling.unseen == "" ? "" : " " + Culling.unseen);
+                color: Theme.text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            if !Culling.is-going && Culling.unseen != "": TextButton {
+                text: "Look at them";
+                primary: true;
+                clicked => { Culling.look(); }
+            }
+        }
+        if Culling.is-going: HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Rectangle {
+                    height: 3px;
+                    border-radius: 1.5px;
+                    background: Theme.edge;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * clamp(Culling.progress, 0, 1);
+                        border-radius: 1.5px;
+                        background: Theme.text;
+                    }
+                }
+            }
+            Label { text: Culling.progress-text; }
+            TextButton { text: "Stop"; clicked => { Culling.stop(); } }
+        }
+        Rectangle { height: 1px; background: Theme.edge; }
+        HorizontalLayout {
+            spacing: 10px;
+            Tick { text: "Out of focus"; on: Culling.soft; toggled => { Culling.toggle-soft(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Label { text: "less sharp than " + round(Culling.soft-below); }
+            VerticalLayout {
+                alignment: center;
+                Slider {
+                    width: 120px;
+                    height: 20px;
+                    minimum: 0;
+                    maximum: 100;
+                    value: Culling.soft-below;
+                    changed(value) => { Culling.set-soft-below(value); }
+                }
+            }
+            Count { count: Culling.soft-count; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Tick { text: "Eyes closed"; on: Culling.closed; toggled => { Culling.toggle-closed(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Count { count: Culling.closed-count; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Tick {
+                text: "Similar shots, all but the best";
+                on: Culling.repeats;
+                toggled => { Culling.toggle-repeats(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Choice {
+                width: 140px;
+                horizontal-stretch: 0;
+                model: ["Roughly alike", "Alike", "Nearly the same"];
+                current: Culling.alike;
+                chosen(index) => { Culling.choose-alike(index); }
+            }
+            Count { count: Culling.repeat-count; }
+        }
+        Text { text: Culling.note; color: Theme.quiet; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 4px;
+            TextButton {
+                text: Culling.group-count == 0 ? "Stack similar shots"
+                    : Culling.group-count == 1 ? "Make 1 stack of similar shots"
+                    : "Make " + Culling.group-count + " stacks of similar shots";
+                enabled: Culling.group-count > 0;
+                clicked => { Culling.stack(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Close"; clicked => { Culling.close(); } }
+            TextButton {
+                text: Culling.chosen-count == 0 ? "Select" : "Select " + Culling.chosen-count;
+                enabled: Culling.chosen-count > 0;
+                clicked => { Culling.select(); }
+            }
+            TextButton {
+                text: Culling.chosen-count == 0 ? "Reject" : "Reject " + Culling.chosen-count;
+                enabled: Culling.chosen-count > 0;
+                primary: Culling.unseen == "";
+                clicked => { Culling.reject(); }
+            }
+        }
+    }
+}
