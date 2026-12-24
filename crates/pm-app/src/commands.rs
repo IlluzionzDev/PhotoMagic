@@ -113,6 +113,8 @@ commands! {
     Collect "Photo" "Add to or Remove from Target Collection" ["B"];
     VirtualCopy "Photo" "Make Virtual Copy" ["Cmd+'"];
     Stack "Photo" "Stack Selected Photos" ["Cmd+G"];
+    MergeHdr "Photo" "Merge to HDR…" ["Cmd+Shift+H"];
+    MergePanorama "Photo" "Merge to Panorama…" ["Cmd+Shift+M"];
     Unstack "Photo" "Unstack" ["Cmd+Shift+G"];
     ToggleStack "Photo" "Open or Close Stack" ["S"] Library;
     TopOfStack "Photo" "Move to Top of Stack" ["Shift+S"] Library;

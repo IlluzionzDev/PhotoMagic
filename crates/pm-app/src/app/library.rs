@@ -436,19 +436,24 @@ impl App {
     /// stopped.
     pub(super) fn activity(&self) -> Option<(String, f32)> {
         let mut parts = Vec::new();
-        let (mut done, mut total) = (0, 0);
+        let (mut done, mut total) = (0.0, 0.0);
         for running in &self.imports {
             let verb = if running.job.plan.quiet { "Reading" } else { "Importing" };
             parts.push(format!("{verb} {} of {}", running.done, running.total));
-            done += running.done;
-            total += running.total;
+            done += running.done as f32;
+            total += running.total as f32;
         }
         if self.is_exporting() {
             let all = self.exports.total + self.model.borrow().exports_pending();
             let verb = if self.is_export_paused() { "Paused at" } else { "Exporting" };
             parts.push(format!("{verb} {} of {all}", (self.exports.done + 1).min(all)));
-            done += self.exports.done;
-            total += all;
+            done += self.exports.done as f32;
+            total += all as f32;
+        }
+        if let Some((verb, share)) = self.merge_activity() {
+            parts.push(verb.into());
+            done += share;
+            total += 1.0;
         }
         if self.smart_left > 0 {
             parts.push(format!("Smart previews: {} left", self.smart_left));
@@ -457,7 +462,7 @@ impl App {
         if self.ahead_left > 100 {
             parts.push(format!("Thumbnails: {} left", self.ahead_left));
         }
-        let share = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+        let share = if total == 0.0 { 0.0 } else { done / total };
         (!parts.is_empty()).then(|| (parts.join("   "), share))
     }
 
@@ -466,6 +471,7 @@ impl App {
             running.job.cancel();
         }
         self.cancel_exports();
+        self.stop_merge();
         // Thumbnails are made when they are needed, or the next time.
         self.loader.stop();
         (self.smart_left, self.ahead_left) = (0, 0);

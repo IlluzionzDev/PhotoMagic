@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pm_catalog::{Arrival, Facts, PhotoId, facts_of, size_and_time};
+use pm_catalog::{Arrival, Edit, Facts, PhotoId, facts_of, size_and_time};
+use pm_edit::HistoryRecord;
 use pm_export::{Afterwards, ColourSpace, Existing, ExportOptions, Format};
 
 use super::{App, Message};
@@ -90,12 +91,13 @@ impl App {
     }
 
     /// Adds a picture that was made from photos, stacked on top of them, and shows it.
-    pub(super) fn add_made(&mut self, path: &Path, from: &[PhotoId]) {
+    pub(super) fn add_made(&mut self, path: &Path, from: &[PhotoId], edit: Option<Edit>) {
         let facts = match facts_of(path) {
             Ok(facts) => facts,
             Err(e) => return self.say(format!("{e:#}"), true),
         };
         self.watched.extend(stamp(path).map(|s| (path.to_owned(), s)));
+        let edit = edit.map(|edit| Box::new((edit, HistoryRecord::default())));
         let notes = from.first().and_then(|id| self.notes(*id)).unwrap_or_default();
         // It came with the photo, so it is listed wherever the photo is.
         let with =
@@ -103,7 +105,7 @@ impl App {
         let import = with.unwrap_or_else(|| self.new_import());
         {
             let mut model = self.model.borrow_mut();
-            let arrival = Arrival { path: path.to_owned(), facts, edit: None, notes };
+            let arrival = Arrival { path: path.to_owned(), facts, edit, notes };
             let Some(added) = model.library.add_file(&arrival, import) else { return };
             let new = added.photo();
             let all: Vec<PhotoId> = std::iter::once(new).chain(from.iter().copied()).collect();

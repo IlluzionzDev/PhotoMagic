@@ -1,0 +1,141 @@
+import { Theme } from "theme.slint";
+import { Choice, TextButton, Tick } from "controls.slint";
+
+export global Merging {
+    in property <bool> is-panorama;
+    // How many photos become one.
+    in property <int> count;
+    // Something to look at, once there is.
+    in property <image> picture;
+    in property <bool> has-picture;
+    // What is going on, what will come of it, or what is wrong.
+    in property <string> note;
+    in property <bool> has-problem;
+    in property <bool> can-merge;
+    in property <float> progress;
+
+    in property <int> projection;
+    in property <bool> crop;
+    in property <bool> align;
+    in property <int> ghosts;
+    in property <bool> auto;
+    callback choose-projection(int);
+    callback choose-ghosts(int);
+    callback toggle-crop;
+    callback toggle-align;
+    callback toggle-auto;
+    callback merge;
+    callback close;
+}
+
+component Label inherits Text {
+    color: Theme.quiet;
+    vertical-alignment: center;
+}
+
+export component MergeDialog inherits Rectangle {
+    in property <length> room;
+    width: Merging.is-panorama ? 760px : 440px;
+    height: content.preferred-height;
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Text {
+            text: (Merging.is-panorama ? "Merge " + Merging.count + " photos to a panorama"
+                : "Merge " + Merging.count + " photos to HDR");
+            color: Theme.bright;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        if Merging.is-panorama: Rectangle {
+            height: clamp(root.room - 190px, 140px, 340px);
+            background: Theme.sunken;
+            border-radius: 4px;
+            clip: true;
+            if Merging.has-picture: Image {
+                width: parent.width;
+                height: parent.height;
+                source: Merging.picture;
+                image-fit: contain;
+            }
+            if !Merging.has-picture && !Merging.has-problem: Rectangle {
+                width: 220px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.edge;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(Merging.progress, 0, 1);
+                    border-radius: 1.5px;
+                    background: Theme.text;
+                }
+            }
+        }
+        if !Merging.is-panorama: Text {
+            text: "Exposures of the same scene become one photo that holds all of their light, and that can be edited like a RAW file.";
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if Merging.is-panorama: HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Layout"; }
+            Choice {
+                width: 140px;
+                horizontal-stretch: 0;
+                model: ["Automatic", "Perspective", "Cylindrical", "Spherical"];
+                current: Merging.projection;
+                chosen(index) => { Merging.choose-projection(index); }
+            }
+            Tick { horizontal-stretch: 0; text: "Cut off uneven edges"; on: Merging.crop; toggled => { Merging.toggle-crop(); } }
+            Tick { horizontal-stretch: 0; text: "Automatic light"; on: Merging.auto; toggled => { Merging.toggle-auto(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if !Merging.is-panorama: HorizontalLayout {
+            spacing: 10px;
+            Label { text: "Look for things that moved"; }
+            Choice {
+                width: 120px;
+                horizontal-stretch: 0;
+                model: ["Not at all", "A little", "Normally", "Carefully"];
+                current: Merging.ghosts;
+                chosen(index) => { Merging.choose-ghosts(index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if !Merging.is-panorama: Tick {
+            text: "Line the photos up";
+            on: Merging.align;
+            toggled => { Merging.toggle-align(); }
+        }
+        if !Merging.is-panorama: Tick {
+            text: "Automatic light";
+            on: Merging.auto;
+            toggled => { Merging.toggle-auto(); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                horizontal-stretch: 1;
+                text: Merging.note;
+                color: Merging.has-problem ? Theme.problem : Theme.quiet;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            TextButton { text: "Cancel"; clicked => { Merging.close(); } }
+            TextButton {
+                text: "Merge";
+                primary: true;
+                enabled: Merging.can-merge;
+                clicked => { Merging.merge(); }
+            }
+        }
+    }
+}

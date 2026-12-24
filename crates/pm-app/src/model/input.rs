@@ -4,6 +4,8 @@ use pm_catalog::{Flag, Label};
 use pm_edit::Crop;
 use pm_engine::{Clipping, GridLayout, Show, Warnings};
 
+use pm_merge::Kind;
+
 use super::crop::Grip;
 use super::masks::ShapeKind;
 use super::presets::Purpose;
@@ -621,6 +623,8 @@ impl Model {
             Dialog::Export => Command::Export,
             Dialog::Keywords => Command::Keywords,
             Dialog::Settings => Command::Settings,
+            Dialog::Merge(Kind::Hdr) => Command::MergeHdr,
+            Dialog::Merge(Kind::Panorama) => Command::MergePanorama,
             _ => return None,
         })
     }
@@ -681,6 +685,8 @@ impl Model {
                 self.dialog = Some(Dialog::Export);
                 self.export_form += 1;
             }
+            C::MergeHdr => self.open_merge(Kind::Hdr),
+            C::MergePanorama => self.open_merge(Kind::Panorama),
             C::EditIn if self.can_edit() => self.actions.push(Action::EditIn),
             C::ChooseEditor => {
                 self.actions.push(Action::ChooseExportFile(super::ExportFile::Editor))

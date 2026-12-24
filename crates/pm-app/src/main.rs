@@ -12,6 +12,7 @@ mod exporting;
 mod folders;
 mod loader;
 mod menu;
+mod merging;
 mod model;
 mod panels;
 mod pen;

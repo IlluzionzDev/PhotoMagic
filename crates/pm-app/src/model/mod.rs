@@ -10,6 +10,7 @@ mod input;
 mod library;
 mod marks;
 mod masks;
+mod merges;
 mod presets;
 mod rows;
 mod sections;
@@ -30,6 +31,7 @@ use pm_catalog::{
 use pm_edit::{Group, History, Patch, Settings, Snapshot, Spot, Warp, WhiteBalance};
 use pm_engine::{Overlay, Warnings};
 use pm_export::ExportOptions;
+use pm_merge::Kind;
 use pm_preset::{Entry, ImportReport, Preset, PresetLibrary};
 use pm_profile::ProfileLibrary;
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,7 @@ pub use input::{FOOTER, FRAME, Held, STRIP};
 use library::{Done, Log};
 pub use library::{MOST_SURVEYED, Screen, keyword_paths};
 pub use masks::{Brush, MaskTool, ShapeKind};
+pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
 use presets::{Applied, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
 use rows::{Channel, Grabbed};
@@ -78,6 +81,10 @@ pub enum Action {
     FindFolder(PathBuf),
     /// Open the chosen photos in the app that was chosen for that.
     EditIn,
+    /// The dialog for merging has opened, or something in it was changed.
+    PrepareMerge(Kind),
+    ChangeMerge,
+    Merge,
     MoveWindow,
     FullScreen,
     /// Make this spot of the corrected photo neutral grey.
@@ -231,6 +238,8 @@ pub enum Dialog {
     /// What an import could not do.
     Report(String, Vec<String>),
     Settings,
+    /// Several photos to one.
+    Merge(Kind),
 }
 
 /// Which list is shown on the left.
@@ -395,6 +404,8 @@ pub struct Model {
     pub without_hdr: bool,
     /// The app that "Edit in Another App" opens.
     pub editor: Option<PathBuf>,
+    pub merge: MergeOptions,
+    pub merge_form: MergeForm,
     pub import: ImportScreen,
 
     pub actions: Vec<Action>,
@@ -511,6 +522,8 @@ impl Model {
             headroom: 0.0,
             without_hdr: false,
             editor: None,
+            merge: MergeOptions::default(),
+            merge_form: MergeForm::default(),
             import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,

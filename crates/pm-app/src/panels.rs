@@ -13,7 +13,7 @@ use crate::model::{
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
-use crate::{colours, exporting, folders, ui};
+use crate::{colours, exporting, folders, merging, ui};
 
 const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Off,
@@ -554,6 +554,10 @@ impl Panels {
                 exporting::show(ui, model, &mut self.export_form);
                 dialogs.set_current(ui::Dialog::Export);
             }
+            Some(Dialog::Merge(kind)) => {
+                merging::show(ui, model, *kind);
+                dialogs.set_current(ui::Dialog::Merge);
+            }
             // The library's own.
             Some(_) => {}
         }
@@ -734,6 +738,7 @@ pub fn connect(
     let state = model.clone();
     ui.on_pause_clicked(move || state.borrow_mut().actions.push(Action::PauseExports));
     exporting::connect(ui, model);
+    merging::connect(ui, model);
     let state = model.clone();
     ui.on_move_window(move || state.borrow_mut().actions.push(Action::MoveWindow));
 

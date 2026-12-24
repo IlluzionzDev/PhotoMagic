@@ -7,6 +7,7 @@
 use anyhow::{Context, Result, ensure};
 use half::f16;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::features::Features;
 use crate::linear::{IDENTITY, Mat3, project};
@@ -15,7 +16,7 @@ use crate::plane::Plane;
 use crate::{Light, Load, Merged, Report, Shot, Small, in_turn};
 
 /// How readily a difference between the photos is taken for something that moved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ghosts {
     Off,
     Low,
@@ -36,7 +37,8 @@ impl Ghosts {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HdrOptions {
     /// Lines the photos up, for ones that were not taken on a tripod.
     pub align: bool,

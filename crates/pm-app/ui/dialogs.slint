@@ -1,6 +1,7 @@
 import { ListView, Slider } from "std-widgets.slint";
 import { Keys, Theme } from "theme.slint";
 import { ExportDialog } from "export.slint";
+import { MergeDialog } from "merge.slint";
 import { Choice, Field, TextButton, Tick } from "controls.slint";
 
 export struct ItemRow { label: string, hint: string }
@@ -18,7 +19,7 @@ export struct GroupRow { label: string, on: bool }
 // What is open on top of everything else.
 export enum Dialog {
     none, palette, shortcuts, groups, rename, report, export, collection, rules, keywords, keyword, rejected,
-    settings,
+    settings, merge,
 }
 
 // A rule of a smart collection.
@@ -660,6 +661,7 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.rename: Rename { }
     if Dialogs.current == Dialog.report: Report { }
     if Dialogs.current == Dialog.export: ExportDialog { room: root.height - 40px; }
+    if Dialogs.current == Dialog.merge: MergeDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.collection: CollectionName { }
     if Dialogs.current == Dialog.rules: RuleList { }
     if Dialogs.current == Dialog.keywords: Keywords { }

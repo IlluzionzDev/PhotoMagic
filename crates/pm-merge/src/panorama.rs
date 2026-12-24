@@ -5,6 +5,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use anyhow::{Result, ensure};
 use half::f16;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::cameras::{Camera, solve_cameras};
 use crate::features::Features;
@@ -14,7 +15,7 @@ use crate::seams::{Layer, NOBODY, choose};
 use crate::{Light, Load, Merged, Report, Shot, Small, in_turn};
 
 /// How the world around the camera is laid out flat.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Projection {
     /// Whichever suits the width of the view.
     #[default]
@@ -28,12 +29,14 @@ pub enum Projection {
     Spherical,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PanoramaOptions {
     pub projection: Projection,
     /// Cuts off the uneven edges.
     pub crop: bool,
     /// Pixels the result may have. It is made smaller to fit.
+    #[serde(skip)]
     pub most_pixels: usize,
 }
 

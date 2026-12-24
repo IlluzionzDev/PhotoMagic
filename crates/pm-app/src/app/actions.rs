@@ -74,6 +74,9 @@ impl App {
             }
             Action::FindFolder(folder) => self.find_folder(&folder),
             Action::EditIn => self.edit_in(),
+            Action::PrepareMerge(kind) => self.prepare_merge(kind),
+            Action::ChangeMerge => self.change_merge(),
+            Action::Merge => self.merge(),
             Action::ShowInFolder(path) => {
                 if let Err(e) = folders::reveal(&path) {
                     self.say(format!("{e:#}"), true);

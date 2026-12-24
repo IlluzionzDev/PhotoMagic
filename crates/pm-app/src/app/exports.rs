@@ -196,7 +196,7 @@ impl App {
             Ok(Made::File(path)) => {
                 self.exports.reduced += usize::from(outcome.reduced);
                 match handed {
-                    Some(photo) => self.add_made(&path, &[photo]),
+                    Some(photo) => self.add_made(&path, &[photo], None),
                     // So that it is not taken for a new photo in the library.
                     None => self.model.borrow_mut().library.note_export(&path),
                 }

@@ -4,6 +4,7 @@ mod actions;
 mod editors;
 mod exports;
 mod library;
+mod merges;
 mod photos;
 mod thumbs;
 
@@ -59,6 +60,7 @@ enum Message {
     Loaded(Loaded),
     Exported(Outcome),
     Import(i64, ImportEvent),
+    Merge(u64, merges::MergeEvent),
     /// Files that another app has written to.
     Changed(Vec<(PathBuf, Facts)>),
     FolderRead(Box<library::FolderRead>),
@@ -167,6 +169,8 @@ pub struct App {
     exporter: Option<Exporter>,
     exports: Exports,
     handed: Vec<editors::Handed>,
+    merging: Option<merges::Merging>,
+    merges_made: u64,
     /// Files that other apps may be working on, as they were last seen.
     watched: Vec<(PathBuf, (u64, i64))>,
     pub last_export: Option<PathBuf>,
@@ -342,6 +346,8 @@ impl App {
             exporter: None,
             exports: Exports::default(),
             handed: Vec::new(),
+            merging: None,
+            merges_made: 0,
             watched: Vec::new(),
             last_export: None,
             status: None,
@@ -872,6 +878,7 @@ impl App {
                 Message::Loaded(loaded) => self.loaded(loaded),
                 Message::Exported(outcome) => self.exported(outcome),
                 Message::Import(id, event) => self.import_event(id, event),
+                Message::Merge(number, event) => self.merge_event(number, event),
                 Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),
                 Message::FoldersChecked(missing) => {
@@ -896,6 +903,7 @@ impl App {
             }
         };
         self.act()?;
+        self.check_merge();
         let detail_due = self.add_detail();
         let photo_due = self.let_photo_go();
         let sidecars_due = self.write_sidecars();

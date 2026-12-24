@@ -2,6 +2,7 @@
 //! screenshots: `photomagic --self-test <results> <photos>`. Edits made here go
 //! to a temporary folder, never to the user's own.
 
+mod merging;
 mod retouch;
 
 use std::path::Path;
@@ -199,6 +200,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     memory(app, "in Develop")?;
     if part == "retouch" {
         return retouch::run(app, folder);
+    }
+    if part == "merge" {
+        return merging::run(app, folder);
     }
 
     sliders(app, folder)?;
