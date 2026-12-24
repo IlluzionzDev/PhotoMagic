@@ -61,7 +61,8 @@ fn write(pixels: &Pixels, details: &Details<'_>, extras: &Extras, pack: bool) ->
         if !pack {
             return Ok(bytes);
         }
-        let mut packed = ZlibEncoder::new(Vec::new(), Compression::new(5));
+        // More effort takes three times as long, and saves 5%.
+        let mut packed = ZlibEncoder::new(Vec::new(), Compression::fast());
         packed.write_all(&bytes)?;
         Ok(packed.finish()?)
     };

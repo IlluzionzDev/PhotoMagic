@@ -12,9 +12,6 @@ use rayon::prelude::*;
 use super::*;
 use crate::model::{Action, Change, ExportScope};
 
-/// The long side of the pictures that are compared.
-const SMALL: u32 = 300;
-
 /// What should become of a photo.
 struct Expected {
     source: PathBuf,
@@ -240,12 +237,13 @@ fn check(app: &App, expected: &[Expected]) -> Result<()> {
     let sample: Vec<_> = sound.iter().step_by(12).collect();
     for one in &sample {
         let raw = pm_raw::PhotoFile::open(&one.source)?.decode()?;
-        let photo = renderer.develop.load(&raw);
-        let still = renderer.small(&photo, &one.settings, SMALL, DisplaySpace::Srgb)?;
+        let mut photo = renderer.develop.load(&raw);
+        renderer.develop.add_detail(&mut photo, None);
+        let fresh = renderer.render(&photo, &one.settings, DisplaySpace::Srgb)?;
         let made = image::open(&one.file)?.into_rgb8();
-        let made = image::imageops::thumbnail(&made, still.width, still.height);
-        let far = made.as_raw().iter().zip(&still.rgb).map(|(a, b)| f64::from(a.abs_diff(*b)));
-        let far = far.sum::<f64>() / still.rgb.len() as f64;
+        ensure!(made.dimensions() == (fresh.width, fresh.height), "not the same size");
+        let far = made.as_raw().par_iter().zip(&fresh.rgb).map(|(a, b)| u64::from(a.abs_diff(*b)));
+        let far = far.sum::<u64>() as f64 / fresh.rgb.len() as f64;
         if far > worst.0 {
             worst = (far, one.file.clone());
         }
@@ -256,13 +254,14 @@ fn check(app: &App, expected: &[Expected]) -> Result<()> {
         broken.len()
     );
     println!(
-        "batch: {} compared, at most {:.1} of 255 apart on average ({}), checked in {:.0} s",
+        "batch: {} compared pixel by pixel, at most {:.2} of 255 apart on average ({}), checked in {:.0} s",
         sample.len(),
         worst.0,
         crate::folders::name(&worst.1),
         start.elapsed().as_secs_f64()
     );
-    ensure!(worst.0 < 6.0, "an export does not look like its photo");
+    // What JPEG takes away from the finest detail.
+    ensure!(worst.0 < 3.0, "an export does not look like its photo");
     Ok(())
 }
 
