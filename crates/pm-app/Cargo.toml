@@ -30,6 +30,7 @@ pm-merge.workspace = true
 pm-preset.workspace = true
 pm-profile.workspace = true
 pm-raw.workspace = true
+rayon.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true

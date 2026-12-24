@@ -1388,6 +1388,17 @@ fn exports_get_names_that_do_not_clash() {
 }
 
 #[test]
+fn exported_files_get_different_names_even_without_a_folder() {
+    let model = model();
+    let photos = model.photos.clone();
+    let naming = "same".to_string();
+    let options = ExportOptions { naming, folder: None, ..Default::default() };
+    let batch = model.export_batch(&photos, vec![options]);
+    let names: std::collections::HashSet<_> = batch.names.values().flatten().collect();
+    assert!(photos.len() > 1 && names.len() == photos.len());
+}
+
+#[test]
 fn ticked_export_presets_are_all_used() {
     let mut model = model();
     model.export.folder = Some("/out".into());

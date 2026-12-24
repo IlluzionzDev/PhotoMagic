@@ -2,7 +2,7 @@
 
 A fast, cross-platform RAW photo editor and library, written in Rust with GPU rendering. Edits never touch your original files.
 
-**Status: usable as an everyday editor.** You can import and organise RAW photos, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots, build and import presets, and export JPEGs that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
+**Status: usable as an everyday editor.** You can import and organise RAW photos, JPEGs, PNGs and TIFFs, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots, build and import presets, merge exposures and panoramas, and export in eight formats that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
 
 ## Run it
 
@@ -58,6 +58,9 @@ Press Cmd+Shift+P to find any command, slider, preset or profile by typing part 
 | F | Full screen |
 | Cmd+Shift+E | Export |
 | Cmd+Option+Shift+E | Export this photo with the last settings |
+| Cmd+E | Edit in another app |
+| S in Develop | Soft proof: see the photo in the colours of a printer or file |
+| Cmd+Shift+H / Cmd+Shift+M | Merge the selected photos to HDR / to a panorama |
 
 Double-click a slider to reset it, or click its number to type a value. Hold Option while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects. On Windows and Linux, use Ctrl instead of Cmd and Alt instead of Option.
 
@@ -101,6 +104,18 @@ After an import, PhotoMagic lists any setting it had to leave out. Gradients, br
 
 Your own presets are readable files in the `presets` folder, next to `edits` below. Each folder inside is a group, so you can copy, share or back them up as you like.
 
+## Export
+
+Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail.
+
+Photos with an HDR amount above 0 shine on screens that can show it. As JPEG they get a gain map, so they also look right everywhere else.
+
+## Coming from Lightroom Classic
+
+Close Lightroom, then choose File > Import from Lightroom and pick your `.lrcat` file. It is only read, never changed, and your photos stay where they are. If they have moved since, you can point out the new place.
+
+Photos keep their edits, crops, ratings, flags, labels, keywords, collections, stacks, virtual copies and snapshots. At the end you get a list of what could not be brought along, such as healing, edit history and masks made by AI.
+
 ## Where your work is kept
 
 Your ratings, keywords, collections and edits are in one catalogue. Your originals are never changed.
@@ -126,11 +141,17 @@ cargo build --release -p pm-cli
 target/release/pm export photo.cr3 --to folder   # export with your saved edits, without a window
 target/release/pm export *.cr3 --to folder --settings look.xmp   # or with any preset
 target/release/pm render photo.cr3 out.png       # draw one photo to a PNG
+target/release/pm hdr a.cr3 b.cr3 c.cr3           # merge exposures into a DNG
+target/release/pm panorama *.cr3                 # join photos taken side by side
 target/release/pm presets folder                 # try an import and list what is not supported
 target/release/pm check photo.cr3                # confirm that exports match the screen
 target/release/pm bench all photo.cr3            # measure performance
 cargo test --workspace                           # run the tests
 ```
+
+### More RAW formats
+
+A few cameras need LibRaw as a second decoder. It is C++, so it is left out unless you ask for it with `--features libraw` when building. That takes a C++ compiler and libclang, and does not work with Microsoft's compiler.
 
 ## Licence
 
@@ -138,5 +159,7 @@ PhotoMagic is [MIT licensed](LICENSE). Two dependencies have terms of their own 
 
 - [Slint](https://slint.dev), the interface toolkit, is used under its royalty-free licence, which asks for attribution.
 - [rawler](https://github.com/dnglab/dnglab), the RAW decoder, is LGPL-2.1.
+
+Builds with `--features libraw` also contain [LibRaw](https://www.libraw.org), under the LGPL-2.1 or CDDL-1.0.
 
 Lens corrections use the database of the [Lensfun](https://lensfun.github.io) project, in [`assets/lensfun`](assets/lensfun). That file is licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), not MIT.

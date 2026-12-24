@@ -24,7 +24,7 @@ struct Params {
 
 /// Large enough to be efficient, small enough not to hold up the window, which
 /// shares the GPU.
-const TILE: u32 = 1536;
+const TILE: u32 = 1024;
 
 /// Extra pixels drawn around each tile, so that sharpening and noise reduction
 /// see the same neighbours on both sides of a seam.
@@ -181,7 +181,8 @@ impl StillRenderer {
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         drop(pass);
-        self.gpu.queue.submit([encoder.finish()]);
-        self.gpu.read_texture(&output)
+        // Drawing and copying go together, as each trip may have to wait for a frame.
+        let copy = self.gpu.copy_out(&mut encoder, &output)?;
+        self.gpu.read(encoder, &copy)
     }
 }

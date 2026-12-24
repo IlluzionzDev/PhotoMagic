@@ -138,7 +138,8 @@ impl Model {
                 let pattern = if pattern.is_empty() { "{name}" } else { pattern };
                 let name = Naming(pattern).name(&source, &file.facts, options.first + i);
                 let is_free = |name: &str| {
-                    let path = wanted_path(&source, name, options).unwrap_or_default();
+                    // Without a folder, names still have to differ.
+                    let path = wanted_path(&source, name, options).unwrap_or_else(|| name.into());
                     // Most disks see no difference between large and small letters.
                     (!taken.contains(&path.to_string_lossy().to_lowercase())).then_some(path)
                 };
@@ -233,12 +234,17 @@ impl Model {
         let options = &batch.outputs[0];
         let own = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
         let mut text = format!("{}.{}", names[0], options.format.extension().unwrap_or(own));
-        let size = self.library.file_of(photo).map(|f| (f.facts.width, f.facts.height));
-        if let Some(size) = size.filter(|s| s.0 > 0 && options.format.is_drawn()) {
-            let (width, height) = options.size.of(self.cropped(photo, size), options.enlarge);
+        if let Some((width, height)) = self.exported_size(photo, options) {
             text += &format!(", {width} × {height}");
         }
         Ok(text)
+    }
+
+    /// Width and height of the file, if the photo's are known.
+    pub fn exported_size(&self, photo: PhotoId, options: &ExportOptions) -> Option<(u32, u32)> {
+        let size = self.library.file_of(photo).map(|f| (f.facts.width, f.facts.height));
+        let size = size.filter(|s| s.0 > 0 && options.format.is_drawn())?;
+        Some(options.size.of(self.cropped(photo, size), options.enlarge))
     }
 
     /// The size of a photo after cropping, if its edit has been read.

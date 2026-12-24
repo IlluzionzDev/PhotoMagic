@@ -4198,6 +4198,7 @@ dependencies = [
  "pm-preset",
  "pm-profile",
  "pm-raw",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",

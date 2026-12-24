@@ -417,6 +417,11 @@ impl App {
         Ok(catalog.edits()?.read(photo)?.map(|(edit, _)| edit.settings))
     }
 
+    /// For drawing photos apart from the window, in the self-test.
+    pub fn develop(&self) -> Arc<Develop> {
+        self.develop.clone()
+    }
+
     /// Shows a short message at the bottom of the window.
     pub(super) fn say(&mut self, text: impl Into<String>, is_problem: bool) {
         let time = Duration::from_secs(if is_problem { 15 } else { 8 });

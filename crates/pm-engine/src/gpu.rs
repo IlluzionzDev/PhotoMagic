@@ -10,6 +10,15 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 
+/// A picture on its way back from the graphics card.
+pub(crate) struct Copied {
+    buffer: wgpu::Buffer,
+    /// In a row, without and with the gap at its end.
+    bytes: u32,
+    stride: u32,
+    height: u32,
+}
+
 impl Gpu {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -37,6 +46,21 @@ impl Gpu {
     /// Blocks until the GPU has finished everything submitted so far.
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Starts what has been recorded. If patient, it also waits until that is done,
+    /// so that frames of the window never have more than one such piece ahead of them.
+    pub(crate) fn submit(&self, encoder: wgpu::CommandEncoder, patient: bool) {
+        let submission = self.queue.submit([encoder.finish()]);
+        if patient {
+            self.wait_for(submission);
+        }
+    }
+
+    /// Whatever others have submitted since does not matter.
+    fn wait_for(&self, submission: wgpu::SubmissionIndex) {
+        let wait = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
+        let _ = self.device.poll(wait);
     }
 
     pub(crate) fn shader(&self, name: &str, source: &str) -> wgpu::ShaderModule {
@@ -146,6 +170,17 @@ impl Gpu {
 
     /// Copies a texture back to memory. For tests, screenshots and export only.
     pub fn read_texture(&self, texture: &wgpu::Texture) -> Result<Vec<u8>> {
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let copy = self.copy_out(&mut encoder, texture)?;
+        self.read(encoder, &copy)
+    }
+
+    /// Records a copy for [`Self::read`] to fetch.
+    pub(crate) fn copy_out(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Result<Copied> {
         let (width, height) = (texture.width(), texture.height());
         let bytes = texture.format().block_copy_size(None).context("unreadable format")? * width;
         let stride = bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -155,7 +190,6 @@ impl Gpu {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -168,13 +202,20 @@ impl Gpu {
             },
             texture.size(),
         );
-        self.queue.submit([encoder.finish()]);
+        Ok(Copied { buffer, bytes, stride, height })
+    }
+
+    /// Starts what has been recorded, waits for the copy that it ends with, and
+    /// returns the rows of that without gaps.
+    pub(crate) fn read(&self, encoder: wgpu::CommandEncoder, copy: &Copied) -> Result<Vec<u8>> {
+        let Copied { buffer, bytes, stride, height } = copy;
+        let submission = self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.wait();
+        self.wait_for(submission);
         let mapped = buffer.slice(..).get_mapped_range()?;
         let mut out = Vec::with_capacity((bytes * height) as usize);
-        for row in mapped.chunks_exact(stride as usize) {
-            out.extend_from_slice(&row[..bytes as usize]);
+        for row in mapped.chunks_exact(*stride as usize) {
+            out.extend_from_slice(&row[..*bytes as usize]);
         }
         Ok(out)
     }

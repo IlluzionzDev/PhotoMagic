@@ -398,7 +398,7 @@ impl Model {
 
     /// Changes several photos at once. With very many, the rest follows a few at
     /// a time, so that the window never freezes.
-    pub(super) fn change_many(&mut self, targets: &[PhotoId], change: &Change) {
+    pub fn change_many(&mut self, targets: &[PhotoId], change: &Change) {
         self.finish_pending();
         let exports = matches!(change, Change::Export(_));
         if !exports {

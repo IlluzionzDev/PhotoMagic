@@ -2,6 +2,7 @@
 //! screenshots: `photomagic --self-test <results> <photos>`. Edits made here go
 //! to a temporary folder, never to the user's own.
 
+mod batch;
 mod lightroom;
 mod merging;
 mod retouch;
@@ -181,6 +182,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "edit" {
         return edit_until_killed(app);
+    }
+    if part == "batch" {
+        return batch::run(app, folder);
     }
     command(app, Command::Develop)?;
     wait_until(app, "loading the first photo", |app| app.photo_ready())?;

@@ -156,9 +156,27 @@ impl Develop {
 
     /// Uploads a photo and prepares it for viewing fitted to the screen.
     pub fn load(&self, raw: &RawPhoto) -> Photo {
+        self.prepare(raw, false)
+    }
+
+    /// A photo in full resolution, for work in the background. Frames of the
+    /// window never have to wait long for this, but whoever calls it does.
+    pub fn load_patiently(&self, raw: &RawPhoto) -> Photo {
+        let mut photo = self.prepare(raw, true);
+        let detail = self.new_detail((raw.width, raw.height));
+        self.fill_detail(&photo.source, &detail, true);
+        photo.detail = Some(detail);
+        photo
+    }
+
+    fn prepare(&self, raw: &RawPhoto, patient: bool) -> Photo {
         let gpu = &self.gpu;
         let size = (raw.width, raw.height);
         let source = self.upload(raw);
+        if patient {
+            // Sending the photo there takes a moment by itself.
+            gpu.submit(gpu.device.create_command_encoder(&Default::default()), true);
+        }
         let half_size = (raw.width / 2, raw.height / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
         let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
@@ -187,6 +205,11 @@ impl Develop {
             );
         }
 
+        if patient {
+            let next = gpu.device.create_command_encoder(&Default::default());
+            gpu.submit(std::mem::replace(&mut encoder, next), true);
+        }
+
         let camera_to_work = color::camera_to_work(&raw.xyz_to_cam);
         let luma_work = color::work_luma();
         let luma_camera: [f64; 3] =
@@ -195,7 +218,7 @@ impl Develop {
         let luma = vec4(luma_camera);
         let measured = measure(raw, [luma[0], luma[1], luma[2]]);
         let (analysis, haze) = self.analyse(&mut encoder, &half, size, luma, measured.airlight);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder, patient);
 
         let quarter_turns = raw.quarter_turns;
         let parts = Parts {
@@ -288,12 +311,16 @@ impl Develop {
     /// photo has given up if there is one.
     pub fn add_detail(&self, photo: &mut Photo, reuse: Option<wgpu::Texture>) {
         let size = (photo.frame.width, photo.frame.height);
-        let detail = reuse.filter(|t| (t.width(), t.height()) == size).unwrap_or_else(|| {
-            let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
-            self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
-        });
-        self.fill_detail(&photo.source, &detail);
+        let detail = reuse
+            .filter(|t| (t.width(), t.height()) == size)
+            .unwrap_or_else(|| self.new_detail(size));
+        self.fill_detail(&photo.source, &detail, false);
         photo.detail = Some(detail);
+    }
+
+    fn new_detail(&self, size: (u32, u32)) -> wgpu::Texture {
+        let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
+        self.gpu.texture("detail", size, 1, wgpu::TextureFormat::Rgba16Float, usage)
     }
 
     /// Every colour at each place in full resolution, before white balance. The
@@ -302,7 +329,7 @@ impl Develop {
         let usage = Use::STORAGE_BINDING | Use::COPY_SRC;
         let format = wgpu::TextureFormat::Rgba16Float;
         let detail = self.gpu.texture("light", (raw.width, raw.height), 1, format, usage);
-        self.fill_detail(&self.upload(raw), &detail);
+        self.fill_detail(&self.upload(raw), &detail, true);
         let bytes = self.gpu.read_texture(&detail)?;
         let less = raw.wb.map(|gain| 1.0 / gain);
         let read = |b: &[u8; 8]| {
@@ -314,7 +341,7 @@ impl Develop {
         Ok(bytes.as_chunks::<8>().0.par_iter().map(read).collect())
     }
 
-    fn fill_detail(&self, source: &Source, detail: &wgpu::Texture) {
+    fn fill_detail(&self, source: &Source, detail: &wgpu::Texture, patient: bool) {
         let size = (detail.width(), detail.height());
         if !source.is_mosaic {
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
@@ -352,7 +379,7 @@ impl Develop {
             let result = (4, Res::TextureView(&whole));
             step(3, &[params, strip, input(0), result], (size.0, height));
             // One at a time, so other drawing can slip in between.
-            self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.submit(encoder, patient);
         }
     }
 
