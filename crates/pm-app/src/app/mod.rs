@@ -40,6 +40,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::window::Window;
 
 use self::exports::Exports;
+use crate::awake::Awake;
 use crate::commands::{Command, Keymap};
 use crate::loader::{Loaded, Loader};
 use crate::menu::MenuBar;
@@ -145,6 +146,8 @@ pub struct App {
     pub cache: Arc<PreviewCache>,
     old: Arc<OldEdits>,
     sidecars: Option<Sidecars>,
+    /// While something goes on in the background.
+    awake: Option<Awake>,
     /// Photos whose sidecars are out of date, and when to write them.
     unwritten: BTreeSet<PhotoId>,
     sidecars_due: Option<Instant>,
@@ -332,6 +335,7 @@ impl App {
             cache,
             old: Self::old_edits(&start.data),
             sidecars: Some(sidecars),
+            awake: None,
             unwritten: BTreeSet::new(),
             sidecars_due: None,
             imports: Vec::new(),
@@ -931,6 +935,10 @@ impl App {
         {
             selftest::run(self, &folder)?;
             return Ok(Next::Exit);
+        }
+        if self.needs_time() != self.awake.is_some() {
+            let start = || Awake::new("Working on photos");
+            self.awake = self.awake.is_none().then(start);
         }
         self.sync();
         if self.model.borrow().dirty

@@ -5,6 +5,7 @@
 //! other than the usual place. Set `PM_TRACE=1` to see timings.
 
 mod app;
+mod awake;
 mod bin;
 mod colours;
 mod commands;

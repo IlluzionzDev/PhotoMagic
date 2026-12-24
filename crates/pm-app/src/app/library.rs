@@ -489,6 +489,14 @@ impl App {
         (!parts.is_empty()).then(|| (parts.join("   "), share))
     }
 
+    /// Whether something is going on that should not stop when nobody is there.
+    pub(super) fn needs_time(&self) -> bool {
+        self.is_importing()
+            || (self.is_exporting() && !self.is_export_paused())
+            || self.merge_activity().is_some()
+            || self.smart_left > 0
+    }
+
     pub(super) fn stop_activity(&mut self) {
         for running in &self.imports {
             running.job.cancel();

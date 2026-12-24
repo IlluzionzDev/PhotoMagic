@@ -17,7 +17,8 @@ pub(super) fn encode(pixels: &Pixels, details: &Details<'_>, extras: &Extras) ->
     write(pixels, details, extras, true)
 }
 
-/// For handing over in memory.
+/// For handing over to macOS, in memory.
+#[cfg(target_os = "macos")]
 pub(super) fn plain(pixels: &Pixels, details: &Details<'_>, extras: &Extras) -> Result<Vec<u8>> {
     write(pixels, details, extras, false)
 }

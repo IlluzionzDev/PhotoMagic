@@ -4205,6 +4205,7 @@ dependencies = [
  "slint",
  "slint-build",
  "wgpu",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

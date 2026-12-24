@@ -718,8 +718,9 @@ fn soft_proof(app: &mut App, folder: &Path) -> Result<()> {
 /// is behind them too.
 fn hdr(app: &mut App, folder: &Path) -> Result<()> {
     let plain = app.brightest()?;
-    let before = app.model.borrow().settings().hdr;
-    app.model.borrow_mut().edit("HDR", "", |s| s.hdr = 2.0);
+    let before = settings(app);
+    // Not every photo has something bright in it.
+    app.model.borrow_mut().edit("HDR", "", |s| (s.hdr, s.exposure) = (2.0, 3.0));
     settle(app)?;
     // The screen takes a moment to make room.
     let start = Instant::now();
@@ -745,7 +746,7 @@ fn hdr(app: &mut App, folder: &Path) -> Result<()> {
         println!("HDR: brightest {bright:.2} with room for one stop");
         ensure!(bright > 1.05, "highlights do not shine");
     }
-    app.model.borrow_mut().edit("HDR", "", |s| s.hdr = before);
+    app.model.borrow_mut().edit("HDR", "", |s| *s = before);
     settle(app)?;
     ensure!(app.brightest()? <= 1.0, "HDR did not end");
     Ok(())

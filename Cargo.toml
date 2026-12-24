@@ -23,6 +23,7 @@ anyhow = "1"
 arboard = { version = "3.7", default-features = false }
 avif-serialize = "0.8.9"
 bytemuck = { version = "1.25", features = ["derive"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
 rsraw-sys = "0.1.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
@@ -54,7 +55,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 objc2-core-foundation = "0.3"
 objc2-image-io = { version = "0.3.2", default-features = false, features = ["std", "CGImageDestination", "CGImageSource"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError", "NSProcessInfo", "NSObject"] }
 rfd = "0.18"
 swash = "0.2.11"
 wgpu = "30"
