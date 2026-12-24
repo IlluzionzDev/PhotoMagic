@@ -155,10 +155,10 @@ impl Picture {
         Ok((image, profile))
     }
 
-    /// In sRGB, and not turned.
-    pub fn preview(&self) -> Result<Preview> {
+    /// In sRGB, and not turned. As large as it is, or no larger than usual.
+    pub fn preview(&self, whole: bool) -> Result<Preview> {
         let (mut image, profile) = self.read()?;
-        if image.width().max(image.height()) > PREVIEW {
+        if !whole && image.width().max(image.height()) > PREVIEW {
             image = image.thumbnail(PREVIEW, PREVIEW);
         }
         let mut rgba = over_white(image).into_rgba8();

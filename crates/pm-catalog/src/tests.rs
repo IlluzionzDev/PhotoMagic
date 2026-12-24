@@ -56,6 +56,10 @@ fn everything(library: &Library) -> String {
     format!("{photos:#?}{files:#?}{open:?}{folders:?}{collections:#?}{keywords:?}{settings:?}")
 }
 
+fn looked(sharp: Option<u8>, closed: u8) -> Looked {
+    Looked { version: 1, sharp, faces: 2, closed, look: vec![1, 2, 3].into() }
+}
+
 /// A library with a bit of everything in it.
 fn busy() -> (Library, Vec<PhotoId>) {
     let (mut l, photos) = library(10);
@@ -74,6 +78,7 @@ fn busy() -> (Library, Vec<PhotoId>) {
     l.copy_photo(photos[0]);
     l.change(photos[9], |p| p.removed = true);
     l.set_setting("last_import", "7");
+    l.set_looked(l.photo(photos[4]).unwrap().file, looked(Some(35), 1));
     let settings = Settings { exposure: 1.5, ..Default::default() };
     let history = History::new("Original", settings.clone()).to_record();
     let edit = Edit { settings: settings.clone(), snapshots: Vec::new() };
@@ -649,4 +654,72 @@ fn a_failed_write_is_reported_once_and_tried_again() {
     other.execute_batch("COMMIT").unwrap();
     drop(opened);
     assert_eq!(everything(&open(&scratch.0).library), everything(&library));
+}
+
+#[test]
+fn a_catalog_from_before_is_brought_up_to_date() {
+    let scratch = Scratch::new("upgrade");
+    let (mut library, photos) = busy();
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    drop(opened);
+    // As the first version left it.
+    let old = rusqlite::Connection::open(scratch.0.join(CATALOG)).unwrap();
+    old.execute_batch("DROP TABLE looked; PRAGMA user_version = 1").unwrap();
+    drop(old);
+    let mut opened = open(&scratch.0);
+    let file = library.photo(photos[4]).unwrap().file;
+    assert!(opened.notice.is_none() && opened.library.file(file).unwrap().looked.is_none());
+    // Nothing else has changed, and there is room for what is new.
+    opened.library.set_looked(file, looked(Some(35), 1));
+    assert_eq!(everything(&opened.library), everything(&library));
+    opened.catalog.write(std::mem::take(&mut opened.library.writes));
+    drop(opened);
+    assert_eq!(everything(&open(&scratch.0).library), everything(&library));
+}
+
+#[test]
+fn what_was_seen_in_a_photo_goes_when_the_file_changes() {
+    let scratch = Scratch::new("looked");
+    let (mut l, photos) = library(3);
+    let files: Vec<FileId> = photos.iter().map(|p| l.photo(*p).unwrap().file).collect();
+    files.iter().for_each(|f| l.set_looked(*f, looked(Some(50), 0)));
+    l.add_file(&arrival("/p/a/IMG_0001.CR3", 1), 8);
+    assert_eq!(l.file(files[0]).unwrap().sharp(), Some(50), "read again, but the same");
+    l.add_file(&arrival("/p/a/IMG_0001.CR3", 77), 8);
+    assert_eq!(l.file(files[0]).unwrap().looked, None);
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    assert_eq!(everything(&open(&scratch.0).library), everything(&l));
+}
+
+#[test]
+fn photos_are_found_by_what_is_wrong_with_them() {
+    let (mut l, photos) = library(5);
+    let seen = [(Some(30), 0), (Some(80), 1), (Some(90), 0), (None, 0)];
+    for (photo, (sharp, closed)) in photos.iter().zip(seen) {
+        l.set_looked(l.photo(*photo).unwrap().file, looked(sharp, closed));
+    }
+    let mut query = Query::default();
+    let mut list = |change: &dyn Fn(&mut Query)| {
+        change(&mut query);
+        l.list(&query).photos
+    };
+    assert_eq!(list(&|q| q.filter.soft_below = Some(40)), photos[..1]);
+    assert_eq!(list(&|q| q.filter.closed_eyes = true), photos[..2]);
+    assert_eq!(list(&|q| q.filter.soft_below = None), photos[1..2]);
+    let sharpest = list(&|q| {
+        q.filter = Filter::default();
+        q.sort = Sort { by: SortBy::Sharpness, descending: true };
+    });
+    assert_eq!(sharpest[..3], [photos[2], photos[1], photos[0]]);
+    let rule = |field: Field, test, value: &str| Rule { field, test, value: value.into() };
+    let mut found = |rule| {
+        let kind = Kind::Smart(Rules { any: false, rules: vec![rule] });
+        let id = l.add_collection("Test", None, kind);
+        l.list(&Query { source: Source::Collection(id), ..Query::default() }).photos
+    };
+    assert_eq!(found(rule(Field::Sharpness, Test::AtLeast, "80")), photos[1..3]);
+    assert_eq!(found(rule(Field::ClosedEyes, Test::Is, "Yes")), photos[1..2]);
 }

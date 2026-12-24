@@ -4,6 +4,7 @@
 //! not part of the app: each is downloaded when its tool is first used, and only
 //! if the user agrees.
 
+mod assess;
 mod assistant;
 mod denoise;
 mod download;
@@ -17,6 +18,7 @@ mod saved;
 #[cfg(test)]
 mod scratch;
 
+pub use assess::{ASSESSMENT, Assessment, Face, assess, likeness};
 pub use assistant::{Assistant, Content, needed};
 pub use denoise::denoise;
 pub use find::skill;

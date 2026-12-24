@@ -109,6 +109,10 @@ pub struct Filter {
     pub compare: Compare,
     pub labels: BTreeSet<Label>,
     pub edited: Option<bool>,
+    /// Only photos with something wrong: those less sharp than this, and those
+    /// where somebody's eyes are closed.
+    pub soft_below: Option<u8>,
+    pub closed_eyes: bool,
     pub columns: BTreeMap<Column, BTreeSet<Value>>,
 }
 
@@ -126,7 +130,10 @@ impl Filter {
                 Compare::Exactly => photo.rating == self.stars,
                 Compare::AtMost => photo.rating <= self.stars,
             };
+            let fine = self.soft_below.is_none() && !self.closed_eyes;
+            let soft = self.soft_below.is_some_and(|b| file.sharp().is_some_and(|s| s < b));
             stars
+                && (fine || soft || self.closed_eyes && file.has_closed_eyes())
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
                 && self.edited.is_none_or(|e| e == (photo.look != 0))
@@ -153,11 +160,19 @@ pub enum SortBy {
     Name,
     Rating,
     Label,
+    Sharpness,
 }
 
 impl SortBy {
-    pub const ALL: [Self; 6] =
-        [Self::Taken, Self::Added, Self::Edited, Self::Name, Self::Rating, Self::Label];
+    pub const ALL: [Self; 7] = [
+        Self::Taken,
+        Self::Added,
+        Self::Edited,
+        Self::Name,
+        Self::Rating,
+        Self::Label,
+        Self::Sharpness,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -167,6 +182,7 @@ impl SortBy {
             Self::Name => "File name",
             Self::Rating => "Rating",
             Self::Label => "Colour label",
+            Self::Sharpness => "Sharpness",
         }
     }
 }
@@ -273,6 +289,7 @@ impl Library {
                 SortBy::Edited => photo.edited,
                 SortBy::Rating => photo.rating.into(),
                 SortBy::Label => photo.label as i64,
+                SortBy::Sharpness => file.sharp().map_or(-1, i64::from),
             }
         };
         let mut order: Vec<(i64, i64, usize)> = found

@@ -31,6 +31,34 @@ pub struct File {
     pub import: i64,
     /// Not where it should be. Only known while the app runs.
     pub missing: bool,
+    /// Only if somebody asked for it.
+    pub looked: Option<Arc<Looked>>,
+}
+
+/// What a look at the picture itself has found, to help with choosing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// Which way of judging it comes from. An older one is as good as none.
+    pub version: u8,
+    /// How sharp the subject is, from 0 to 100, if that could be told.
+    pub sharp: Option<u8>,
+    /// How many people the photo is about, and how many of them have their eyes
+    /// closed.
+    pub faces: u8,
+    pub closed: u8,
+    /// What it looks like in a few numbers, to compare it with others.
+    pub look: Box<[u8]>,
+}
+
+impl File {
+    /// How sharp it is, if that is known.
+    pub fn sharp(&self) -> Option<u8> {
+        self.looked.as_ref()?.sharp
+    }
+
+    pub fn has_closed_eyes(&self) -> bool {
+        self.looked.as_ref().is_some_and(|l| l.closed > 0)
+    }
 }
 
 /// What can be read from the file itself.
@@ -232,6 +260,8 @@ pub enum Write {
     Keyword(KeywordId, Option<Box<Keyword>>),
     /// Whether a stack is spread out.
     Stack(StackId, bool),
+    /// For the file with this content.
+    Looked(FileId, ContentId, Arc<Looked>),
     Setting(String, String),
     Edit(PhotoId, Box<(Edit, HistoryRecord)>),
     /// A virtual copy starts with the edit of the photo it was made from.
@@ -740,7 +770,8 @@ impl Library {
         let moved = || self.has_content(facts.content).filter(|f| f.missing).map(|f| f.id);
         if let Some(id) = here.or_else(moved) {
             let old = self.files.get(&id)?.clone();
-            let file = File { folder, name: name.into(), facts, missing: false, ..old };
+            let looked = old.looked.clone().filter(|_| old.facts.content == facts.content);
+            let file = File { folder, name: name.into(), facts, missing: false, looked, ..old };
             self.put_file(file);
             let versions = self.versions(id);
             let first = *versions.first()?;
@@ -751,7 +782,8 @@ impl Library {
         }
         let id = FileId(self.new_id());
         let (name, added) = (name.into(), time::now());
-        self.put_file(File { id, folder, name, facts, added, import, missing: false });
+        let (missing, looked) = (false, None);
+        self.put_file(File { id, folder, name, facts, added, import, missing, looked });
         let mut photo = Photo::new(PhotoId(self.new_id()), id);
         let notes = &arrival.notes;
         (photo.rating, photo.flag, photo.label) =
@@ -786,6 +818,17 @@ impl Library {
         }
         self.writes.push(Write::File(Box::new(file.clone())));
         self.load_file(file);
+    }
+
+    /// Keeps what a look at a file has found. That can be found again, so there is
+    /// nothing to undo.
+    pub fn set_looked(&mut self, id: FileId, looked: Looked) {
+        if let Some(file) = self.files.get_mut(&id) {
+            let looked = Arc::new(looked);
+            file.looked = Some(looked.clone());
+            self.writes.push(Write::Looked(id, file.facts.content, looked));
+            self.revision += 1;
+        }
     }
 
     /// Notes which files are where they should be.

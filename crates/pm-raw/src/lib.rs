@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use half::f16;
-use image::ImageFormat;
+use image::{DynamicImage, ImageFormat};
 use rawler::decoders::{Decoder, RawDecodeParams, WellKnownIFD};
 use rawler::dng::convert::{ConvertParams, convert_raw_source};
 use rawler::imgop::xyz::Illuminant;
@@ -159,6 +159,13 @@ pub struct Preview {
     pub rgba: Vec<u8>,
 }
 
+impl From<DynamicImage> for Preview {
+    fn from(image: DynamicImage) -> Self {
+        let rgba = image.into_rgba8();
+        Self { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+    }
+}
+
 /// An opened photo. Opening is cheap; decoding happens on request.
 pub struct PhotoFile(Inside);
 
@@ -206,7 +213,18 @@ impl PhotoFile {
     pub fn preview(&self) -> Result<Option<Preview>> {
         match &self.0 {
             Inside::Raw(file) => file.preview(),
-            Inside::Picture(picture) => guard(|| picture.preview()).map(Some),
+            Inside::Picture(picture) => guard(|| picture.preview(false)).map(Some),
+            #[cfg(feature = "libraw")]
+            Inside::Other(source, _) => libraw::preview(source.buf()),
+        }
+    }
+
+    /// The largest picture inside, which shows how sharp the photo is. It takes
+    /// several times longer than the preview.
+    pub fn largest_preview(&self) -> Result<Option<Preview>> {
+        match &self.0 {
+            Inside::Raw(file) => file.largest_preview(),
+            Inside::Picture(picture) => guard(|| picture.preview(true)).map(Some),
             #[cfg(feature = "libraw")]
             Inside::Other(source, _) => libraw::preview(source.buf()),
         }
@@ -272,10 +290,23 @@ impl RawFile {
             }
             Ok(self.decoder.preview_image(&self.source, &RawDecodeParams::default())?)
         })?;
-        Ok(image.map(|image| {
-            let rgba = image.into_rgba8();
-            Preview { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
-        }))
+        Ok(image.map(Preview::from))
+    }
+
+    fn largest_preview(&self) -> Result<Option<Preview>> {
+        let params = RawDecodeParams::default();
+        let size = |i: &DynamicImage| i.width().max(i.height());
+        // Which of them is the large one differs between makers.
+        let preview = guard(|| Ok(self.decoder.preview_image(&self.source, &params)?));
+        let is_large = |i: &DynamicImage| size(i) >= 4000;
+        if !matches!(&preview, Ok(Some(image)) if is_large(image)) {
+            let full = guard(|| Ok(self.decoder.full_image(&self.source, &params)?)).ok().flatten();
+            let known = preview.as_ref().ok().and_then(|p| p.as_ref()).map_or(0, size);
+            if let Some(full) = full.filter(|f| size(f) > known) {
+                return Ok(Some(full.into()));
+            }
+        }
+        Ok(preview?.map(Preview::from))
     }
 
     /// Clockwise quarter turns needed to show the preview upright.

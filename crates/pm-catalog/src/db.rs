@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use pm_edit::{History, HistoryRecord};
@@ -11,11 +12,11 @@ use crate::Edit;
 use crate::edit::EditRecord;
 use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 use crate::library::{
-    Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Photo, Words, Write,
+    Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo, Words, Write,
 };
 
 /// The layout below. Raise it, and add a step to `upgrade`, whenever it changes.
-const LAYOUT: i64 = 1;
+const LAYOUT: i64 = 2;
 
 const TABLES: &str = "
 CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL) STRICT;
@@ -55,6 +56,24 @@ CREATE TABLE open_stacks(id INTEGER PRIMARY KEY) STRICT;
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
 ";
 
+/// New in the second layout.
+const LOOKED: &str = "
+CREATE TABLE looked(
+    file INTEGER PRIMARY KEY, content BLOB NOT NULL, version INTEGER NOT NULL,
+    sharp INTEGER, faces INTEGER NOT NULL, closed INTEGER NOT NULL, look BLOB NOT NULL
+) STRICT;
+";
+
+/// Brings an older catalog up to date, or leaves it as it was if that fails.
+fn upgrade(connection: &Connection, from: i64) -> Result<()> {
+    let steps = [TABLES, LOOKED];
+    let steps = steps[from as usize..].concat();
+    connection
+        .execute_batch(&format!("BEGIN;{steps}PRAGMA user_version = {LAYOUT};COMMIT;"))
+        .inspect_err(|_| _ = connection.execute_batch("ROLLBACK"))
+        .context("the catalog could not be brought up to date")
+}
+
 /// Opens the catalog for writing, and brings its layout up to date.
 pub fn open(path: &Path) -> Result<Connection> {
     let connection = Connection::open(path)
@@ -68,11 +87,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let layout: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match layout {
-        0 => {
-            let text = format!("BEGIN;{TABLES}PRAGMA user_version = {LAYOUT};COMMIT;");
-            connection.execute_batch(&text)?;
-        }
         LAYOUT => {}
+        0..LAYOUT => upgrade(&connection, layout)?,
         _ => bail!("the catalog was made by a newer version of PhotoMagic"),
     }
     Ok(connection)
@@ -142,7 +158,25 @@ pub fn load(connection: &Connection) -> Result<Library> {
                 added: r.get(15)?,
                 import: r.get(16)?,
                 missing: false,
+                looked: None,
             });
+            Ok(())
+        },
+    )?;
+    each(
+        connection,
+        "SELECT file, version, sharp, faces, closed, look FROM looked
+            JOIN files ON files.id = looked.file AND files.content = looked.content",
+        |r| {
+            if let Some(file) = l.files.get_mut(&FileId(r.get(0)?)) {
+                file.looked = Some(Arc::new(Looked {
+                    version: r.get(1)?,
+                    sharp: r.get(2)?,
+                    faces: r.get(3)?,
+                    closed: r.get(4)?,
+                    look: r.get_ref(5)?.as_blob()?.into(),
+                }));
+            }
             Ok(())
         },
     )?;
@@ -341,6 +375,10 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
             run("INSERT OR IGNORE INTO open_stacks VALUES(?1)", params![id.0])
         }
         Write::Stack(id, false) => run("DELETE FROM open_stacks WHERE id = ?1", params![id.0]),
+        Write::Looked(id, content, l) => run(
+            "REPLACE INTO looked VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id.0, content.0, l.version, l.sharp, l.faces, l.closed, l.look],
+        ),
         Write::Setting(key, value) => {
             run("REPLACE INTO settings VALUES(?1, ?2)", params![key, value])
         }

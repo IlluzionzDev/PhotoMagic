@@ -27,6 +27,8 @@ pub enum Field {
     Aperture,
     Focal,
     Copy,
+    Sharpness,
+    ClosedEyes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +67,7 @@ const LABELS: [&str; 6] = ["Red", "Yellow", "Green", "Blue", "Purple", "None"];
 const YES_NO: [&str; 2] = ["Yes", "No"];
 
 impl Field {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Rating,
         Self::Flag,
         Self::Label,
@@ -82,6 +84,8 @@ impl Field {
         Self::Aperture,
         Self::Focal,
         Self::Copy,
+        Self::Sharpness,
+        Self::ClosedEyes,
     ];
 
     pub fn label(self) -> &'static str {
@@ -102,18 +106,20 @@ impl Field {
             Self::Aperture => "Aperture",
             Self::Focal => "Focal length",
             Self::Copy => "Virtual copy",
+            Self::Sharpness => "Sharpness",
+            Self::ClosedEyes => "Eyes closed",
         }
     }
 
     pub fn tests(self) -> &'static [Test] {
         use Test as T;
         match self {
-            Self::Rating | Self::Iso | Self::Aperture | Self::Focal => {
+            Self::Rating | Self::Iso | Self::Aperture | Self::Focal | Self::Sharpness => {
                 &[T::AtLeast, T::AtMost, T::Is, T::IsNot]
             }
             Self::Flag | Self::Label => &[T::Is, T::IsNot],
             Self::Taken | Self::Added => &[T::InLast, T::Is, T::AtLeast, T::AtMost],
-            Self::Edited | Self::Copy => &[T::Is],
+            Self::Edited | Self::Copy | Self::ClosedEyes => &[T::Is],
             _ => &[T::Contains, T::Lacks, T::Is],
         }
     }
@@ -123,7 +129,7 @@ impl Field {
         match self {
             Self::Flag => &FLAGS,
             Self::Label => &LABELS,
-            Self::Edited | Self::Copy => &YES_NO,
+            Self::Edited | Self::Copy | Self::ClosedEyes => &YES_NO,
             Self::Rating => &["0", "1", "2", "3", "4", "5"],
             _ => &[],
         }
@@ -134,6 +140,7 @@ impl Field {
         let value = match self {
             Self::Rating => "3",
             Self::Taken | Self::Added => "30",
+            Self::Sharpness => "60",
             _ => self.choices().first().copied().unwrap_or(""),
         };
         Rule { field: self, test: self.tests()[0], value: value.into() }
@@ -199,7 +206,7 @@ impl Rule {
             return None;
         }
         Some(match field {
-            Field::Rating | Field::Iso | Field::Aperture | Field::Focal => {
+            Field::Rating | Field::Iso | Field::Aperture | Field::Focal | Field::Sharpness => {
                 Check::Number(field, test, number(&value)?)
             }
             Field::Flag => {
@@ -207,7 +214,7 @@ impl Rule {
                 Check::Flag([Flag::Picked, Flag::None, Flag::Rejected][at], wanted)
             }
             Field::Label => Check::Label(Label::named(&value)?, wanted),
-            Field::Edited | Field::Copy => Check::Is(field, value == "yes"),
+            Field::Edited | Field::Copy | Field::ClosedEyes => Check::Is(field, value == "yes"),
             Field::Taken | Field::Added => {
                 let (start, end) = match test {
                     Test::InLast => {
@@ -255,6 +262,7 @@ impl Check {
                     Field::Rating => Some(f64::from(photo.rating)),
                     Field::Iso => file.facts.iso.map(f64::from),
                     Field::Aperture => file.facts.aperture.map(f64::from),
+                    Field::Sharpness => file.sharp().map(f64::from),
                     _ => file.facts.focal.map(f64::from),
                 };
                 let Some(have) = have else { return *test == Test::IsNot };
@@ -278,6 +286,7 @@ impl Check {
                 (*start..*end).contains(&have)
             }
             Self::Is(Field::Edited, wanted) => (photo.look != 0) == *wanted,
+            Self::Is(Field::ClosedEyes, wanted) => file.has_closed_eyes() == *wanted,
             Self::Is(_, wanted) => (photo.copy > 0) == *wanted,
             Self::Words(field, test, value) => {
                 let lower;

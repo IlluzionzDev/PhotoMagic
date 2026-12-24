@@ -60,6 +60,8 @@ pm presets <file or folder>...      show what Lightroom presets would bring, wit
 pm models                           list the models that AI tools need, and which are here
 pm models download <name>...        or all. They stay on this computer, as do your photos
 pm models delete <name>...
+pm assess <raw>...                  how sharp photos are, whose eyes are closed, and how
+                                    much each looks like the one before
 pm check <raw>...                   confirm that exports match the screen
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed";
 
@@ -79,6 +81,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["models", what @ ("download" | "delete"), _, ..] => change_models(what, &args[2..]),
+        ["assess", _, ..] => assess(&paths(1)),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
@@ -141,6 +144,31 @@ fn change_models(what: &str, names: &[String]) -> Result<()> {
         models.fetch(skill, &report).with_context(|| format!("cannot download {title}"))?;
         println!("{title} is here");
     }
+    Ok(())
+}
+
+/// Tells how good photos are, and how much each looks like the one before.
+fn assess(files: &[PathBuf]) -> Result<()> {
+    let assistant = assistant()?;
+    println!("sharp  faces  closed  like the last  file");
+    let start = Instant::now();
+    let mut last: Option<Vec<u8>> = None;
+    for path in files {
+        let file = PhotoFile::open(path)?;
+        let picture = file.largest_preview()?.context("there is no picture inside")?;
+        let size = file.size()?;
+        let turns = file.quarter_turns();
+        let long_side = size.0.max(size.1);
+        let found = pm_ai::assess(&assistant.runtime, &picture, turns, long_side, &|_| Ok(()))?;
+        let sharp = found.sharp.map_or("-".into(), |s| s.to_string());
+        let like = last.map_or(0.0, |l| pm_ai::likeness(&l, &found.look));
+        let (faces, closed) = (found.faces.len(), found.closed());
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        println!("{sharp:>5}  {faces:>5}  {closed:>6}  {like:>13.2}  {name}");
+        last = Some(found.look);
+    }
+    let each = start.elapsed().as_millis() as usize / files.len().max(1);
+    println!("{} photos, {each} ms each", files.len());
     Ok(())
 }
 
