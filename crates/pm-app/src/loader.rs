@@ -320,7 +320,7 @@ impl Tools {
         if !wanted() {
             return Ok(None);
         }
-        let photo = Box::new(self.develop.load(&raw));
+        let photo = Box::new(self.develop.load_patiently(&raw));
         trace("sent to GPU");
         let millis = start.elapsed().as_secs_f32() * 1000.0;
         Ok(Some(Loaded::Photo { file, photo, smart, millis }))
@@ -481,7 +481,7 @@ impl Tools {
             Some(photo) => photo,
             None => {
                 let (raw, _) = open_either(&job.path, job.content, &self.smart)?;
-                self.develop.load(&raw)
+                self.develop.load_patiently(&raw)
             }
         };
         let still = renderer.small(&photo, &job.settings, LARGE, DisplaySpace::Srgb)?;

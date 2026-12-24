@@ -186,7 +186,8 @@ fn draw_all(renderer: &StillRenderer, job: Job, pool: &Pool, send: &SyncSender<D
     if outputs.iter().any(|o| o.options.format.is_drawn()) {
         photo = pool.run(|| {
             let raw = read()?;
-            let photo = renderer.develop.load_patiently(&raw);
+            let mut photo = renderer.develop.load_patiently(&raw);
+            renderer.develop.add_detail_patiently(&mut photo);
             (info, reduced) = (Arc::new(raw.info), raw.reduced > 1.0);
             Ok(Some(photo))
         });

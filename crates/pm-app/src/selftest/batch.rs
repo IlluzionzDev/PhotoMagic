@@ -143,7 +143,7 @@ fn edit_all(app: &mut App, count: usize) -> Result<()> {
 }
 
 fn expected(app: &App, out: &Path, count: usize) -> Result<Vec<Expected>> {
-    let model = app.model.borrow();
+    let mut model = app.model.borrow_mut();
     let photos = model.photos_of(ExportScope::SelectedPhotos);
     ensure!(photos.len() == count, "{} photos are selected", photos.len());
     let batch = model.export_batch(&photos, model.export_outputs());
@@ -155,7 +155,7 @@ fn expected(app: &App, out: &Path, count: usize) -> Result<Vec<Expected>> {
             ensure!(names.insert(name.to_lowercase()), "{name} would be made twice");
             Ok(Expected {
                 source: model.library.path(*id).context("a photo has no file")?,
-                settings: model.settings_of(*id),
+                settings: model.settings_for(*id).context("an edit cannot be read")?,
                 file: out.join(name),
                 size: model.exported_size(*id, &batch.outputs[0]),
             })

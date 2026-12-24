@@ -123,7 +123,7 @@ impl Photos {
     /// How a photo would look without any changes, or with automatic light, and
     /// the settings for that.
     fn picture(&self, raw: &RawPhoto, auto: bool, long_side: u32) -> Result<(Still, Settings)> {
-        let photo = self.develop.load(raw);
+        let photo = self.develop.load_patiently(raw);
         let mut settings = Settings::default();
         if auto {
             settings = photo.auto_light(&settings);

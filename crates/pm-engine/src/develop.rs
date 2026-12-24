@@ -159,14 +159,10 @@ impl Develop {
         self.prepare(raw, false)
     }
 
-    /// A photo in full resolution, for work in the background. Frames of the
-    /// window never have to wait long for this, but whoever calls it does.
+    /// The same for threads in the background. The window's frames never have to
+    /// wait long for this, but whoever calls it does.
     pub fn load_patiently(&self, raw: &RawPhoto) -> Photo {
-        let mut photo = self.prepare(raw, true);
-        let detail = self.new_detail((raw.width, raw.height));
-        self.fill_detail(&photo.source, &detail, true);
-        photo.detail = Some(detail);
-        photo
+        self.prepare(raw, true)
     }
 
     fn prepare(&self, raw: &RawPhoto, patient: bool) -> Photo {
@@ -302,6 +298,13 @@ impl Develop {
             .filter(|t| (t.width(), t.height()) == size)
             .unwrap_or_else(|| self.new_detail(size));
         self.fill_detail(&photo.source, &detail, false);
+        photo.detail = Some(detail);
+    }
+
+    /// The same for threads in the background: see [`Self::load_patiently`].
+    pub fn add_detail_patiently(&self, photo: &mut Photo) {
+        let detail = self.new_detail((photo.frame.width, photo.frame.height));
+        self.fill_detail(&photo.source, &detail, true);
         photo.detail = Some(detail);
     }
 
