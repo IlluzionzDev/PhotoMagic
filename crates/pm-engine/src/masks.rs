@@ -42,25 +42,30 @@ pub(crate) struct GpuPart {
 /// tint. See `local.wgsl`.
 type Added = [[f32; 4]; 5];
 
-/// The same for all masks. Four masks are together, each a column of five
-/// matrices.
+/// The same for all masks, arranged by adjustment: five groups of four, each
+/// with its value in four masks.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct Locals {
-    layers: [u32; 4],
+    layers: u32,
+    /// One bit for each adjustment that any mask makes. Most masks only make a
+    /// few, and reading the others for every pixel takes longer than adding them.
+    used: u32,
+    pad: [u32; 2],
     masks: [[[[f32; 4]; 4]; 5]; MOST_MASKS / 4],
 }
 
 impl Locals {
     fn set(&mut self, mask: usize, added: Added) {
-        for (matrix, column) in self.masks[mask / 4].iter_mut().zip(added) {
-            matrix[mask % 4] = column;
+        for (at, value) in added.into_iter().flatten().enumerate() {
+            self.masks[mask / 4][at / 4][at % 4][mask % 4] = value;
+            self.used |= u32::from(value != 0.0) << at;
         }
     }
 
     /// One number of every mask.
     fn each(&self, matrix: usize, row: usize) -> impl Iterator<Item = f32> {
-        self.masks.iter().flat_map(move |four| four[matrix]).map(move |mask| mask[row])
+        self.masks.iter().flat_map(move |four| four[matrix][row])
     }
 
     /// The texture of every mask, or nothing if none has any.
@@ -137,7 +142,7 @@ impl<'a> Plan<'a> {
             }
             plan.add(mask, half);
         }
-        plan.locals.layers[0] = plan.layers.len() as u32;
+        plan.locals.layers = plan.layers.len() as u32;
         plan
     }
 

@@ -2,7 +2,7 @@
 
 A fast, cross-platform RAW photo editor and library, written in Rust with GPU rendering. Edits never touch your original files.
 
-**Status: usable as an everyday editor.** You can import and organise RAW photos, find and rate them, edit them with every global adjustment you would expect, build and import presets, and export JPEGs that match the screen. Everything saves itself. There are no masks or healing tools yet. See [the plan](docs/PLAN.md) for what comes next.
+**Status: usable as an everyday editor.** You can import and organise RAW photos, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots, build and import presets, and export JPEGs that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
 
 ## Run it
 
@@ -35,6 +35,8 @@ Press Cmd+Shift+P to find any command, slider, preset or profile by typing part 
 | ↑ / ↓ | Change the selected slider. Shift makes bigger steps |
 | ; | Reset the selected slider |
 | R | Crop and straighten. Return finishes, Esc cancels, X swaps the shape |
+| Q | Heal, clone and red-eye |
+| Shift+W | Masks. K starts a brush, M a linear and Shift+M a radial gradient |
 | W | White balance picker: click something grey |
 | Cmd+U | Auto tone |
 | V | Black and white |
@@ -59,6 +61,29 @@ Press Cmd+Shift+P to find any command, slider, preset or profile by typing part 
 
 Double-click a slider to reset it, or click its number to type a value. Hold Option while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects. On Windows and Linux, use Ctrl instead of Cmd and Alt instead of Option.
 
+## Masks and healing
+
+A mask limits its own set of sliders to part of the photo. It is made of one or more shapes: a brush, a linear or radial gradient, a range of brightness or a range of colours. Each further shape is added, subtracted or intersected, so "this gradient, but only where the sky is bright" takes two.
+
+| Key | Action |
+|---|---|
+| K, M, Shift+M | New brush, linear or radial gradient |
+| Shift+Q, Shift+J | New luminance or colour range |
+| [ and ], or Option + scroll | Smaller or larger brush. With Shift, harder or softer |
+| Option while painting | Erase |
+| Shift while drawing | Straight strokes, level gradients and circles |
+| O, Shift+O | Show what the mask covers, and in which colour |
+| ' | Invert the mask |
+| H | Hide the handles |
+| Q | Heal: click a spot, or paint over something larger |
+| / | Take the repair from another place |
+| A | Show dust: faint spots stand out in black and white |
+| Delete | Delete the selected spot or shape |
+| Space + drag | Move the photo while a tool is open |
+| Return, Esc | Close the tool. Esc first calls off what you are doing |
+
+On macOS and Windows, pressing harder with a pen paints a mask more strongly. Hold Option while dragging the slider of a range or feather to see only the mask.
+
 ## Presets and profiles
 
 Rest the pointer on a preset to see it on your photo, and click to use it. The Amount slider then makes it weaker or stronger, from 0 to 200%. Click the star to give a preset one of the nine shortcuts.
@@ -72,7 +97,7 @@ Rest the pointer on a preset to see it on your photo, and click to use it. The A
 | `.dcp` | A camera profile |
 | `.json` | A preset made by PhotoMagic |
 
-After an import, PhotoMagic lists any setting it had to leave out. Masks inside presets are skipped until Phase 4.
+After an import, PhotoMagic lists any setting it had to leave out. Gradients, brushes and brightness ranges inside presets are kept. A mask that uses AI, depth or a colour range is left out.
 
 Your own presets are readable files in the `presets` folder, next to `edits` below. Each folder inside is a group, so you can copy, share or back them up as you like.
 

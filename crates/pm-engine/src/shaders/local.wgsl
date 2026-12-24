@@ -9,45 +9,51 @@ struct Local {
     tint: vec4f,        // a colour laid over it, as gains in stops
 }
 
-// Four masks at a time, one to a column. Multiplying by how much each of them
-// covers a pixel then adds them up.
-struct Four {
-    light: mat4x4f,
-    ends: mat4x4f,
-    colour: mat4x4f,
-    balance: mat4x4f,
-    tint: mat4x4f,
-}
-
 struct Locals {
-    layers: vec4u,
-    masks: array<Four, 8>,
+    layers: u32,
+    used: u32,          // one bit for each adjustment that any mask makes
+    pad: vec2u,
+    // For every four masks: their values for each adjustment, in the order above.
+    masks: array<array<vec4f, 20>, 8>,
 }
 
 @group(0) @binding(20) var<uniform> locals: Locals;
 @group(0) @binding(21) var covers: texture_2d_array<f32>;
 
+// One adjustment of four masks, by how much each of them covers the pixel.
+// Skipping what no mask uses saves reading it.
+fn one(layer: u32, at: u32, cover: vec4f) -> f32 {
+    if (locals.used & (1u << at)) == 0u { return 0.0; }
+    return dot(locals.masks[layer][at], cover);
+}
+
+fn four(layer: u32, at: u32, cover: vec4f) -> vec4f {
+    if (locals.used & (15u << at)) == 0u { return vec4f(0.0); }
+    return vec4f(one(layer, at, cover), one(layer, at + 1u, cover),
+        one(layer, at + 2u, cover), one(layer, at + 3u, cover));
+}
+
 fn local_at(id: vec2u) -> Local {
     var sum = Local();
-    for (var layer = 0u; layer < locals.layers.x; layer++) {
+    for (var layer = 0u; layer < locals.layers; layer++) {
         let cover = textureLoad(covers, id, layer, 0);
         if all(cover == vec4f(0.0)) { continue; }
-        sum.light += locals.masks[layer].light * cover;
-        sum.ends += locals.masks[layer].ends * cover;
-        sum.colour += locals.masks[layer].colour * cover;
-        sum.balance += locals.masks[layer].balance * cover;
-        sum.tint += locals.masks[layer].tint * cover;
+        sum.light += four(layer, 0u, cover);
+        sum.ends += four(layer, 4u, cover);
+        sum.colour += four(layer, 8u, cover);
+        sum.balance += four(layer, 12u, cover);
+        sum.tint += four(layer, 16u, cover);
     }
     return sum;
 }
 
 // Only noise reduction.
 fn local_noise(id: vec2u) -> f32 {
-    var sum = vec4f(0.0);
-    for (var layer = 0u; layer < locals.layers.x; layer++) {
-        sum += locals.masks[layer].colour * textureLoad(covers, id, layer, 0);
+    var sum = 0.0;
+    for (var layer = 0u; layer < locals.layers; layer++) {
+        sum += dot(locals.masks[layer][11], textureLoad(covers, id, layer, 0));
     }
-    return sum.w;
+    return sum;
 }
 
 fn cover_of(mask: u32, id: vec2u) -> f32 {
