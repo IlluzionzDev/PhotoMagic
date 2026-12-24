@@ -32,6 +32,12 @@ pub(super) struct Thumbs {
 }
 
 impl Thumbs {
+    /// Another app has changed this photo.
+    pub fn forget(&mut self, key: i64) {
+        self.grid.iter_mut().chain(&mut self.survey).for_each(|g| g.forget(key));
+        self.histograms.remove(&key);
+    }
+
     /// Asks for everything again, after something about it has changed.
     pub fn ask_again(&mut self) {
         self.requested.clear();

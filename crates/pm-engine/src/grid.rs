@@ -310,6 +310,13 @@ impl ThumbnailGrid {
         layer.is_some_and(|l| self.held[*l as usize].look == Some(look))
     }
 
+    /// The picture has changed. The old one stands in until there is another.
+    pub fn forget(&mut self, key: i64) {
+        if let Some(layer) = self.slots.layers.get(&key) {
+            self.held[*layer as usize].look = None;
+        }
+    }
+
     /// Stores a square RGBA thumbnail, replacing the one that has gone unseen
     /// the longest. The photo fills the square; `aspect` is its true width over
     /// height. Without a `look` it only stands in until the right one is ready.

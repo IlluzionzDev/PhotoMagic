@@ -1,6 +1,7 @@
 //! Ties the window, the engine and the interface together.
 
 mod actions;
+mod editors;
 mod exports;
 mod library;
 mod photos;
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use pm_catalog::{
-    Catalog, FileId, ImportEvent, OldEdits, Opened, PhotoId, PreviewCache, SmartPreviews,
+    Catalog, Facts, FileId, ImportEvent, OldEdits, Opened, PhotoId, PreviewCache, SmartPreviews,
     cache_folder,
 };
 use pm_edit::Settings;
@@ -58,6 +59,8 @@ enum Message {
     Loaded(Loaded),
     Exported(Outcome),
     Import(i64, ImportEvent),
+    /// Files that another app has written to.
+    Changed(Vec<(PathBuf, Facts)>),
     FolderRead(Box<library::FolderRead>),
     /// Folders of the library that are not there.
     FoldersChecked(Vec<PathBuf>),
@@ -163,6 +166,9 @@ pub struct App {
     proof_of: Option<ProofView>,
     exporter: Option<Exporter>,
     exports: Exports,
+    handed: Vec<editors::Handed>,
+    /// Files that other apps may be working on, as they were last seen.
+    watched: Vec<(PathBuf, (u64, i64))>,
     pub last_export: Option<PathBuf>,
     status: Option<Status>,
     data: PathBuf,
@@ -335,6 +341,8 @@ impl App {
             proof_of: None,
             exporter: None,
             exports: Exports::default(),
+            handed: Vec::new(),
+            watched: Vec::new(),
             last_export: None,
             status: None,
             data: start.data.clone(),
@@ -864,6 +872,7 @@ impl App {
                 Message::Loaded(loaded) => self.loaded(loaded),
                 Message::Exported(outcome) => self.exported(outcome),
                 Message::Import(id, event) => self.import_event(id, event),
+                Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),
                 Message::FoldersChecked(missing) => {
                     self.model.borrow_mut().folders_checked(missing);

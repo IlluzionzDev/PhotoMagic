@@ -76,6 +76,8 @@ pub enum Action {
     ShowInFolder(PathBuf),
     /// A folder is not where it was. Ask where it is now.
     FindFolder(PathBuf),
+    /// Open the chosen photos in the app that was chosen for that.
+    EditIn,
     MoveWindow,
     FullScreen,
     /// Make this spot of the corrected photo neutral grey.
@@ -165,6 +167,8 @@ pub enum ExportFile {
     ProofProfile,
     Logo,
     App,
+    /// What "Edit in Another App" opens.
+    Editor,
 }
 
 /// What presets may depend on.
@@ -389,6 +393,8 @@ pub struct Model {
     /// How much brighter than white the photo may be drawn, in stops.
     pub headroom: f32,
     pub without_hdr: bool,
+    /// The app that "Edit in Another App" opens.
+    pub editor: Option<PathBuf>,
     pub import: ImportScreen,
 
     pub actions: Vec<Action>,
@@ -504,6 +510,7 @@ impl Model {
             proofing: false,
             headroom: 0.0,
             without_hdr: false,
+            editor: None,
             import: ImportScreen::default(),
             actions: Vec::new(),
             scale: 1.0,

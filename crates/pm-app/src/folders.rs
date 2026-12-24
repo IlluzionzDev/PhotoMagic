@@ -33,7 +33,8 @@ pub fn name(path: &Path) -> String {
 /// Opens files in an app of the user's choice.
 pub fn open_in(app: &Path, files: &[PathBuf]) -> Result<()> {
     use std::process::Command;
-    let mut command = if cfg!(target_os = "macos") {
+    // Apps on a Mac are folders. Plain programs are started as anywhere else.
+    let mut command = if cfg!(target_os = "macos") && app.is_dir() {
         let mut command = Command::new("open");
         command.arg("-a").arg(app);
         command

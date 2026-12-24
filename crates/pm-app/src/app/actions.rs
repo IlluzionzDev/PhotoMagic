@@ -73,6 +73,7 @@ impl App {
                 }
             }
             Action::FindFolder(folder) => self.find_folder(&folder),
+            Action::EditIn => self.edit_in(),
             Action::ShowInFolder(path) => {
                 if let Err(e) = folders::reveal(&path) {
                     self.say(format!("{e:#}"), true);
@@ -206,7 +207,7 @@ impl App {
                 self.choose_export_folder();
             }
             Action::Export(scope) => self.export(scope),
-            Action::ExportPhoto(photo, batch) => self.export_photo(photo, &batch),
+            Action::ExportPhoto(photo, batch) => self.export_photo(photo, &batch, false),
             Action::ChooseExportFile(which) => self.choose_export_file(which),
             Action::ExportPresetsChanged => {
                 let saved = self.model.borrow().exports.save(&self.data);

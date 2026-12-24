@@ -35,6 +35,17 @@ fn files(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
+/// Shows where the system keeps its apps.
+fn apps(dialog: rfd::FileDialog) -> rfd::FileDialog {
+    if cfg!(target_os = "macos") {
+        dialog.set_directory("/Applications")
+    } else if cfg!(windows) {
+        dialog.add_filter("Programs", &["exe"])
+    } else {
+        dialog
+    }
+}
+
 impl App {
     pub(super) fn choose_export_folder(&mut self) -> bool {
         let start = {
@@ -58,13 +69,8 @@ impl App {
             ExportFile::Logo => dialog
                 .set_title("Picture for the watermark")
                 .add_filter("Pictures", &["png", "jpg", "jpeg", "tif", "tiff"]),
-            ExportFile::App if cfg!(target_os = "macos") => {
-                dialog.set_title("Open exported photos in").set_directory("/Applications")
-            }
-            ExportFile::App if cfg!(windows) => {
-                dialog.set_title("Open exported photos in").add_filter("Programs", &["exe"])
-            }
-            ExportFile::App => dialog.set_title("Open exported photos in"),
+            ExportFile::App => apps(dialog.set_title("Open exported photos in")),
+            ExportFile::Editor => apps(dialog.set_title("App to edit photos in")),
         };
         let chosen = dialog.pick_file();
         self.model.borrow_mut().export_file_chosen(which, chosen);
@@ -127,9 +133,7 @@ impl App {
         if photos.is_empty() || !self.ask_about_existing(&mut batch) {
             return;
         }
-        if !self.is_exporting() {
-            self.exports = Exports::default();
-        }
+        self.start_batch();
         {
             let mut model = self.model.borrow_mut();
             model.close_dialog();
@@ -138,7 +142,14 @@ impl App {
         self.save_session();
     }
 
-    pub(super) fn export_photo(&mut self, photo: PhotoId, batch: &ExportBatch) {
+    /// Starts counting afresh, unless there is still something to do.
+    pub(super) fn start_batch(&mut self) {
+        if !self.is_exporting() {
+            self.exports = Exports::default();
+        }
+    }
+
+    pub(super) fn export_photo(&mut self, photo: PhotoId, batch: &ExportBatch, first: bool) {
         let model = self.model.borrow();
         let Some(source) = model.library.path(photo) else { return };
         let Some(content) = model.library.file_of(photo).map(|f| f.facts.content) else { return };
@@ -174,16 +185,21 @@ impl App {
             let done = move |outcome| send(Message::Exported(outcome));
             Exporter::new(&self.gpu, self.develop.clone(), done)
         });
-        exporter.add(Job { source, read, settings, about, sidecar, outputs });
+        let job = Job { source, read, settings, about, sidecar, outputs };
+        if first { exporter.add_first(job) } else { exporter.add(job) }
     }
 
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
+        let handed = self.handed(&outcome.options);
         match outcome.result {
             Ok(Made::File(path)) => {
                 self.exports.reduced += usize::from(outcome.reduced);
-                // So that it is not taken for a new photo in the library.
-                self.model.borrow_mut().library.note_export(&path);
+                match handed {
+                    Some(photo) => self.add_made(&path, &[photo]),
+                    // So that it is not taken for a new photo in the library.
+                    None => self.model.borrow_mut().library.note_export(&path),
+                }
                 match &outcome.options.afterwards {
                     Afterwards::Nothing => {}
                     Afterwards::Show => self.exports.to_show = Some(path.clone()),

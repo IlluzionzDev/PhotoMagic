@@ -681,6 +681,10 @@ impl Model {
                 self.dialog = Some(Dialog::Export);
                 self.export_form += 1;
             }
+            C::EditIn if self.can_edit() => self.actions.push(Action::EditIn),
+            C::ChooseEditor => {
+                self.actions.push(Action::ChooseExportFile(super::ExportFile::Editor))
+            }
             C::ExportAgain => self.actions.push(Action::Export(ExportScope::Targets)),
 
             C::Undo => self.undo(),

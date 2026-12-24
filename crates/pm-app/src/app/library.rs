@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use pm_catalog::{
     ContentId, Edit, FolderId, Handling, ImportEvent, ImportJob, ImportPlan, Notes, PhotoId,
-    Reader, Source, Write, find_photos, time,
+    Reader, Source, Write, find_photos, size_and_time, time,
 };
 
 use super::{App, Message};
@@ -32,6 +32,8 @@ pub(super) struct FolderRead {
     folder: PathBuf,
     /// Nothing if the folder is not there.
     photos: Option<Vec<PathBuf>>,
+    /// The size and time of each.
+    stamps: Vec<(u64, i64)>,
     others: usize,
     /// Opened by the user, who expects to see everything in it.
     opened: bool,
@@ -97,14 +99,16 @@ impl App {
         std::thread::spawn(move || {
             let read = find_photos(&folder, &|| false).ok();
             let (photos, others) = read.map_or((None, 0), |(p, o)| (Some(p), o));
-            let read = FolderRead { folder, photos, others, opened };
+            let stamp = |p: &PathBuf| size_and_time(p).unwrap_or_default();
+            let stamps = photos.iter().flatten().map(stamp).collect();
+            let read = FolderRead { folder, photos, stamps, others, opened };
             send(Message::FolderRead(Box::new(read)));
         });
     }
 
     /// Adds what is new in a folder, and marks what is no longer there.
     pub(super) fn folder_read(&mut self, read: FolderRead) {
-        let FolderRead { folder, photos, others, opened } = read;
+        let FolderRead { folder, photos, stamps, others, opened } = read;
         self.reading.remove(&folder);
         let Some(photos) = photos else {
             let name = folders::name(&folder);
@@ -145,6 +149,11 @@ impl App {
             model.library.set_missing(found, false);
             model.library.set_missing(lost, true);
             model.shelf += 1;
+            let changed = photos.iter().zip(&stamps).filter(|(path, now)| {
+                let file = model.library.at(path).and_then(|id| model.library.file_of(id));
+                now.0 > 0 && file.is_some_and(|f| (f.facts.size, f.facts.modified) != **now)
+            });
+            self.read_again(changed.map(|(path, _)| path.clone()).collect());
             // What was taken out of the library stays out, unless its folder is
             // opened by hand.
             let library = &model.library;
@@ -172,8 +181,9 @@ impl App {
     }
 
     /// Looks whether the folders of the library are still where they were.
-    pub(super) fn check_folders(&mut self) {
+    pub fn check_folders(&mut self) {
         self.checked_at = Instant::now();
+        self.check_watched();
         let model = self.model.borrow();
         let known: Vec<PathBuf> = model.library.folders().map(|(_, p)| p.to_owned()).collect();
         let shown = match &model.query.source {
@@ -215,7 +225,7 @@ impl App {
 
     // Importing.
 
-    fn new_import(&mut self) -> i64 {
+    pub(super) fn new_import(&mut self) -> i64 {
         self.imports_made += 1;
         time::now() * 1000 + self.imports_made % 1000
     }

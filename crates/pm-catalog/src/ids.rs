@@ -8,6 +8,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::scan::is_finished;
+
 macro_rules! ids {
     ($($(#[$about:meta])* $name:ident),+ $(,)?) => {$(
         $(#[$about])*
@@ -37,15 +39,27 @@ pub struct ContentId(pub [u8; 16]);
 impl ContentId {
     /// Reads only the end of the file. That is sensor data, whose noise makes
     /// it unique, and other apps leave it alone when they change metadata.
+    ///
+    /// Finished pictures do change, anywhere in them, when other apps work on them.
+    /// Samples from all over the file show that.
     pub fn of(path: &Path) -> Result<Self> {
         const TAIL: u64 = 256 * 1024;
+        const SAMPLES: u64 = 256;
+        const SAMPLE: u64 = 1024;
         let read = || -> std::io::Result<Vec<u8>> {
             let mut file = File::open(path)?;
             let size = file.metadata()?.len();
+            let mut found = Vec::with_capacity((TAIL + SAMPLES * SAMPLE + 8) as usize);
+            if is_finished(path) && size > TAIL {
+                found.extend(size.to_le_bytes());
+                for i in 0..SAMPLES {
+                    file.seek(SeekFrom::Start((size - TAIL) * i / SAMPLES))?;
+                    file.by_ref().take(SAMPLE).read_to_end(&mut found)?;
+                }
+            }
             file.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
-            let mut tail = Vec::with_capacity(TAIL as usize);
-            file.take(TAIL).read_to_end(&mut tail)?;
-            Ok(tail)
+            file.take(TAIL).read_to_end(&mut found)?;
+            Ok(found)
         };
         let tail = read().with_context(|| format!("cannot read {}", path.display()))?;
         if tail.is_empty() {

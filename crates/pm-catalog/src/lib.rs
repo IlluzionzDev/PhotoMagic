@@ -40,6 +40,8 @@ pub use query::{
     Column, Compare, Filter, FolderRow, InStack, Listing, Query, Sort, SortBy, Source, Value,
 };
 pub use rules::{Field, Rule, Rules, Test};
-pub use scan::{FolderCheck, check_folder, facts_of, find_photos, is_finished, list_folders};
+pub use scan::{
+    FolderCheck, check_folder, facts_of, find_photos, is_finished, list_folders, size_and_time,
+};
 pub use smart::{SmartPreviews, open_either, smart_copy};
 pub use xmp::{Notes, sidecar_of};

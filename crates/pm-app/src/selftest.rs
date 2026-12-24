@@ -1054,6 +1054,7 @@ fn importing(app: &mut App, folder: &Path) -> Result<()> {
     println!("import: {here} photos copied, checked and listed in {time:.1} s");
     wait_until(app, "loading them", |app| app.blank_cells == 0)?;
     screenshot(app, folder, "45-imported")?;
+    elsewhere(app, folder, &copies)?;
     away(app, folder, &copies)?;
     app.model.borrow_mut().browse_source(source, None);
     settle(app)
@@ -1117,6 +1118,67 @@ fn folders(app: &mut App) -> Result<()> {
     ensure!(app.model.borrow().photos.len() == count, "coming back did not find the photos");
     println!("folders: {everything} photos in all, {count} in the folder");
     Ok(())
+}
+
+/// A copy for another app, and what that app does to it. `copies` are files that
+/// this test made itself.
+fn elsewhere(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<()> {
+    // It has to be a program that does nothing.
+    let Some(nothing) =
+        ["/usr/bin/true", "/bin/true"].map(Path::new).into_iter().find(|p| p.exists())
+    else {
+        return Ok(());
+    };
+    app.model.borrow_mut().editor = Some(nothing.into());
+    let (photo, before) = {
+        let model = app.model.borrow();
+        (model.current().context("no photo")?, model.photos.len())
+    };
+    let source = app.model.borrow().library.path(photo).context("no path")?;
+    ensure!(copies.contains(&source) && source.starts_with(folder), "this is not a copy");
+    let start = Instant::now();
+    command(app, Command::EditIn)?;
+    app.act()?;
+    wait_until(app, "making a copy for another app", |app| !app.is_exporting())?;
+    settle(app)?;
+    println!("another app: copy made in {:.0} ms", start.elapsed().as_secs_f64() * 1e3);
+    let (new, path) = {
+        let model = app.model.borrow();
+        let new = model.current().context("no photo")?;
+        ensure!(model.library.photo(new).is_some_and(|p| p.stack.is_some()), "it is in no stack");
+        (new, model.library.path(new).context("no path")?)
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    ensure!(new != photo && name.ends_with("-Edit.tif"), "the copy is not on top: {name}");
+    wait_until(app, "loading the copy", |app| app.blank_cells == 0)?;
+    screenshot(app, folder, "45b-copy-for-another-app")?;
+
+    // The other app turns everything around and saves.
+    image::open(&path)?.fliph().save(&path)?;
+    let old = app.model.borrow().library.file_of(new).context("no file")?.facts.content;
+    app.check_folders();
+    let content = |app: &App| app.model.borrow().library.file_of(new).map(|f| f.facts.content);
+    wait_until(app, "seeing the change", |app| content(app) != Some(old))?;
+    settle(app)?;
+    wait_until(app, "loading it again", |app| app.blank_cells == 0)?;
+    screenshot(app, folder, "45c-changed-by-another-app")?;
+
+    // Back to how it was, with a picture without changes, which goes as it is.
+    command(app, Command::EditIn)?;
+    app.act()?;
+    ensure!(!app.is_exporting(), "a finished picture was copied");
+    std::fs::remove_file(&path)?;
+    let mut model = app.model.borrow_mut();
+    model.library.unstack(&[new, photo]);
+    model.library.change(new, |p| p.removed = true);
+    model.relist();
+    ensure!(model.photos.len() == before, "the copy is still there");
+    if let Some(at) = model.photos.iter().position(|p| *p == photo) {
+        model.actions.push(crate::model::Action::Show(at));
+    }
+    drop(model);
+    app.act()?;
+    settle(app)
 }
 
 /// Sidecars next to photos, and working on a photo whose file is not there.

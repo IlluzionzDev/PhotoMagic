@@ -21,6 +21,7 @@ pub struct Session {
     pub photo: Option<PathBuf>,
     pub export: ExportOptions,
     pub proof: ProofView,
+    pub editor: Option<PathBuf>,
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
     pub view: Option<LibraryView>,
@@ -78,6 +79,7 @@ impl Session {
             photo: model.current().and_then(|id| model.library.path(id)),
             export: model.export.clone(),
             proof: model.proof.clone(),
+            editor: model.editor.clone(),
             panels: Some(Panels {
                 left: model.left_tab,
                 open: model.open_sections.clone(),
@@ -110,6 +112,7 @@ impl Session {
     pub fn restore(&self, model: &mut Model) {
         model.export = self.export.clone();
         model.proof = self.proof.clone();
+        model.editor = self.editor.clone();
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);
             (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);

@@ -256,6 +256,7 @@ impl Model {
                 ExportFile::Profile => self.export.space = ColourSpace::Profile(path),
                 ExportFile::ProofProfile => self.proof.space = ColourSpace::Profile(path),
                 ExportFile::App => self.export.afterwards = Afterwards::OpenIn(path),
+                ExportFile::Editor => self.editor = Some(path),
                 ExportFile::Logo => {
                     let mark = self.export.watermark.get_or_insert_default();
                     mark.kind = MarkKind::Image(path);

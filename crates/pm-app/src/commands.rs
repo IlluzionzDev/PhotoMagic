@@ -69,6 +69,8 @@ commands! {
     ImportPresets "File" "Import Presets and Profiles…" [];
     SmartPreviews "File" "Make Smart Previews" [];
     Settings "File" "Settings…" ["Cmd+,"];
+    EditIn "File" "Edit in Another App" ["Cmd+E"];
+    ChooseEditor "File" "Choose the App to Edit In…" [];
     Export "File" "Export…" ["Cmd+Shift+E"];
     ExportAgain "File" "Export with Last Settings" ["Cmd+Alt+Shift+E"];
 

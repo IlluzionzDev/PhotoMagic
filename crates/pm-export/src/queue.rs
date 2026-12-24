@@ -142,6 +142,12 @@ impl Exporter {
         Self { shared }
     }
 
+    /// Ahead of everything that is waiting.
+    pub fn add_first(&self, job: Job) {
+        self.shared.waiting().jobs.push_front(job);
+        self.shared.changed.notify_all();
+    }
+
     pub fn add(&self, job: Job) {
         self.shared.waiting().jobs.push_back(job);
         self.shared.changed.notify_all();

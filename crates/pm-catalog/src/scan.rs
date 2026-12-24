@@ -110,7 +110,8 @@ pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<PathBu
     Ok((photos, others))
 }
 
-pub(crate) fn size_and_time(path: &Path) -> std::io::Result<(u64, i64)> {
+/// How large a file is, and when it was last written, in seconds.
+pub fn size_and_time(path: &Path) -> std::io::Result<(u64, i64)> {
     let about = std::fs::metadata(path)?;
     let modified = about.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     Ok((about.len(), modified))
