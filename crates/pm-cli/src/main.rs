@@ -301,7 +301,18 @@ fn check(files: &[PathBuf]) -> Result<()> {
         renderer.develop.add_detail(&mut photo, None);
         let mut smart = develop.load(&smart_copy(&raw)?);
         develop.add_detail(&mut smart, None);
-        for settings in [Settings::default(), everything(photo.size(0))] {
+        let retouched = Settings {
+            masks: ten_masks(),
+            spots: sixty_spots(),
+            sharpen_amount: 40.0,
+            ..Default::default()
+        };
+        let all = [
+            ("unedited", Settings::default()),
+            ("edited", everything(photo.size(0))),
+            ("retouched", retouched),
+        ];
+        for (name, settings) in all {
             // Fitted to a window, and at 100%, where a smart preview is softer.
             let smart_at = |zoom| compare_smart(&gpu, develop, &photo, &smart, &settings, zoom);
             let ((colour, _), (_, detail)) = (smart_at(0.45)?, smart_at(1.0)?);
@@ -339,11 +350,10 @@ fn check(files: &[PathBuf]) -> Result<()> {
             let ok = exact <= 2 && average < 1.0 && p99 < 8.0 && colour < 1.0;
             bad += u32::from(!ok);
             println!(
-                "{} {} {:<8}  100%: within {exact}   fitted: average {average:.2}, 99% within \
+                "{} {} {name:<9}  100%: within {exact}   fitted: average {average:.2}, 99% within \
                  {p99:.1}   smart preview: average {colour:.2}, detail {:.0}%   (of 255)",
                 if ok { "ok  " } else { "MISS" },
                 path.file_name().unwrap_or_default().to_string_lossy(),
-                if settings == Settings::default() { "unedited" } else { "edited" },
                 detail * 100.0,
             );
         }
