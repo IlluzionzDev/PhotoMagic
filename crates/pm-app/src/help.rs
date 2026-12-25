@@ -66,7 +66,8 @@ fn named(name: &str, keymap: &Keymap) -> String {
 
 /// What others have made, as their licences ask for.
 const PARTS: [&str; 3] = [
-    "Photos are read with rawler by Daniel Vogelbacher, under the LGPL 2.1.",
+    "Photos are read with rawler by Daniel Vogelbacher, under the LGPL 2.1, and Canon's with \
+     a quicker decoder that is worked out from it, under the same licence.",
     "Lens corrections come from the Lensfun database, under CC BY-SA 3.0.",
     "AI tools run on ONNX Runtime by Microsoft, under the MIT licence. The models have \
      licences of their own: see File > AI Models.",

@@ -1,0 +1,13 @@
+[package]
+name = "pm-crx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Not MIT like the rest of PhotoMagic: this is worked out from the decoder in
+# rawler, which is under the LGPL 2.1, and so it keeps that licence.
+license = "LGPL-2.1"
+publish.workspace = true
+description = "A quick decoder for the lossless photos in Canon CR3 files"
+
+[dependencies]
+rayon.workspace = true

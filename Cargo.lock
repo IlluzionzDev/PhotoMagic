@@ -4505,6 +4505,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-crx"
+version = "0.9.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "pm-edit"
 version = "0.9.0"
 dependencies = [
@@ -4615,6 +4622,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "moxcms",
+ "pm-crx",
  "rawler",
  "rayon",
  "rsraw-sys",

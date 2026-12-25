@@ -21,6 +21,7 @@ half.workspace = true
 image.workspace = true
 kamadak-exif.workspace = true
 moxcms.workspace = true
+pm-crx.workspace = true
 rawler.workspace = true
 rayon.workspace = true
 rsraw-sys = { workspace = true, optional = true }

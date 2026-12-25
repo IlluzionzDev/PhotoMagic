@@ -15,6 +15,7 @@ repository = ""
 [workspace.dependencies]
 pm-ai = { path = "crates/pm-ai" }
 pm-catalog = { path = "crates/pm-catalog" }
+pm-crx = { path = "crates/pm-crx" }
 pm-edit = { path = "crates/pm-edit" }
 pm-engine = { path = "crates/pm-engine" }
 pm-export = { path = "crates/pm-export" }

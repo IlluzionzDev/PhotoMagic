@@ -1,8 +1,50 @@
-//! Finds the medium-size preview in Canon CR3 files.
+//! Finds the medium-size preview in Canon CR3 files, and decodes their photos
+//! the quick way.
 //!
 //! CR3 is an ISO media container. A top-level `uuid` box holds a `PRVW` box
 //! with a JPEG of about 1620×1080, far quicker to decode than the full-size
 //! one. Layout: <https://github.com/lclevy/canon_cr3>.
+
+use rawler::formats::bmff::Bmff;
+
+/// Whether this is one of Canon's CR3 files.
+pub fn is_canon(file: &[u8]) -> bool {
+    file.get(4..12) == Some(b"ftypcrx ")
+}
+
+/// The samples of a part of the sensor, decoded several times as quickly as
+/// rawler does it. `sensor` is the width and height of all of it, and `area` the
+/// part's left, top, width and height. `None` if this is no CR3 file, or one that
+/// only rawler reads: it gives the very same samples.
+pub fn samples(file: &[u8], sensor: (usize, usize), area: [usize; 4]) -> Option<Vec<u16>> {
+    if !is_canon(file) {
+        return None;
+    }
+    let boxes = Bmff::new_buf(file).ok()?;
+    let moov = &boxes.filebox.moov;
+    // The large photo, of the pictures that the file holds.
+    let listed = moov.cr3desc.as_ref()?.cctp.ccdts.iter().find(|c| c.image_type == 0)?;
+    let track = moov.traks.get(listed.trak_index.checked_sub(1)? as usize)?;
+    let table = &track.mdia.minf.stbl;
+    let (start, length) = table.get_sample_offset(1)?;
+    let stored = table.stsd.craw.as_ref()?.cmp1.as_ref()?;
+    if (stored.f_width as usize, stored.f_height as usize) != sensor {
+        return None;
+    }
+    let layout = pm_crx::Layout {
+        width: stored.f_width,
+        height: stored.f_height,
+        tile_width: stored.tile_width,
+        tile_height: stored.tile_height,
+        planes: stored.n_planes,
+        levels: stored.image_levels,
+        kind: stored.enc_type,
+        bits: stored.median_bits,
+        header: stored.mdat_hdr_size,
+    };
+    let data = file.get(start..start.checked_add(length)?)?;
+    pm_crx::decode(data, &layout, area)
+}
 
 const PREVIEW_UUID: [u8; 16] = [
     0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,

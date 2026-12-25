@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use half::f16;
 use pm_ai::{Assistant, Models, Skill};
 use pm_catalog::{
@@ -63,6 +63,7 @@ pm models delete <name>...
 pm assess <raw>...                  how sharp photos are, whose eyes are closed, and how
                                     much each looks like the one before
 pm check <raw>...                   confirm that exports match the screen
+pm check decoder <raw>...           confirm that the quick decoder reads what rawler reads
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed
 pm bench stages <raw>               how long each step of a frame takes on the graphics card
 pm bench regions <raw>              check that parts of a picture drawn on their own fit together
@@ -86,6 +87,7 @@ fn main() -> Result<()> {
         }
         ["models", what @ ("download" | "delete"), _, ..] => change_models(what, &args[2..]),
         ["assess", _, ..] => assess(&paths(1)),
+        ["check", "decoder", _, ..] => check_decoder(&paths(2)),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
@@ -569,6 +571,55 @@ fn compare_smart(
 ///   photo before or after editing it changes the finest texture.
 ///
 /// Also compares the photo with its smart preview.
+/// Decodes every file the quick way and by rawler alone. Both must give the same
+/// photo, down to the last sample.
+fn check_decoder(files: &[PathBuf]) -> Result<()> {
+    let (mut quick, mut differing) = (0, 0);
+    let mut times: [Vec<f64>; 2] = Default::default();
+    for path in files {
+        // So that neither way has to wait for the disk.
+        drop(std::fs::read(path));
+        let file = PhotoFile::open(path)?;
+        let timed = |careful: bool| {
+            let start = Instant::now();
+            let photo = if careful { file.decode_carefully() } else { file.decode() };
+            (photo, start.elapsed().as_secs_f64() * 1000.0)
+        };
+        let ((new, new_time), (old, old_time)) = (timed(false), timed(true));
+        let same = match (&new, &old) {
+            (Ok(new), Ok(old)) => {
+                let mosaic = |photo: &RawPhoto| match &photo.pixels {
+                    Pixels::Mosaic(m) => Some((m.samples.clone(), m.cfa, m.black, m.white)),
+                    _ => None,
+                };
+                let rest = |p: &RawPhoto| (p.width, p.height, p.wb, p.xyz_to_cam, p.quarter_turns);
+                mosaic(new).is_some() && mosaic(new) == mosaic(old) && rest(new) == rest(old)
+            }
+            (Err(new), Err(old)) => format!("{new:#}") == format!("{old:#}"),
+            _ => false,
+        };
+        if file.is_decoded_quickly() {
+            quick += 1;
+            times[0].push(new_time);
+            times[1].push(old_time);
+        }
+        if !same {
+            differing += 1;
+            println!("DIFFERENT {}", path.display());
+        }
+    }
+    for (name, times) in ["the quick decoder", "rawler alone"].iter().zip(&mut times) {
+        times.sort_by(f64::total_cmp);
+        if let Some(median) = times.get(times.len() / 2) {
+            println!("{name:<18} median {median:7.2} ms");
+        }
+    }
+    println!("{} files, {quick} of them decoded the quick way", files.len());
+    ensure!(differing == 0, "{differing} files come out differently");
+    println!("every file comes out the same both ways");
+    Ok(())
+}
+
 fn check(files: &[PathBuf]) -> Result<()> {
     let gpu = Gpu::headless()?;
     let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
@@ -1121,7 +1172,7 @@ fn region_error(file: &Path) -> Result<()> {
             println!("{name:<10} {zoom:>5} {reach:>6} {:>13.3} {:>21.3}", off[0], off[1]);
         }
     }
-    anyhow::ensure!(wrong == 0, "{wrong} parts differ from the whole");
+    ensure!(wrong == 0, "{wrong} parts differ from the whole");
     println!("every part is the same as in the whole");
     Ok(())
 }

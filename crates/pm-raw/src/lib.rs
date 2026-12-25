@@ -21,7 +21,7 @@ use rawler::RawlerError;
 use rawler::decoders::{Decoder, RawDecodeParams, WellKnownIFD};
 use rawler::dng::convert::{ConvertParams, convert_raw_source};
 use rawler::imgop::xyz::Illuminant;
-use rawler::rawimage::{RawImage, RawPhotometricInterpretation};
+use rawler::rawimage::{BlackLevel, RawImage, RawPhotometricInterpretation as Photometric};
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 
@@ -263,9 +263,27 @@ impl PhotoFile {
     }
 
     pub fn decode(&self) -> Result<RawPhoto> {
+        self.decode_by(true)
+    }
+
+    /// The same, with every sample decoded by rawler. Slower: for checking the
+    /// quick decoder against.
+    pub fn decode_carefully(&self) -> Result<RawPhoto> {
+        self.decode_by(false)
+    }
+
+    /// Whether the samples of this file are decoded the quick way.
+    pub fn is_decoded_quickly(&self) -> bool {
+        match &self.0 {
+            Inside::Raw(file) => file.quick(&RawDecodeParams::default()).is_some(),
+            _ => false,
+        }
+    }
+
+    fn decode_by(&self, quickly: bool) -> Result<RawPhoto> {
         match &self.0 {
             Inside::Raw(file) => {
-                let photo = file.decode();
+                let photo = file.decode(quickly);
                 // The camera may be known, but not this way of packing photos.
                 #[cfg(feature = "libraw")]
                 let photo = photo.or_else(|e| libraw::decode(file.source.buf()).map_err(|_| e));
@@ -374,14 +392,40 @@ impl RawFile {
         stops.ok().flatten().filter(|s| s.is_finite()).unwrap_or_default().clamp(-4.0, 16.0)
     }
 
-    fn decode(&self) -> Result<RawPhoto> {
-        let raw = reading(|| {
-            Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
-        })?;
+    fn decode(&self, quickly: bool) -> Result<RawPhoto> {
+        let params = RawDecodeParams::default();
+        let quick = if quickly { self.quick(&params) } else { None };
+        let (raw, samples) = match quick {
+            Some((raw, samples)) => (raw, Some(samples)),
+            None => {
+                let raw = reading(|| Ok(self.decoder.raw_image(&self.source, &params, false)?));
+                (raw?, None)
+            }
+        };
         // The decoder leaves `raw.orientation` unset, so take it from the metadata.
-        guard(|| {
-            convert(raw, self.brighter(), self.info().unwrap_or_default(), self.quarter_turns())
-        })
+        let (info, turns) = (self.info().unwrap_or_default(), self.quarter_turns());
+        guard(|| convert(raw, samples, self.brighter(), info, turns))
+    }
+
+    /// For Canon's files: what rawler knows about the photo without its samples,
+    /// and the samples of its usable area, decoded here several times as quickly.
+    /// `None` for all other files, and for those that only rawler reads.
+    fn quick(&self, params: &RawDecodeParams) -> Option<(RawImage, Vec<u16>)> {
+        let file = self.source.buf();
+        if !cr3::is_canon(file) {
+            return None;
+        }
+        let raw = reading(|| Ok(self.decoder.raw_image(&self.source, params, true)?)).ok()?;
+        // Without samples rawler cannot measure how dark black is, when the file
+        // does not say.
+        let told = raw.blacklevel != BlackLevel::default();
+        if !told || raw.cpp != 1 || !matches!(raw.photometric, Photometric::Cfa(_)) {
+            return None;
+        }
+        let Area { x, y, width, height } = Area::of(&raw).ok()?;
+        let sensor = (raw.width, raw.height);
+        let samples = guard(|| Ok(cr3::samples(file, sensor, [x, y, width, height])));
+        Some((raw, samples.ok()??))
     }
 }
 
@@ -460,24 +504,25 @@ fn shutter_text(seconds: f32) -> String {
     }
 }
 
-fn convert(raw: RawImage, brighter: f32, info: PhotoInfo, quarter_turns: u32) -> Result<RawPhoto> {
-    let (x, y, width, height) = match raw.crop_area.or(raw.active_area) {
-        Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
-        None => (0, 0, raw.width, raw.height),
-    };
-    if width < 16 || height < 16 || x + width > raw.width || y + height > raw.height {
-        bail!("the file reports an impossible image area");
-    }
-    let area = Area { x, y, width, height };
+/// `samples` are those of the usable area, if they were not decoded by rawler.
+fn convert(
+    raw: RawImage,
+    samples: Option<Vec<u16>>,
+    brighter: f32,
+    info: PhotoInfo,
+    quarter_turns: u32,
+) -> Result<RawPhoto> {
+    let area = Area::of(&raw)?;
+    let Area { width, height, .. } = area;
     let pixels = match &raw.photometric {
-        RawPhotometricInterpretation::Cfa(config) => {
+        Photometric::Cfa(config) => {
             let cfa = &config.cfa;
             if raw.cpp != 1 || cfa.width != 2 || cfa.height != 2 || !cfa.is_rgb() {
                 bail!("only 2×2 RGB Bayer sensors are supported so far");
             }
-            Pixels::Mosaic(mosaic(&raw, cfa, area)?)
+            Pixels::Mosaic(mosaic(&raw, samples, cfa, area)?)
         }
-        RawPhotometricInterpretation::LinearRaw if raw.cpp == 3 => light(&raw, brighter, area)?,
+        Photometric::LinearRaw if raw.cpp == 3 => light(&raw, brighter, area)?,
         _ => bail!("only photos in colour are supported so far"),
     };
 
@@ -519,17 +564,41 @@ struct Area {
     height: usize,
 }
 
-fn mosaic(raw: &RawImage, colours: &rawler::CFA, area: Area) -> Result<Mosaic> {
-    let Area { x, y, width, height } = area;
-    let source = raw.pixels_u16();
-    if source.len() < raw.width * raw.height {
-        bail!("the file ends before the image is complete");
+impl Area {
+    fn of(raw: &RawImage) -> Result<Self> {
+        let (x, y, width, height) = match raw.crop_area.or(raw.active_area) {
+            Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
+            None => (0, 0, raw.width, raw.height),
+        };
+        if width < 16 || height < 16 || x + width > raw.width || y + height > raw.height {
+            bail!("the file reports an impossible image area");
+        }
+        Ok(Self { x, y, width, height })
     }
-    let mut samples = vec![0u16; width * height];
-    samples.par_chunks_exact_mut(width).enumerate().for_each(|(row, out)| {
-        let start = (y + row) * raw.width + x;
-        out.copy_from_slice(&source[start..start + width]);
-    });
+}
+
+fn mosaic(
+    raw: &RawImage,
+    ready: Option<Vec<u16>>,
+    colours: &rawler::CFA,
+    area: Area,
+) -> Result<Mosaic> {
+    let Area { x, y, width, height } = area;
+    let samples = match ready {
+        Some(samples) => samples,
+        None => {
+            let source = raw.pixels_u16();
+            if source.len() < raw.width * raw.height {
+                bail!("the file ends before the image is complete");
+            }
+            let mut samples = vec![0u16; width * height];
+            samples.par_chunks_exact_mut(width).enumerate().for_each(|(row, out)| {
+                let start = (y + row) * raw.width + x;
+                out.copy_from_slice(&source[start..start + width]);
+            });
+            samples
+        }
+    };
 
     // Levels are stored per tile position on the full sensor. Cropping by an
     // odd amount moves the tile, so look them up through the crop offset.

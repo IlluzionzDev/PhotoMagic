@@ -195,7 +195,7 @@ A few cameras need LibRaw as a second decoder. It is C++, so it is left out unle
 PhotoMagic is [MIT licensed](LICENSE). Two dependencies have terms of their own that apply if you distribute a build:
 
 - [Slint](https://slint.dev), the interface toolkit, is used under its royalty-free licence, which asks for attribution.
-- [rawler](https://github.com/dnglab/dnglab), the RAW decoder, is LGPL-2.1.
+- [rawler](https://github.com/dnglab/dnglab), the RAW decoder, is LGPL-2.1. So is [`crates/pm-crx`](crates/pm-crx), a quicker decoder for Canon's lossless photos that is worked out from rawler's: it is the one part of this repository that is not MIT.
 
 Builds with `--features libraw` also contain [LibRaw](https://www.libraw.org), under the LGPL-2.1 or CDDL-1.0.
 

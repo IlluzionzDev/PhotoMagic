@@ -244,8 +244,10 @@ pub fn page(metadata: &Value) -> Result<String> {
          Attribution-ShareAlike 3.0</a>. It was joined into one file and compressed. No \
          measurements were changed.</p>\n\
          <h2>Reading RAW files</h2>\n<p>rawler, by Daniel Vogelbacher and others, is under the \
-         LGPL 2.1, which is further down. You may change it and build PhotoMagic with your own \
-         version: the source code of PhotoMagic has everything for that.</p>\n\
+         LGPL 2.1, which is further down. So is the part of PhotoMagic that decodes Canon's \
+         lossless photos, as it is worked out from rawler's. You may change both and build \
+         PhotoMagic with your own versions: the source code of PhotoMagic has everything for \
+         that.</p>\n\
          <h2>AI models</h2>\n<p>They are not part of the app but downloaded when you ask for \
          them. File &gt; AI Models names their makers and licences.</p>\n\
          <h2>ONNX Runtime {RUNTIME}</h2>\n<pre>{}</pre>\n\
