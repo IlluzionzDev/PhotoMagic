@@ -12,6 +12,7 @@ struct Params {
     vignette: vec4f,        // amount, midpoint, roundness, feather
     grain: vec4f,           // amount, size in output pixels, roughness, zoom
     overlay: vec4f,         // the colour and strength of a mask; 0 = white on black
+    ease: vec4f,            // how gently colours come inside the screen's primaries, 1 = do
     vignette_highlights: f32,
     show: u32,              // 1 = where sharpening applies, 2 = a mask on top
     width: u32,
@@ -273,7 +274,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if p.grain.x > 0.0 { rgb = grained(rgb, pixel); }
     rgb = clamp(rgb, vec3f(0.0), vec3f(p.peak));
     if (p.flags & 4u) != 0u {
-        rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(p.peak));
+        var light = p.look_to_display * decode(rgb);
+        if p.ease.w == 1.0 { light = eased_each(light, p.ease.xyz); }
+        rgb = clamp(encode(light), vec3f(0.0), vec3f(p.peak));
     }
     if p.show == 2u {
         let cover = cover_of(p.mask, px);

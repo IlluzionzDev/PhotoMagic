@@ -409,8 +409,8 @@ impl Stages {
         });
         let edges = gpu.shader("edges", &(repair + include_str!("shaders/edges.wgsl")));
         let noise = joined!("noise", "local", "changes", "noise");
-        let tone = joined!("tone", "local", "changes", "tone");
-        let effects = joined!("effects", "local", "effects");
+        let tone = joined!("tone", "local", "changes", "gamut", "tone");
+        let effects = joined!("effects", "local", "gamut", "effects");
         let sampler = |address_mode_u| {
             gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u,
@@ -580,7 +580,8 @@ struct ToneParams {
     shadow_tint: f32,
     probe: u32,
     headroom: f32,
-    pad: f32,
+    /// How gently colours come inside the look's primaries, or 0 to cut off.
+    ease: f32,
 }
 
 #[repr(C)]
@@ -596,6 +597,8 @@ struct EffectsParams {
     vignette: [f32; 4],
     grain: [f32; 4],
     overlay: [f32; 4],
+    /// How gently colours come inside the screen's primaries, and 1 to do so.
+    ease: [f32; 4],
     vignette_highlights: f32,
     show: u32,
     width: u32,
@@ -1759,7 +1762,9 @@ fn tone_params(scene: &Scene<'_>, look: &GpuLook) -> ToneParams {
         shadow_tint: unit(settings.calibrate_shadows),
         probe: u32::from(scene.show == Show::Probe),
         headroom: scene.headroom(),
-        pad: 0.0,
+        // Sliders can take a colour further out than any camera does. A
+        // finished picture keeps the colours it came with.
+        ease: if photo.is_mosaic() { color::ease_room(1.5) } else { 0.0 },
     }
 }
 
@@ -1826,11 +1831,14 @@ fn effects_params(
         flags |= CONVERT;
     }
     let blank = if *show == Show::WholePhoto { [0.0; 4] } else { [1.0; 4] };
+    let look_to_display =
+        color::mul(&space.work_to_display(), &color::invert(&color::work_to_p3()));
+    // A finished picture keeps the colours it came with, up to the very edge.
+    let [r, g, b] = color::reach(&look_to_display).map(color::ease_room);
+    let ease = [r, g, b, if photo.is_mosaic() { 1.0 } else { 0.0 }];
     EffectsParams {
-        look_to_display: to_gpu(&color::mul(
-            &space.work_to_display(),
-            &color::invert(&color::work_to_p3()),
-        )),
+        look_to_display: to_gpu(&look_to_display),
+        ease,
         luma: vec4(color::p3_luma()),
         area: placement.bounds(),
         blank,

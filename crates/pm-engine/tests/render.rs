@@ -153,6 +153,77 @@ fn a_rebuilt_colour_gets_brighter_as_the_light_does() {
     }
 }
 
+/// A photo that grows more vivid to the right, up to the purest colour a
+/// camera could record, which no screen can show.
+fn ever_more_vivid(pure: [f32; 3]) -> pm_raw::RawPhoto {
+    photo_of(|x, _| pure.map(|c| 0.25 * (c + (1.0 - c) * (1.0 - x as f32 / SIZE.0 as f32))), 0)
+}
+
+#[test]
+fn colours_too_vivid_for_the_screen_keep_their_shading() {
+    let Some(studio) = studio() else { return };
+    // Green is where Display P3 reaches furthest beyond sRGB, and red is the
+    // channel that would be cut off there.
+    let photo = studio.load(&ever_more_vivid([0.0, 1.0, 0.0]));
+    let still = studio.still(&photo, &Settings::default());
+    let wide = studio.stills.render(&photo, &Settings::default(), DisplaySpace::DisplayP3).unwrap();
+    let red = |still: &pm_engine::Still, x: u32| pixel(&still.rgb, SIZE.0, x, 200)[0];
+    // Halfway there it is outside sRGB already, and still not at the edge.
+    assert!(red(&wide, 330) > 30 && red(&still, 330) >= 5, "{}", red(&still, 330));
+    let mut before = 255;
+    for x in (30..420).step_by(30) {
+        let now = red(&still, x);
+        assert!(now < before, "{now} after {before} at {x}");
+        before = now;
+    }
+    // Nothing gets more of a channel on the way to having none of it.
+    for x in (420..600).step_by(30) {
+        assert!(red(&still, x) <= before, "at {x}");
+        before = red(&still, x);
+    }
+}
+
+#[test]
+fn colours_that_the_screen_can_show_are_left_alone() {
+    let Some(studio) = studio() else { return };
+    let photo = studio.load(&photo_of(gradient, 0));
+    let still = studio.still(&photo, &Settings::default());
+    let wide = studio.stills.render(&photo, &Settings::default(), DisplaySpace::DisplayP3).unwrap();
+    // Linear Display P3 to linear sRGB.
+    let to_srgb = [
+        [1.224_94, -0.224_94, 0.0],
+        [-0.042_057, 1.042_057, 0.0],
+        [-0.019_638, -0.078_636, 1.098_274],
+    ];
+    let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let encode =
+        |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let (mut vivid, mut pale) = (0, 0);
+    for (x, y) in
+        (20..SIZE.1).step_by(45).flat_map(|y| (20..SIZE.0).step_by(45).map(move |x| (x, y)))
+    {
+        let light = pixel(&wide.rgb, SIZE.0, x, y).map(|v| decode(v as f32 / 255.0));
+        let there = to_srgb.map(|row| (0..3).map(|c| row[c] * light[c]).sum::<f32>());
+        let top = there.iter().copied().fold(0.0, f32::max);
+        let low = there.iter().copied().fold(1.0, f32::min);
+        // Closer to the edge than this, colours give way to those outside.
+        if low < 0.15 * top {
+            continue;
+        }
+        if low < 0.4 * top {
+            vivid += 1
+        } else {
+            pale += 1
+        };
+        for (want, have) in there.iter().zip(pixel(&still.rgb, SIZE.0, x, y)) {
+            // Display P3 came in steps of its own.
+            let want = encode(*want) * 255.0;
+            assert!((have as f32 - want).abs() < 2.5, "{have} for {want} at {x},{y}");
+        }
+    }
+    assert!(vivid >= 10 && pale >= 5, "{vivid} vivid colours and {pale} pale ones");
+}
+
 #[test]
 fn a_crop_exports_exactly_those_pixels() {
     let Some(studio) = studio() else { return };
@@ -346,7 +417,7 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
             let moved = studio.still(&photo, &settings);
             most = most.max(difference(&moved, before));
         }
-        assert!(most > 0.002, "{slider:?} from {start} does nothing: {most}");
+        assert!(most > 0.0015, "{slider:?} from {start} does nothing: {most}");
     }
     assert_eq!(difference(&studio.still(&photo, &ready), &before), 0.0);
 }

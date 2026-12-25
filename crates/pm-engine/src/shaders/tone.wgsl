@@ -33,7 +33,7 @@ struct Params {
     shadow_tint: f32,
     probe: u32,             // 1 = report the colour for picking instead
     headroom: f32,          // stops above white that highlights may reach
-    pad: f32,
+    ease: f32,              // how gently colours come inside the look's primaries, or 0
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -355,11 +355,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     if p.profile.w == 1.0 {
         rgb = p.work_to_look * camera_tone(rgb * exp2(ends.x), contrast);
+        if p.ease > 0.0 { rgb = eased(rgb, p.ease); }
     } else {
         // A film-like shoulder.
         let power = BASE_CONTRAST * contrast;
         let white = shoulder(vec3f(exp2(BASE_EXPOSURE + HEADROOM - ends.x)), power).x;
-        rgb = shoulder(p.work_to_look * rgb, power) / white;
+        rgb = p.work_to_look * rgb;
+        if p.ease > 0.0 { rgb = eased(rgb, p.ease); }
+        rgb = shoulder(rgb, power) / white;
     }
     rgb = encode(clamp(rgb, vec3f(0.0), vec3f(1.0)));
     rgb += ends.y * 0.12 * (1.0 - rgb) * (1.0 - rgb) * (1.0 - rgb);

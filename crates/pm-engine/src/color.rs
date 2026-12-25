@@ -223,6 +223,59 @@ pub fn light_to_gains(xyz_to_cam: &[[f32; 3]; 3], light: WhiteBalance) -> [f32; 
     neutral.map(|v| (neutral[1] / v) as f32)
 }
 
+/// How far from grey a colour is before it is eased towards it: 1 is the edge
+/// of what the primaries can show. As in `gamut.wgsl`.
+pub(crate) const EASE_FROM: f64 = 0.9;
+
+/// How far from grey the most saturated colours of one set of primaries lie in
+/// another, for each of its channels. `m` takes the first to the second, both
+/// linear. More than 1 is outside.
+pub(crate) fn reach(m: &Mat3) -> [f64; 3] {
+    let corners = [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [0, 1, 1], [1, 0, 1]];
+    let mut reach = [0.0f64; 3];
+    for corner in corners {
+        let there = apply(m, corner.map(f64::from));
+        let top = there.iter().copied().fold(f64::MIN, f64::max);
+        for c in 0..3 {
+            reach[c] = reach[c].max((top - there[c]) / top);
+        }
+    }
+    reach
+}
+
+/// How gently the curve of `gamut.wgsl` bends for a colour that is `limit`
+/// from grey to land exactly on the edge. Where nothing is outside, so gently
+/// that nothing moves.
+pub(crate) fn ease_room(limit: f64) -> f32 {
+    if limit < 1.0005 {
+        return 1e6;
+    }
+    ((limit - EASE_FROM) * (1.0 - EASE_FROM) / (limit - 1.0)) as f32
+}
+
+/// What `gamut.wgsl` does, to check it against.
+#[cfg(test)]
+pub(crate) fn eased(rgb: [f64; 3], room: [f32; 3]) -> [f64; 3] {
+    let top = rgb.iter().copied().fold(f64::MIN, f64::max);
+    let low = rgb.iter().copied().fold(f64::MAX, f64::min);
+    if low >= (1.0 - EASE_FROM) * top {
+        return rgb;
+    }
+    if top <= 0.0 {
+        return [0.0; 3];
+    }
+    let most = (top - low) / top;
+    let share = rgb.map(|c| {
+        let t = (((top - c) / top / most - 0.9) / 0.1).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    });
+    let gently =
+        (0..3).map(|c| share[c] * f64::from(room[c])).sum::<f64>() / share.iter().sum::<f64>();
+    let over = most - EASE_FROM;
+    let near = (EASE_FROM + over / (1.0 + over / gently)).min(1.0);
+    rgb.map(|c| top - (top - c) * (near / most))
+}
+
 /// Contribution of each working-space channel to luminance.
 pub fn work_luma() -> [f64; 3] {
     work_to_xyz_d65()[1]
@@ -329,6 +382,64 @@ mod tests {
         // More tint means more magenta, so less green next to red and blue.
         let magenta = light_to_gains(&CANON, WhiteBalance { kelvin: 5000.0, tint: 50.0 });
         assert!(magenta[0] > at(5000.0)[0]);
+    }
+
+    #[test]
+    fn display_p3_reaches_past_srgb_where_it_should() {
+        // Its green is far more vivid, its red a little, and its blue is the same.
+        let [r, g, b] = reach(&mul(&work_to_srgb(), &invert(&work_to_p3())));
+        assert!((r - 1.2157).abs() < 2e-3 && (g - 1.0343).abs() < 2e-3, "{r} {g}");
+        assert!((b - 1.0983).abs() < 2e-3, "{b}");
+        // Nothing of sRGB is outside Display P3. They share their blue.
+        assert!(reach(&srgb_to_p3()).iter().all(|reach| *reach < 1.0 + 1e-9));
+    }
+
+    #[test]
+    fn colours_are_eased_to_the_edge_and_no_further() {
+        for limit in [1.03, 1.2, 1.5] {
+            let room = [ease_room(limit); 3];
+            // One channel as far below the brightest as `away` says.
+            let low = |away: f64| eased([1.0, 0.5, 1.0 - away], room)[2];
+            // Up to where it begins nothing moves, and there it has no kink.
+            assert_eq!(low(0.5), 0.5);
+            assert_eq!(low(EASE_FROM - 0.01), 1.0 - (EASE_FROM - 0.01));
+            let slope = (low(EASE_FROM) - low(EASE_FROM + 1e-4)) / 1e-4;
+            assert!((slope - 1.0).abs() < 0.01, "{slope} at {limit}");
+            // The furthest there is lands on the edge, and all before it inside.
+            assert!(low(limit).abs() < 1e-6, "{} at {limit}", low(limit));
+            let mut before = 1.0;
+            for step in 0..=100 {
+                let now = low(limit * f64::from(step) / 100.0);
+                assert!(now <= before && now >= -1e-9, "{now} after {before} at {limit}");
+                before = now;
+            }
+        }
+        // Where nothing can be outside, nothing moves.
+        close(eased([1.0, 0.02, 0.3], [ease_room(0.98); 3]), [1.0, 0.02, 0.3], 1e-7);
+    }
+
+    #[test]
+    fn a_colour_keeps_its_hue_on_the_way_in() {
+        // How far the middle channel is on the way from the lowest to the highest.
+        let hue = |[r, g, b]: [f64; 3]| (b - g) / (r - g);
+        let room = [ease_room(1.2), ease_room(1.03), ease_room(1.1)];
+        for colour in [[1.0, 0.03, 0.4], [1.0, -0.1, 0.2], [1.0, -0.9, 0.2], [0.5, -3.0, 0.1]] {
+            let [r, g, b] = eased(colour, room);
+            assert!(r == colour[0] && g >= -1e-12 && g < 0.1 * r, "{colour:?} to {r} {g} {b}");
+            assert!((hue([r, g, b]) - hue(colour)).abs() < 1e-9, "{colour:?} to {r} {g} {b}");
+        }
+        // Black and less stay black.
+        assert_eq!(eased([-0.1, -0.2, 0.0], room), [0.0; 3]);
+    }
+
+    #[test]
+    fn two_channels_as_low_as_each_other_do_not_take_turns() {
+        // Around the colours whose two lowest channels are equal, the room of
+        // either would do: the result must not jump from one to the other.
+        let room = [ease_room(1.2), ease_room(1.03), ease_room(1.1)];
+        let at = |tilt: f64| eased([0.02 + tilt, 0.02 - tilt, 1.0], room);
+        let (one, other) = (at(1e-5), at(-1e-5));
+        assert!((0..3).all(|c| (one[c] - other[c]).abs() < 1e-4), "{one:?} {other:?}");
     }
 
     #[test]
