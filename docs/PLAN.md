@@ -339,7 +339,7 @@ All run locally. Models download the first time a feature is used, and the app i
 
 | Feature | Approach | Chosen in Phase 6 |
 |---|---|---|
-| Subject and background masks | Segmentation, refined at edges | IS-Net |
+| Subject and background masks | Segmentation, refined at edges | D-FINE and MediaPipe find things and people, SAM 2.1 cuts them out |
 | Click or box to select an object | Promptable segmentation | SAM 2.1 tiny |
 | Sky and people masks | Dedicated segmentation models | A U²-Net for skies; D-FINE and MediaPipe for people |
 | Depth range mask, lens blur | Depth estimation | Depth Anything V2 Small |

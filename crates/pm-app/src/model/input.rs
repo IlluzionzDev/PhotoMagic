@@ -433,7 +433,7 @@ impl Model {
         self.dirty = true;
     }
 
-    fn go_to(&mut self, index: usize) {
+    pub fn go_to(&mut self, index: usize) {
         if index < self.photos.len() && index != self.index {
             self.actions.push(Action::Show(index));
         }

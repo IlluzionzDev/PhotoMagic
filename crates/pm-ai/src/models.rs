@@ -108,7 +108,7 @@ static ALL: [Model; 7] = [
     Model {
         skill: Skill::People,
         title: "People",
-        about: "finds people, and their skin, hair and clothes. Subject masks need it too",
+        about: "finds people, their skin, hair and clothes, and subjects",
         by: "D-FINE by Yansong Peng and others, and MediaPipe by Google",
         licence: "Apache-2.0",
         home: "https://github.com/Peterande/D-FINE",
@@ -132,7 +132,7 @@ static ALL: [Model; 7] = [
     Model {
         skill: Skill::Objects,
         title: "Objects",
-        about: "selects whatever you point at. Subject masks need it too",
+        about: "selects whatever you point at, and subjects",
         by: "Segment Anything 2.1 (tiny) by Meta",
         licence: "Apache-2.0",
         home: "https://github.com/facebookresearch/sam2",

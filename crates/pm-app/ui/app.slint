@@ -28,6 +28,7 @@ export struct TileLabel { name: string, x: length, y: length, width: length }
 // The middle of the window. The engine draws the photo underneath.
 export global Stage {
     in property <string> message;
+    in property <bool> is-over-photo;
     in property <int> pointer;
     in property <bool> cropping;
     in property <Frame> crop-frame;
@@ -128,13 +129,20 @@ component PhotoArea inherits Rectangle {
             accept
         }
     }
-    if Stage.message != "": Text {
-        text: Stage.message;
-        width: 80%;
-        color: Theme.quiet;
-        font-size: 14px;
-        wrap: word-wrap;
-        horizontal-alignment: center;
+    if Stage.message != "": Rectangle {
+        width: min(parent.width * 80%, words.preferred-width + 32px);
+        height: words.preferred-height + 20px;
+        border-radius: 6px;
+        // The camera's own picture may be behind it.
+        background: Stage.is-over-photo ? Theme.panel : transparent;
+        words := Text {
+            text: Stage.message;
+            width: parent.width - 32px;
+            color: Stage.is-over-photo ? Theme.text : Theme.quiet;
+            font-size: 14px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
     }
 }
 

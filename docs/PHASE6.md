@@ -67,7 +67,7 @@ Nothing here is part of PhotoMagic. Users download the models from where their m
 | Tool | Model | Licence | Trained on |
 |---|---|---|---|
 | Denoise | [TreeNet](https://github.com/rymuelle/RawForge) | MIT | RawNIND |
-| Subject | [IS-Net](https://github.com/xuebinqin/DIS) | Apache-2.0 **for the code only** | DIS5K, **[non-commercial](https://github.com/xuebinqin/DIS/blob/main/DIS5K-Dataset-Terms-of-Use.pdf)**. For the version used here, there may be more |
+| Subject | Those for people and objects, below, since Phase 7. Before, it was [IS-Net](https://github.com/xuebinqin/DIS) | | |
 | Sky | [U²-Net for skies](https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing) | MIT | Not stated |
 | People | [D-FINE nano](https://github.com/Peterande/D-FINE) and [MediaPipe](https://huggingface.co/FreeHugsForRobots/ps-skin-seg) | Apache-2.0 | COCO; not stated for MediaPipe |
 | Objects | [SAM 2.1 tiny](https://github.com/facebookresearch/sam2) | Apache-2.0, trained models included | SA-V and others |
@@ -77,7 +77,8 @@ Nothing here is part of PhotoMagic. Users download the models from where their m
 
 - **Whether the terms of training data bind the finished model is disputed.** This is a list of what was found, not legal advice. Not every set was traced.
 - **For personal use** none of this is in the way.
-- **Subject is the weakest case,** as its makers say nothing about the trained model itself. The others offer theirs under the licence in the table, or someone who converted them does. Before a release it should be replaced, cleared with its makers, or kept with the notice that the app now shows.
+- **Every model is offered under the licence in the table,** by its makers or by someone who converted it. That was not so for IS-Net: only its code had a licence, and its training photos ([DIS5K](https://github.com/xuebinqin/DIS/blob/main/DIS5K-Dataset-Terms-of-Use.pdf)) are not for commercial use. So it was replaced in Phase 7.
+- **What is left:** the photos behind the culling and Remove models are meant for research, and for skies and parts of people nobody says which ones were used.
 - **Turned down** for their licence: RawNIND's own models (GPL-3.0), Nagi Denoise (non-commercial), and people models based on SegFormer (non-commercial).
 
 ## How it is built

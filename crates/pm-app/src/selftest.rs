@@ -189,6 +189,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "batch" {
         return batch::run(app, folder);
     }
+    if part == "damaged" {
+        return damaged(app, folder);
+    }
     command(app, Command::Develop)?;
     wait_until(app, "loading the first photo", |app| app.photo_ready())?;
     // By itself, without anything being touched.
@@ -255,6 +258,34 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     many_photos(app, folder)?;
     println!("self-test passed");
     Ok(())
+}
+
+/// Opens every photo of a folder in which some are damaged, and tries to edit it.
+fn damaged(app: &mut App, folder: &Path) -> Result<()> {
+    let message = |app: &App| app.ui.global::<ui::Stage>().get_message().to_string();
+    command(app, Command::Develop)?;
+    let (mut whole, mut broken) = (0, 0);
+    let count = app.model.borrow().photos.len();
+    for index in 0..count {
+        app.model.borrow_mut().go_to(index);
+        app.act()?;
+        wait_until(app, "a photo or a reason", |a| a.photo_ready() || !message(a).is_empty())?;
+        let is_whole = app.photo_ready();
+        if !is_whole {
+            println!("{}", message(app));
+        }
+        command(app, Command::AutoTone)?;
+        command(app, Command::Before)?;
+        command(app, Command::Before)?;
+        let count = if is_whole { &mut whole } else { &mut broken };
+        *count += 1;
+        if *count == 1 {
+            screenshot(app, folder, if is_whole { "141-whole" } else { "140-damaged" })?;
+        }
+    }
+    println!("{whole} photos can be edited, {broken} cannot");
+    command(app, Command::Library)?;
+    screenshot(app, folder, "142-grid-of-damaged")
 }
 
 fn sliders(app: &mut App, folder: &Path) -> Result<()> {

@@ -17,6 +17,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use half::f16;
 use image::{DynamicImage, ImageFormat};
+use rawler::RawlerError;
 use rawler::decoders::{Decoder, RawDecodeParams, WellKnownIFD};
 use rawler::dng::convert::{ConvertParams, convert_raw_source};
 use rawler::imgop::xyz::Illuminant;
@@ -184,24 +185,25 @@ struct RawFile {
 
 impl PhotoFile {
     pub fn open(path: &Path) -> Result<Self> {
+        if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            bail!("the file is empty");
+        }
         let source =
             RawSource::new(path).with_context(|| format!("cannot read {}", path.display()))?;
         let format = Picture::sniff(source.buf());
-        let not_supported = || format!("{} is not a supported photo", path.display());
         // Many RAW files are TIFF files too, so those are tried as RAW first.
         if let Some(format) = format.filter(|f| *f != ImageFormat::Tiff || is_tiff(path)) {
             let picture = guard(|| Picture::new(source.buf().to_vec(), format));
-            return Ok(Self(Inside::Picture(picture.with_context(not_supported)?)));
+            return Ok(Self(Inside::Picture(picture.context(NOT_A_PHOTO)?)));
         }
-        let decoder = guard(|| Ok(rawler::get_decoder(&source)?));
+        let decoder = reading(|| Ok(rawler::get_decoder(&source)?));
         #[cfg(feature = "libraw")]
         if decoder.is_err()
             && let Ok(outline) = libraw::outline(source.buf())
         {
             return Ok(Self(Inside::Other(source, Box::new(outline))));
         }
-        let decoder = decoder.with_context(not_supported)?;
-        Ok(Self(Inside::Raw(Box::new(RawFile { source, decoder }))))
+        Ok(Self(Inside::Raw(Box::new(RawFile { source, decoder: decoder? }))))
     }
 
     /// Whether someone has already made a picture of it.
@@ -284,7 +286,7 @@ fn is_tiff(path: &Path) -> bool {
 impl RawFile {
     /// The camera's own rendering, for showing something immediately.
     fn preview(&self) -> Result<Option<Preview>> {
-        let image = guard(|| {
+        let image = reading(|| {
             if let Some(jpeg) = cr3::medium_preview(self.source.buf()) {
                 return Ok(Some(image::load_from_memory(jpeg)?));
             }
@@ -297,10 +299,11 @@ impl RawFile {
         let params = RawDecodeParams::default();
         let size = |i: &DynamicImage| i.width().max(i.height());
         // Which of them is the large one differs between makers.
-        let preview = guard(|| Ok(self.decoder.preview_image(&self.source, &params)?));
+        let preview = reading(|| Ok(self.decoder.preview_image(&self.source, &params)?));
         let is_large = |i: &DynamicImage| size(i) >= 4000;
         if !matches!(&preview, Ok(Some(image)) if is_large(image)) {
-            let full = guard(|| Ok(self.decoder.full_image(&self.source, &params)?)).ok().flatten();
+            let full =
+                reading(|| Ok(self.decoder.full_image(&self.source, &params)?)).ok().flatten();
             let known = preview.as_ref().ok().and_then(|p| p.as_ref()).map_or(0, size);
             if let Some(full) = full.filter(|f| size(f) > known) {
                 return Ok(Some(full.into()));
@@ -311,7 +314,7 @@ impl RawFile {
 
     /// Clockwise quarter turns needed to show the preview upright.
     fn quarter_turns(&self) -> u32 {
-        guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))
+        reading(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))
             .ok()
             .and_then(|meta| meta.exif.orientation)
             .map_or(0, |o| turns(rawler::Orientation::from_u16(o)))
@@ -319,7 +322,7 @@ impl RawFile {
 
     /// Before turning, without decoding the image.
     fn stored_size(&self) -> Result<(u32, u32)> {
-        let raw = guard(|| {
+        let raw = reading(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), true)?)
         })?;
         let area =
@@ -328,8 +331,9 @@ impl RawFile {
     }
 
     fn info(&self) -> Result<PhotoInfo> {
-        let meta =
-            guard(|| Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?))?;
+        let meta = reading(|| {
+            Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?)
+        })?;
         let ratio = |n: u32, d: u32| (d != 0).then(|| n as f32 / d as f32);
         let exif = &meta.exif;
         Ok(PhotoInfo {
@@ -363,7 +367,7 @@ impl RawFile {
     /// their numbers they are meant to look, in stops.
     fn brighter(&self) -> f32 {
         const BASELINE_EXPOSURE: u16 = 50730;
-        let stops = guard(|| {
+        let stops = reading(|| {
             let main = self.decoder.ifd(WellKnownIFD::Root)?;
             Ok(main.and_then(|m| m.get_entry(BASELINE_EXPOSURE).map(|e| e.force_f32(0))))
         });
@@ -371,12 +375,8 @@ impl RawFile {
     }
 
     fn decode(&self) -> Result<RawPhoto> {
-        let raw = guard(|| {
+        let raw = reading(|| {
             Ok(self.decoder.raw_image(&self.source, &RawDecodeParams::default(), false)?)
-        });
-        let raw = raw.map_err(|e| {
-            let ends = format!("{e:#}").contains("EOF");
-            if ends { anyhow!("the file ends before the image is complete") } else { e }
         })?;
         // The decoder leaves `raw.orientation` unset, so take it from the metadata.
         guard(|| {
@@ -391,6 +391,25 @@ pub fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err(anyhow!("the decoder failed on this file; it may be damaged")))
 }
+
+/// The same for the decoder of RAW files, with its errors in plain words.
+fn reading<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    guard(f).map_err(|e| match e.downcast_ref::<RawlerError>() {
+        Some(RawlerError::Unsupported { make, .. }) if make.is_empty() => anyhow!(NOT_A_PHOTO),
+        Some(RawlerError::Unsupported { what, make, model, .. }) => {
+            anyhow!("photos like this from a {make} {model} are not supported yet ({what})")
+        }
+        Some(RawlerError::DecoderFailed(why)) if why.contains("EOF") => {
+            anyhow!("the file ends before the image is complete")
+        }
+        Some(RawlerError::DecoderFailed(why)) => {
+            anyhow!("the file seems to be damaged ({why})")
+        }
+        None => e,
+    })
+}
+
+const NOT_A_PHOTO: &str = "the file is damaged, or is not a photo";
 
 /// Mirrored orientations do not come from cameras, so only turns are handled.
 fn turns(orientation: rawler::Orientation) -> u32 {
@@ -575,6 +594,27 @@ mod tests {
         // The values cameras write: upright, upside down, and the two portraits.
         let turned = [1, 3, 6, 8].map(|v| turns(rawler::Orientation::from_u16(v)));
         assert_eq!(turned, [0, 2, 1, 3]);
+    }
+
+    #[test]
+    fn damaged_files_are_told_in_plain_words() {
+        let says = |name: &str, bytes: &[u8]| {
+            let path = std::env::temp_dir().join(format!("pm-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            let photo = PhotoFile::open(&path).and_then(|f| f.decode());
+            std::fs::remove_file(&path).unwrap();
+            photo.err().map(|e| format!("{e:#}"))
+        };
+        let whole = sample::Sample::default().dng();
+        assert_eq!(says("whole.dng", &whole), None);
+        assert_eq!(says("empty.dng", b"").unwrap(), "the file is empty");
+        assert_eq!(says("text.CR3", b"Dear diary").unwrap(), NOT_A_PHOTO);
+        let half = says("half.dng", &whole[..whole.len() / 2]).unwrap();
+        assert!(half.starts_with("the file "), "{half}");
+        let other =
+            sample::Sample { camera: ("Nobody".into(), "One".into()), ..Default::default() };
+        // Whatever becomes of it, it does not crash.
+        says("other.dng", &other.dng());
     }
 
     #[test]

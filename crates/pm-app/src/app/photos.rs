@@ -166,7 +166,9 @@ impl App {
             ),
             None => format!("There are no photos in “{}”.", model.source_name()),
         };
-        self.ui.global::<ui::Stage>().set_message(message.into());
+        let stage = self.ui.global::<ui::Stage>();
+        stage.set_message(message.into());
+        stage.set_is_over_photo(model.screen.shows_photo() && failure.is_some());
         let name = model.current().filter(|_| model.screen != Screen::Import).map(|id| {
             let name = model.name_of(id);
             format!("{name}   {} of {}", model.index + 1, model.photos.len())

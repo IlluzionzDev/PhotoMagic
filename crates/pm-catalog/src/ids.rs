@@ -63,7 +63,7 @@ impl ContentId {
         };
         let tail = read().with_context(|| format!("cannot read {}", path.display()))?;
         if tail.is_empty() {
-            bail!("{} is empty", path.display());
+            bail!("the file is empty");
         }
         Ok(Self(digest(&tail)))
     }
