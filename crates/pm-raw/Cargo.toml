@@ -15,7 +15,9 @@ libraw = ["dep:rsraw-sys", "dep:chrono"]
 
 [dependencies]
 anyhow.workspace = true
+bytemuck.workspace = true
 chrono = { workspace = true, optional = true }
+fdeflate.workspace = true
 flate2.workspace = true
 half.workspace = true
 image.workspace = true

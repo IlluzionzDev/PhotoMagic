@@ -196,3 +196,105 @@ fn photos_have_to_fit_together() {
     let stopped = merge_hdr(&vec![Shot::default(); 2], &|_| load(0), HdrOptions::default(), &stop);
     assert_eq!(stopped.err().unwrap().to_string(), "stopped");
 }
+
+/// A small photo of numbers that have nothing to do with their neighbours.
+fn noise(width: usize, height: usize, seed: u64) -> Light {
+    let value = |i: usize, c: i64| f16::from_f32(random(seed, i as i64, c) * 4.0 - 0.5);
+    let pixels = (0..width * height).map(|i| [0, 1, 2, 3].map(|c| value(i, c))).collect();
+    Light::new(width, height, pixels).unwrap()
+}
+
+#[test]
+fn light_between_pixels_is_the_same_near_the_edges_and_away_from_them() {
+    let light = noise(9, 7, 5);
+    // The same reckoned one pixel at a time, as it is at the edges.
+    let slowly = |x: f64, y: f64| {
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (left, top) = (x.floor(), y.floor());
+        let weights = |t: f32| {
+            let (t2, t3) = (t * t, t * t * t);
+            [
+                -0.5 * t + t2 - 0.5 * t3,
+                1.0 - 2.5 * t2 + 1.5 * t3,
+                0.5 * t + 2.0 * t2 - 1.5 * t3,
+                -0.5 * t2 + 0.5 * t3,
+            ]
+        };
+        let (across, down) = (weights((x - left) as f32), weights((y - top) as f32));
+        let (left, top) = (left as isize - 1, top as isize - 1);
+        let mut sum = [0.0f32; 4];
+        let mut range = [f32::MAX, f32::MIN];
+        for (j, v) in down.into_iter().enumerate() {
+            for (i, u) in across.into_iter().enumerate() {
+                let texel = light.texel(left + i as isize, top + j as isize);
+                for c in 0..4 {
+                    sum[c] += texel[c] * u * v;
+                }
+                if (1..3).contains(&i) && (1..3).contains(&j) {
+                    range = [range[0].min(texel[3]), range[1].max(texel[3])];
+                }
+            }
+        }
+        sum[3] = sum[3].clamp(range[0], range[1]);
+        sum
+    };
+    for i in 0..400 {
+        let x = f64::from(random(1, i, 0)) * 11.0 - 1.0;
+        let y = f64::from(random(2, i, 0)) * 9.0 - 1.0;
+        let (quick, slow) = (light.sample(x, y), slowly(x, y));
+        assert_eq!(quick.map(f32::to_bits), slow.map(f32::to_bits), "at {x}, {y}");
+    }
+}
+
+#[test]
+fn a_smaller_photo_is_the_mean_of_its_squares() {
+    let light = noise(13, 10, 8);
+    for cell in [1, 2, 3, 8] {
+        let small = light.shrunk(cell);
+        assert_eq!((small.width, small.height), (13usize.div_ceil(cell), 10usize.div_ceil(cell)));
+        for (i, got) in small.data.iter().enumerate() {
+            let (left, top) = (i % small.width * cell, i / small.width * cell);
+            let mut sum = [0.0f32; 4];
+            for y in top..(top + cell).min(10) {
+                for x in left..(left + cell).min(13) {
+                    for c in 0..4 {
+                        sum[c] += light.pixels[y * 13 + x][c].to_f32();
+                    }
+                }
+            }
+            let count = ((top + cell).min(10) - top) * ((left + cell).min(13) - left);
+            assert_eq!(*got, sum.map(|v| v / count as f32), "cell {cell}, place {i}");
+        }
+    }
+}
+
+#[test]
+fn photos_are_kept_while_there_is_room_and_loaded_again_otherwise() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let bytes = std::mem::size_of_val(noise(4, 4, 0).pixels.as_slice());
+    // Room for two photos and a bit.
+    let kept = crate::Kept { room: bytes * 2 + 1, ..Default::default() };
+    for photo in 0..4 {
+        kept.keep(photo, noise(4, 4, photo as u64));
+    }
+    let loads = AtomicUsize::new(0);
+    let load = |photo: usize| {
+        loads.fetch_add(1, Ordering::Relaxed);
+        Ok(noise(4, 4, photo as u64))
+    };
+    for (photo, loaded) in [(0, 0), (1, 0), (2, 1), (3, 2), (0, 3)] {
+        let light = kept.load(&load, photo).unwrap();
+        assert!(light.pixels == noise(4, 4, photo as u64).pixels, "photo {photo}");
+        // Each is kept for one use, and the third and fourth never were.
+        assert_eq!(loads.load(Ordering::Relaxed), loaded, "photo {photo}");
+    }
+    // Those that are not needed any more make room.
+    kept.keep(5, noise(4, 4, 5));
+    kept.keep(6, noise(4, 4, 6));
+    kept.only(&[6]);
+    kept.keep(7, noise(4, 4, 7));
+    kept.load(&load, 6).unwrap();
+    kept.load(&load, 7).unwrap();
+    assert_eq!(loads.load(Ordering::Relaxed), 3);
+}

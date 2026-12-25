@@ -10,6 +10,7 @@ use anyhow::{Result, ensure};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 use rayon::prelude::*;
 
 use crate::PhotoInfo;
@@ -35,22 +36,45 @@ const TILE: usize = 256;
 
 /// Rewrites a row the way the format asks for: the high bytes of all numbers and
 /// then the low ones, each as the difference to the same colour one pixel before.
-fn predict(row: &[u16], out: &mut Vec<u8>) {
-    let start = out.len();
-    out.extend(row.iter().map(|v| (v >> 8) as u8));
-    out.extend(row.iter().map(|v| *v as u8));
-    let bytes = &mut out[start..];
-    for i in (3..bytes.len()).rev() {
-        bytes[i] = bytes[i].wrapping_sub(bytes[i - 3]);
+fn predict(row: &[u16; TILE * 3], out: &mut Vec<u8>) {
+    let mut bytes = [0u8; TILE * 6];
+    let (high, low) = bytes.split_at_mut(TILE * 3);
+    for ((high, low), v) in high.iter_mut().zip(low).zip(row) {
+        (*high, *low) = ((v >> 8) as u8, *v as u8);
     }
+    out.extend_from_slice(&bytes[..3]);
+    // Each from what was there before any was changed, so many are done at once.
+    out.extend(bytes[3..].iter().zip(&bytes).map(|(here, before)| here.wrapping_sub(*before)));
+}
+
+/// How compressed tiles are. The low halves of the numbers are noise that nothing
+/// compresses, and the high halves are nearly all the same as the pixel before:
+/// trying harder took four times as long for files a tenth smaller.
+const EFFORT: u32 = 1;
+
+/// The pixels of a photo the way they go into a file. Making them is nearly all
+/// the work of writing one, and needs no preview, so it can be done while the
+/// preview is still being made.
+pub struct Packed {
+    tiles: Vec<Vec<u8>>,
+    /// How much brighter the numbers are meant, in stops.
+    stops: f32,
+    size: (u32, u32),
 }
 
 pub fn write_dng(photo: &LightPhoto<'_>, out: &mut impl Write) -> Result<()> {
+    write_packed(photo, &pack(photo)?, out)
+}
+
+pub fn pack(photo: &LightPhoto<'_>) -> Result<Packed> {
     let (width, height) = (photo.width as usize, photo.height as usize);
     ensure!(photo.pixels.len() == width * height && width > 0, "the photo has the wrong size");
-    // Files hold numbers up to 1, and say how much brighter they are meant.
-    let brightest = |p: &[f16; 4]| p[0].max(p[1]).max(p[2]).to_f32();
-    let peak = photo.pixels.par_iter().map(brightest).reduce(|| 1.0, f32::max);
+    // Files hold numbers up to 1, and say how much brighter they are meant. Numbers
+    // that are not negative are in the same order as their bits.
+    let bits = |v: f16| if v.to_bits() <= f16::INFINITY.to_bits() { v.to_bits() } else { 0 };
+    let brightest = |p: &[f16; 4]| bits(p[0]).max(bits(p[1])).max(bits(p[2]));
+    let peak = photo.pixels.par_iter().map(brightest).reduce(|| 0, u16::max);
+    let peak = f16::from_bits(peak).to_f32().max(1.0);
     // Above 0.9 counts as blown out when read again, which only the camera's own
     // limit should.
     let stops = if peak > 1.0 { (peak / 0.89).log2() } else { 0.0 };
@@ -61,24 +85,36 @@ pub fn write_dng(photo: &LightPhoto<'_>, out: &mut impl Write) -> Result<()> {
         let (left, top) = (i % across * TILE, i / across * TILE);
         let mut plain = Vec::with_capacity(TILE * TILE * 6);
         let mut row = [0u16; TILE * 3];
+        let (mut light, mut halves) = ([0f32; TILE * 4], [f16::ZERO; TILE * 4]);
         for y in 0..TILE {
-            // Past the edge, the last pixel is repeated.
             let line = &photo.pixels[(top + y).min(height - 1) * width..][..width];
-            for x in 0..TILE {
-                let from = line[(left + x).min(width - 1)];
-                for c in 0..3 {
-                    let value = (from[c].to_f32() * gain).clamp(0.0, 1.0);
-                    row[x * 3 + c] = f16::from_f32(value).to_bits();
-                }
+            let inside = &line[left..(left + TILE).min(width)];
+            // A row at a time, which is several times as quick as one by one.
+            let (light, halves) = (&mut light[..inside.len() * 4], &mut halves[..inside.len() * 4]);
+            inside.as_flattened().convert_to_f32_slice(light);
+            for value in light.iter_mut() {
+                *value = (*value * gain).clamp(0.0, 1.0);
+            }
+            halves.convert_from_f32_slice(light);
+            // Past the edge, the last pixel is repeated.
+            for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let from = &halves[x.min(inside.len() - 1) * 4..][..3];
+                *out = [from[0], from[1], from[2]].map(f16::to_bits);
             }
             predict(&row, &mut plain);
         }
-        let mut packed = ZlibEncoder::new(Vec::new(), Compression::new(4));
+        let mut packed = ZlibEncoder::new(Vec::new(), Compression::new(EFFORT));
         packed.write_all(&plain)?;
         Ok(packed.finish()?)
     };
     let tiles = (0..across * down).into_par_iter().map(tile).collect::<Result<Vec<_>>>()?;
+    Ok(Packed { tiles, stops, size: (photo.width, photo.height) })
+}
 
+/// Writes a file whose pixels have been packed from the same photo.
+pub fn write_packed(photo: &LightPhoto<'_>, packed: &Packed, out: &mut impl Write) -> Result<()> {
+    let Packed { tiles, stops, size } = packed;
+    ensure!(*size == (photo.width, photo.height), "the pixels are those of another photo");
     let mut head = b"II*\0\0\0\0\0".to_vec();
     let exif_at = head.len() as u32;
     directory(&mut head, &exif(photo.info));
@@ -155,7 +191,7 @@ pub fn write_dng(photo: &LightPhoto<'_>, out: &mut impl Write) -> Result<()> {
     let size = first_tile + tiles.iter().map(Vec::len).sum::<usize>();
     ensure!(u32::try_from(size).is_ok(), "the photo is too large for a DNG file");
     out.write_all(&head)?;
-    for tile in &tiles {
+    for tile in tiles {
         out.write_all(tile)?;
     }
     Ok(())

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 use pm_edit::{Canvas, Find, Placement, PointColour, Settings, WhiteBalance};
 use pm_profile::ProfileLibrary;
 use pm_raw::{Finished, Mosaic, Pixels, Preview, RawPhoto};
@@ -414,15 +415,33 @@ impl Develop {
         let detail = self.gpu.texture("light", (raw.width, raw.height), 1, format, usage);
         let source = self.upload(raw, &mut self.gpu.pieces(true));
         self.fill_detail(&source, &detail, true);
-        let bytes = self.gpu.read_texture(&detail)?;
+        let room = self.gpu.room_for(&detail)?;
+        let encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let reading = self.gpu.start_reading(encoder, &detail, &room);
         let less = raw.wb.map(|gain| 1.0 / gain);
-        let read = |b: &[u8; 8]| {
-            let [r, g, b, blown] = bytemuck::pod_read_unaligned::<[f16; 4]>(b);
-            let rgb = [r, g, b].map(f16::to_f32);
-            let [r, g, b] = [0, 1, 2].map(|c| f16::from_f32(rgb[c] * less[c]));
-            [r, g, b, blown]
-        };
-        Ok(bytes.as_chunks::<8>().0.par_iter().map(read).collect())
+        let width = raw.width as usize;
+        // Straight from the graphics card's memory into the numbers that are
+        // kept, a row at a time on every processor core.
+        self.gpu.finish_reading(&room, reading, |rows| {
+            let rows: Vec<&[u8]> = rows.collect();
+            let mut pixels = vec![[f16::ZERO; 4]; width * rows.len()];
+            let scratch = || (vec![[0.0f32; 4]; width], vec![[f16::ZERO; 4]; width]);
+            let all = pixels.par_chunks_mut(width).zip(rows);
+            all.for_each_init(scratch, |(light, less_light), (out, row)| {
+                // The memory may start at any byte.
+                bytemuck::cast_slice_mut::<[f16; 4], u8>(out).copy_from_slice(row);
+                out.as_flattened().convert_to_f32_slice(light.as_flattened_mut());
+                for [r, g, b, _] in light.iter_mut() {
+                    (*r, *g, *b) = (*r * less[0], *g * less[1], *b * less[2]);
+                }
+                less_light.as_flattened_mut().convert_from_f32_slice(light.as_flattened());
+                // The last number stays as it came.
+                for (out, less) in out.iter_mut().zip(less_light.iter()) {
+                    out[..3].copy_from_slice(&less[..3]);
+                }
+            });
+            pixels
+        })
     }
 
     fn fill_detail(&self, source: &Source, detail: &wgpu::Texture, patient: bool) {

@@ -14,10 +14,11 @@ mod panorama;
 mod plane;
 mod seams;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Result, ensure};
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 use pm_edit::LensCurve;
 use rayon::prelude::*;
 
@@ -65,6 +66,54 @@ pub struct Merged {
     pub quarter_turns: u32,
     /// Photos that did not fit the others and were left out.
     pub left_out: Vec<usize>,
+}
+
+/// Photos are looked at first and worked on later. In between they are kept, as
+/// far as this many bytes go, and the rest are loaded again: loading takes
+/// about as long as everything that is done with a photo.
+const KEPT: usize = 1 << 30;
+
+/// Loaded photos that will be needed once more.
+pub(crate) struct Kept {
+    lights: Mutex<Vec<(usize, Light)>>,
+    /// How many bytes of photos there is room for.
+    room: usize,
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self { lights: Mutex::default(), room: KEPT }
+    }
+}
+
+impl Kept {
+    fn lights(&self) -> std::sync::MutexGuard<'_, Vec<(usize, Light)>> {
+        self.lights.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps a photo if there is room for it.
+    pub(crate) fn keep(&self, photo: usize, light: Light) {
+        let mut lights = self.lights();
+        let bytes = |light: &Light| std::mem::size_of_val(light.pixels.as_slice());
+        if lights.iter().map(|(_, kept)| bytes(kept)).sum::<usize>() + bytes(&light) <= self.room {
+            lights.push((photo, light));
+        }
+    }
+
+    /// Lets go of every photo but these.
+    pub(crate) fn only(&self, photos: &[usize]) {
+        self.lights().retain(|(photo, _)| photos.contains(photo));
+    }
+
+    /// A photo that was kept, or else loaded again. Either way it is needed for
+    /// the last time.
+    pub(crate) fn load(&self, load: Load<'_>, photo: usize) -> Result<Light> {
+        let mut lights = self.lights();
+        let kept = lights.iter().position(|(kept, _)| *kept == photo);
+        let kept = kept.map(|at| lights.swap_remove(at).1);
+        drop(lights);
+        kept.map_or_else(|| load(photo), Ok)
+    }
 }
 
 /// Goes through photos one by one, loading the next while one is worked on.
@@ -119,11 +168,28 @@ impl Light {
         };
         let (across, down) = (weights((x - left) as f32), weights((y - top) as f32));
         let (left, top) = (left as isize - 1, top as isize - 1);
+        // The sixteen pixels around the place. Away from the edges they are four
+        // runs of four, which are turned into numbers to reckon with four at a
+        // time: that is several times as quick as one by one.
+        let mut around = [[0.0f32; 16]; 4];
+        let (right, bottom) = (left + 4, top + 4);
+        if left >= 0 && top >= 0 && right as usize <= self.width && bottom as usize <= self.height {
+            for (j, row) in around.iter_mut().enumerate() {
+                let from = &self.pixels[(top as usize + j) * self.width + left as usize..][..4];
+                from.as_flattened().convert_to_f32_slice(row);
+            }
+        } else {
+            for (j, row) in around.iter_mut().enumerate() {
+                for (i, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *texel = self.texel(left + i as isize, top + j as isize);
+                }
+            }
+        }
         let mut sum = [0.0f32; 4];
         let mut range = [f32::MAX, f32::MIN];
         for (j, v) in down.into_iter().enumerate() {
             for (i, u) in across.into_iter().enumerate() {
-                let texel = self.texel(left + i as isize, top + j as isize);
+                let texel = around[j].as_chunks::<4>().0[i];
                 for c in 0..4 {
                     sum[c] += texel[c] * u * v;
                 }
@@ -140,12 +206,14 @@ impl Light {
     fn shrunk(&self, cell: usize) -> Small {
         let (width, height) = (self.width.div_ceil(cell), self.height.div_ceil(cell));
         let mut data = vec![[0.0; 4]; width * height];
-        data.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        let scratch = || vec![[0.0f32; 4]; self.width];
+        data.par_chunks_mut(width).enumerate().for_each_init(scratch, |light, (y, row)| {
             for line in self.pixels.chunks_exact(self.width).skip(y * cell).take(cell) {
-                for (out, part) in row.iter_mut().zip(line.chunks(cell)) {
+                line.as_flattened().convert_to_f32_slice(light.as_flattened_mut());
+                for (out, part) in row.iter_mut().zip(light.chunks(cell)) {
                     for p in part {
                         for c in 0..4 {
-                            out[c] += p[c].to_f32();
+                            out[c] += p[c];
                         }
                     }
                 }

@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result, ensure};
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +14,7 @@ use crate::features::Features;
 use crate::linear::{IDENTITY, Mat3, project};
 use crate::lineup::{agree, in_pixels};
 use crate::plane::Plane;
-use crate::{Light, Load, Merged, Report, Shot, Small, in_turn};
+use crate::{Kept, Light, Load, Merged, Report, Shot, Small, in_turn};
 
 /// How readily a difference between the photos is taken for something that moved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +72,7 @@ pub fn merge_hdr(
     ensure!(count <= MOST_EXPOSURES, "More than {MOST_EXPOSURES} photos cannot be merged at once");
 
     // First everything is looked at in small.
+    let kept = Kept::default();
     let mut size = None;
     let mut looks = Vec::new();
     in_turn(load, 0..count, |i, light| {
@@ -78,6 +80,7 @@ pub fn merge_hdr(
         ensure!(*size.get_or_insert(here) == here, "The photos do not all have the same size");
         let features = options.align.then(|| Features::find(&light.shrunk(2).seen(), 1500));
         looks.push((light.shrunk(CELL), features));
+        kept.keep(i, light);
         report(0.45 * (i + 1) as f32 / count as f32)
     })?;
     let (width, height) = size.context("no photos")?;
@@ -111,11 +114,18 @@ pub fn merge_hdr(
     drop(views);
 
     let mut sums = vec![[0.0f32; 4]; width * height];
-    in_turn(load, 0..count, |i, light| {
+    let again = |photo: usize| kept.load(load, photo);
+    in_turn(&again, 0..count, |i, light| {
         let gain = 1.0 / brightness[i] as f32;
         let still = maps[i] == IDENTITY;
         let white = neutral(shots[i].wb);
-        sums.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        // A photo that needs no lining up is read a row at a time.
+        let scratch = || vec![[0.0f32; 4]; if still { width } else { 0 }];
+        sums.par_chunks_mut(width).enumerate().for_each_init(scratch, |here, (y, row)| {
+            if still {
+                let from = &light.pixels[y * width..][..width];
+                from.as_flattened().convert_to_f32_slice(here.as_flattened_mut());
+            }
             for (x, sum) in row.iter_mut().enumerate() {
                 let (share, resort) = match &moving {
                     Some(moving) => moving.shares(i, x, y),
@@ -125,7 +135,7 @@ pub fn merge_hdr(
                     continue;
                 }
                 let [r, g, b, blown] = if still {
-                    light.pixels[y * width + x].map(f16::to_f32)
+                    here[x]
                 } else {
                     let place = project(&maps[i], [x as f64 + 0.5, y as f64 + 0.5]);
                     let inside = |[u, v]: &[f64; 2]| {
@@ -158,13 +168,15 @@ pub fn merge_hdr(
         report(0.45 + 0.5 * (i + 1) as f32 / count as f32)
     })?;
 
-    let pixels = sums
-        .par_iter()
-        .map(|[r, g, b, weight]| {
-            let share = if *weight > 0.0 { 1.0 / weight } else { 0.0 };
-            [r * share, g * share, b * share, 0.0].map(f16::from_f32)
-        })
-        .collect();
+    let mut pixels = vec![[f16::ZERO; 4]; sums.len()];
+    pixels.par_chunks_mut(width).zip(sums.par_chunks_mut(width)).for_each(|(out, row)| {
+        for sum in row.iter_mut() {
+            let [r, g, b, weight] = *sum;
+            let share = if weight > 0.0 { 1.0 / weight } else { 0.0 };
+            *sum = [r * share, g * share, b * share, 0.0];
+        }
+        out.as_flattened_mut().convert_from_f32_slice(row.as_flattened());
+    });
     drop(sums);
     report(1.0)?;
     Ok(Merged {

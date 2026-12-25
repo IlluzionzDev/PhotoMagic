@@ -4616,7 +4616,9 @@ name = "pm-raw"
 version = "0.9.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "chrono",
+ "fdeflate",
  "flate2",
  "half",
  "image",

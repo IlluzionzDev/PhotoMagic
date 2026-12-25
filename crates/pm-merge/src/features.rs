@@ -136,20 +136,28 @@ fn alike(a: &[f32; SAMPLES], b: &[f32; SAMPLES]) -> f32 {
 
 /// How much each place is a corner: it has to change in both directions.
 fn corners(plane: &Plane) -> Plane {
-    let slope = |x: usize, y: usize| {
-        let (x, y) = (x as isize, y as isize);
-        let across = plane.near(x + 1, y) - plane.near(x - 1, y);
-        let down = plane.near(x, y + 1) - plane.near(x, y - 1);
-        [across / 2.0, down / 2.0]
+    let (width, height) = (plane.width, plane.height);
+    // The slope across and down at each place, as squares and as their product.
+    let slopes = |y: usize, [xx, yy, xy]: &mut [Vec<f32>; 3]| {
+        let row = |y: usize| &plane.data[y * width..][..width];
+        let (above, here, below) = (row(y.saturating_sub(1)), row(y), row((y + 1).min(height - 1)));
+        let mut set = |x: usize, before: f32, after: f32| {
+            let (across, down) = ((after - before) / 2.0, (below[x] - above[x]) / 2.0);
+            (xx[x], yy[x], xy[x]) = (across * across, down * down, across * down);
+        };
+        // The ends have themselves for a neighbour.
+        for x in [0, width - 1] {
+            set(x, here[x.saturating_sub(1)], here[(x + 1).min(width - 1)]);
+        }
+        for (x, three) in here.windows(3).enumerate() {
+            set(x + 1, three[0], three[2]);
+        }
     };
-    let table = |f: fn([f32; 2]) -> f32| {
-        Plane::new(plane.width, plane.height, |x, y| f(slope(x, y))).blurred(1.5)
-    };
-    let ((xx, yy), xy) =
-        rayon::join(|| (table(|[x, _]| x * x), table(|[_, y]| y * y)), || table(|[x, y]| x * y));
-    Plane::new(plane.width, plane.height, |x, y| {
-        let (xx, yy, xy) = (xx.get(x, y), yy.get(x, y), xy.get(x, y));
-        (xx * yy - xy * xy) / (xx + yy + 1e-6)
+    // Each is blurred, so that a corner counts for its surroundings.
+    Plane::of_blurred((width, height), 1.5, slopes, |[xx, yy, xy], out| {
+        for (((out, xx), yy), xy) in out.iter_mut().zip(xx).zip(yy).zip(xy) {
+            *out = (xx * yy - xy * xy) / (xx + yy + 1e-6);
+        }
     })
 }
 

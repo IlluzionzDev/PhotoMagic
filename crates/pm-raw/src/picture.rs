@@ -11,7 +11,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use rayon::prelude::*;
 
-use crate::{Capture, Finished, PhotoInfo, Pixels, Place, Preview, RawPhoto, shutter_text};
+use crate::{Capture, Finished, PhotoInfo, Pixels, Place, Preview, RawPhoto, shutter_text, strips};
 
 /// XYZ (D65) to linear Display P3, which finished pictures are kept in.
 pub(crate) const XYZ_TO_P3: [[f32; 3]; 3] = [
@@ -151,7 +151,12 @@ impl Picture {
         let profile = decoder.icc_profile().ok().flatten();
         // A damaged profile is the same as none.
         let profile = profile.and_then(|icc| ColorProfile::new_from_slice(&icc).ok());
-        let image = DynamicImage::from_decoder(decoder)?;
+        let quickly =
+            if self.format == ImageFormat::Tiff { strips::read(&self.bytes) } else { None };
+        let image = match quickly {
+            Some(image) => image,
+            None => DynamicImage::from_decoder(decoder)?,
+        };
         Ok((image, profile))
     }
 
@@ -315,8 +320,24 @@ fn finished(image: DynamicImage, profile: Option<&ColorProfile>) -> Result<Finis
             | DynamicImage::ImageRgba16(_)
     );
     if let (false, Some(known)) = (deep, known) {
-        let pixels = image.into_rgba8().into_raw().as_chunks::<4>().0.to_vec();
+        // Most have no see-through parts to begin with, and are widened by all
+        // processor cores at once.
+        let pixels = match image {
+            DynamicImage::ImageRgb8(image) => {
+                image.par_chunks_exact(3).map(|p| [p[0], p[1], p[2], 255]).collect()
+            }
+            image => image.into_rgba8().into_raw().as_chunks::<4>().0.to_vec(),
+        };
         return Ok(Finished::Eight { pixels, srgb: known == Known::Srgb });
+    }
+    let float = |v: u16| f16::from_f32(f32::from(v) / 65535.0);
+    if let (DynamicImage::ImageRgb16(image), true) = (&image, known.is_some() || profile.is_none())
+    {
+        let pixels = image.par_chunks_exact(3).map(|p| [p[0], p[1], p[2], u16::MAX].map(float));
+        return Ok(Finished::Sixteen {
+            pixels: pixels.collect(),
+            srgb: known == Some(Known::Srgb),
+        });
     }
     let mut image = image.into_rgba16();
     if let (Some(profile), None) = (profile, known) {
@@ -336,7 +357,6 @@ fn finished(image: DynamicImage, profile: Option<&ColorProfile>) -> Result<Finis
                 .context("the colour profile could not be applied")?;
         }
     }
-    let float = |v: u16| f16::from_f32(f32::from(v) / 65535.0);
     let pixels = image.par_chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]].map(float)).collect();
     // What was in neither space has just been converted to P3.
     Ok(Finished::Sixteen { pixels, srgb: known == Some(Known::Srgb) })

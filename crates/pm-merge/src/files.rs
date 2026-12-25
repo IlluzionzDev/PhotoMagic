@@ -1,14 +1,14 @@
 //! From photos in files to a merged one in a DNG file.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, ensure};
 use image::ImageEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use pm_edit::Settings;
 use pm_engine::{Develop, DisplaySpace, Gpu, Still, StillRenderer, lens_of};
-use pm_raw::{LightPhoto, PhotoFile, PhotoInfo, Pixels, RawPhoto, write_dng};
+use pm_raw::{LightPhoto, PhotoFile, PhotoInfo, Pixels, RawPhoto, pack, write_packed};
 
 use crate::{Light, Merged, Shot};
 
@@ -19,7 +19,13 @@ pub struct Photos {
     files: Vec<PathBuf>,
     details: Vec<PhotoInfo>,
     pub shots: Vec<Shot>,
+    /// What only an opened photo says, kept from when each was loaded, so that
+    /// the one the result takes after is not opened again for it.
+    colours: Mutex<Vec<Option<Colours>>>,
 }
+
+/// White balance, and the matrix from XYZ to the camera's own colours.
+type Colours = ([f32; 3], [[f32; 3]; 3]);
 
 /// What a merged photo is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +79,8 @@ impl Photos {
         let camera = |info: &PhotoInfo| info.capture.model.clone();
         let same = details.windows(2).all(|two| camera(&two[0]) == camera(&two[1]));
         ensure!(same, "The photos come from different cameras");
-        Ok(Self { gpu: gpu.clone(), develop, files, details, shots })
+        let colours = Mutex::new(vec![None; files.len()]);
+        Ok(Self { gpu: gpu.clone(), develop, files, details, shots, colours })
     }
 
     fn decode(&self, photo: usize) -> Result<RawPhoto> {
@@ -81,8 +88,13 @@ impl Photos {
         PhotoFile::open(path)?.decode().with_context(|| format!("cannot open {}", path.display()))
     }
 
+    fn colours(&self) -> std::sync::MutexGuard<'_, Vec<Option<Colours>>> {
+        self.colours.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn load(&self, photo: usize) -> Result<Light> {
         let raw = self.decode(photo)?;
+        self.colours()[photo] = Some((raw.wb, raw.xyz_to_cam));
         Light::new(raw.width as usize, raw.height as usize, self.develop.light(&raw)?)
     }
 
@@ -101,7 +113,14 @@ impl Photos {
 
     /// The result as an opened photo.
     fn as_photo(&self, light: Light, reference: usize, turns: u32, kind: Kind) -> Result<RawPhoto> {
-        let like = self.decode(reference)?;
+        let known = self.colours().get(reference).copied().flatten();
+        let (wb, xyz_to_cam) = match known {
+            Some(colours) => colours,
+            None => {
+                let like = self.decode(reference)?;
+                (like.wb, like.xyz_to_cam)
+            }
+        };
         let mut info = self.details[reference].clone();
         if kind == Kind::Panorama {
             // What the lens did is undone, and must not be undone again.
@@ -112,8 +131,8 @@ impl Photos {
             width: light.width as u32,
             height: light.height as u32,
             pixels: Pixels::Light(light.pixels),
-            wb: like.wb,
-            xyz_to_cam: like.xyz_to_cam,
+            wb,
+            xyz_to_cam,
             quarter_turns: turns,
             reduced: 1.0,
             info,
@@ -149,18 +168,8 @@ impl Photos {
     /// Writes the result to a file, and returns the settings to begin with.
     pub fn save(&self, merged: Merged, kind: Kind, auto: bool, path: &Path) -> Result<Settings> {
         let raw = self.as_photo(merged.light, merged.reference, merged.quarter_turns, kind)?;
-        let (still, settings) = self.picture(&raw, auto, 1620)?;
-        // Previews are stored the way the photo is, lying on its side or not.
-        let still = lying(still, raw.quarter_turns);
-        let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 88).write_image(
-            &still.rgb,
-            still.width,
-            still.height,
-            image::ExtendedColorType::Rgb8,
-        )?;
         let Pixels::Light(pixels) = &raw.pixels else { unreachable!("it was just made") };
-        let photo = LightPhoto {
+        let photo = |preview| LightPhoto {
             width: raw.width,
             height: raw.height,
             pixels,
@@ -172,13 +181,35 @@ impl Photos {
                 Kind::Hdr => "HDR merge",
                 Kind::Panorama => "panorama",
             },
-            preview: Some((&jpeg, (still.width, still.height))),
+            preview,
         };
+        let shown = || -> Result<_> {
+            let (still, settings) = self.picture(&raw, auto, 1620)?;
+            // Previews are stored the way the photo is, lying on its side or not.
+            let still = lying(still, raw.quarter_turns);
+            let mut jpeg = Vec::new();
+            JpegEncoder::new_with_quality(&mut jpeg, 88).write_image(
+                &still.rgb,
+                still.width,
+                still.height,
+                image::ExtendedColorType::Rgb8,
+            )?;
+            Ok((jpeg, (still.width, still.height), settings))
+        };
+        // The pixels are packed for the file while the graphics card makes the
+        // preview: neither needs the other, and each takes about as long.
+        let (packed, shown) = std::thread::scope(|scope| {
+            let packed = scope.spawn(|| pack(&photo(None)));
+            let shown = shown();
+            (packed.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), shown)
+        });
+        let (packed, (jpeg, size, settings)) = (packed?, shown?);
+        let photo = photo(Some((&jpeg, size)));
         // Nobody should find half a file under the final name.
         let part = path.with_extension("dng.part");
         let write = || -> Result<()> {
             let mut out = std::io::BufWriter::new(std::fs::File::create_new(&part)?);
-            write_dng(&photo, &mut out)?;
+            write_packed(&photo, &packed, &mut out)?;
             let file = out.into_inner().map_err(|e| e.into_error())?;
             file.sync_all()?;
             Ok(std::fs::rename(&part, path)?)

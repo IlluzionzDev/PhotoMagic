@@ -4,15 +4,16 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use anyhow::{Result, ensure};
 use half::f16;
+use half::slice::HalfFloatSliceExt;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cameras::{Camera, solve_cameras};
 use crate::features::Features;
 use crate::linear::{Vec3, solve, unit};
-use crate::plane::Plane;
+use crate::plane::{Between, Plane};
 use crate::seams::{Layer, NOBODY, choose};
-use crate::{Light, Load, Merged, Report, Shot, Small, in_turn};
+use crate::{Kept, Light, Load, Merged, Report, Shot, Small, in_turn};
 
 /// How the world around the camera is laid out flat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,13 +83,37 @@ impl Layout {
 
     /// The direction that a pixel of the panorama shows.
     fn direction(&self, x: f64, y: f64) -> Vec3 {
-        let (u, v) = (x / self.scale + self.left, y / self.scale + self.top);
+        self.towards(self.across(x), self.down(y))
+    }
+
+    /// What a column of the panorama has in common: how far across it is, and
+    /// the sine and cosine of that where the panorama is bent. Reckoned once for
+    /// a column rather than for each of its pixels.
+    fn across(&self, x: f64) -> [f64; 3] {
+        let u = x / self.scale + self.left;
+        match self.projection {
+            Projection::Spherical | Projection::Cylindrical => [u, u.sin(), u.cos()],
+            _ => [u, 0.0, 0.0],
+        }
+    }
+
+    /// The same for a row.
+    fn down(&self, y: f64) -> [f64; 3] {
+        let v = y / self.scale + self.top;
         match self.projection {
             Projection::Spherical => {
                 let (across, along) = v.sin_cos();
-                [u.sin() * along, across, u.cos() * along]
+                [v, across, along]
             }
-            Projection::Cylindrical => unit([u.sin(), v, u.cos()]),
+            _ => [v, 0.0, 0.0],
+        }
+    }
+
+    /// The direction where a column and a row meet.
+    fn towards(&self, [u, sine, cosine]: [f64; 3], [v, across, along]: [f64; 3]) -> Vec3 {
+        match self.projection {
+            Projection::Spherical => [sine * along, across, cosine * along],
+            Projection::Cylindrical => unit([sine, v, cosine]),
             _ => unit([u, v, 1.0]),
         }
     }
@@ -174,6 +199,8 @@ pub struct Panorama {
     /// What to add to the logarithm of each, going by what the cameras say.
     said: Vec<f32>,
     left_out: Vec<usize>,
+    /// The photos themselves, for when the panorama is made of them.
+    kept: Kept,
 }
 
 /// Everything about a panorama but its pixels.
@@ -206,15 +233,18 @@ impl Panorama {
         ensure!(count >= 2, "A panorama needs at least two photos");
         ensure!(count <= MOST_PHOTOS, "More than {MOST_PHOTOS} photos cannot be joined at once");
         let (mut looks, mut sizes, mut features) = (Vec::new(), Vec::new(), Vec::new());
+        let kept = Kept::default();
         in_turn(load, 0..count, |i, light| {
             sizes.push((light.width, light.height));
             let look = light.shrunk(3).turned(shots[i].quarter_turns).seen();
             features.push(Features::find(&look, 1200));
             looks.push(light.shrunk(CELL));
+            kept.keep(i, light);
             report(0.9 * (i + 1) as f32 / count as f32)
         })?;
         let (cameras, left_out) = solve_cameras(shots, &sizes, &features)?;
         let used: Vec<usize> = (0..count).filter(|i| cameras[*i].is_some()).collect();
+        kept.only(&used);
         // A result needs one white balance, but photos keep their brightness.
         let known: Option<Vec<f64>> =
             used.iter().map(|i| shots[*i].exposure.filter(|e| *e > 0.0)).collect();
@@ -225,7 +255,8 @@ impl Panorama {
         let looks = looks.into_iter().zip(&cameras).filter_map(|(l, c)| c.is_some().then_some(l));
         let looks = looks.collect();
         report(1.0)?;
-        Ok(Self { used, cameras: cameras.into_iter().flatten().collect(), looks, said, left_out })
+        let cameras = cameras.into_iter().flatten().collect();
+        Ok(Self { used, cameras, looks, said, left_out, kept })
     }
 
     /// The photos that did not fit the others.
@@ -327,34 +358,66 @@ impl Plan<'_> {
             (0..corrections.len()).partition(|i| corrections[*i].is_some());
         left_out.extend(spare.iter().map(|i| self.of.used[*i]));
         let mut done = 0;
-        let files = needed.iter().map(|i| self.of.used[*i]);
-        in_turn(load, files, |_, light| {
+        let files: Vec<usize> = needed.iter().map(|i| self.of.used[*i]).collect();
+        // Of the others, nothing is needed any more.
+        self.of.kept.only(&files);
+        let again = |photo: usize| self.of.kept.load(load, photo);
+        let columns: Vec<[f64; 3]> =
+            (0..width).map(|x| layout.across((left + x) as f64 + 0.5)).collect();
+        // The sums are kept as short numbers, and each row is made longer only
+        // while it is added to.
+        let scratch = || vec![[0.0f32; 4]; width];
+        in_turn(&again, files.into_iter(), |_, light| {
             let i = needed[done];
             let Some(correction) = &corrections[i] else { return Ok(()) };
             let camera = &self.of.cameras[i];
-            sums.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
-                for (x, sum) in row.iter_mut().enumerate() {
-                    let (px, py) = ((left + x) as f64 + 0.5, (top + y) as f64 + 0.5);
+            // Most of the panorama is nowhere near this photo, and is not even
+            // asked about.
+            let (across, rows) = (correction.across(*cell, left), correction.down(*cell, top));
+            let across = across.start.min(width)..across.end.min(width);
+            sums.par_chunks_mut(width).enumerate().for_each_init(scratch, |long, (y, row)| {
+                if !rows.contains(&y) {
+                    return;
+                }
+                let py = (top + y) as f64 + 0.5;
+                let down = layout.down(py);
+                let mut any = false;
+                for (x, column) in columns.iter().enumerate().take(across.end).skip(across.start) {
+                    let px = (left + x) as f64 + 0.5;
                     let at = [px, py].map(|v| (v / *cell as f64 - 0.5) as f32);
                     let Some((share, gain)) = correction.at(at) else { continue };
-                    let Some((places, lens)) = camera.sees(layout.direction(px, py)) else {
+                    let Some((places, lens)) = camera.sees(layout.towards(*column, down)) else {
                         continue;
                     };
+                    if !any {
+                        row.as_flattened().convert_to_f32_slice(long.as_flattened_mut());
+                        any = true;
+                    }
                     let gain = gain.map(|g| (g + gains[i]).exp() * lens);
                     let rgb = taken(&light, places, gain, brightest);
+                    let sum = &mut long[x];
+                    // Each sum is rounded to a short number, as it is kept.
+                    let short = |v: f32| f16::from_f32(v).to_f32();
                     for c in 0..3 {
-                        sum[c] = f16::from_f32(sum[c].to_f32() + rgb[c] * share);
+                        sum[c] = short(sum[c] + rgb[c] * share);
                     }
-                    sum[3] = f16::from_f32(sum[3].to_f32() + share);
+                    sum[3] = short(sum[3] + share);
+                }
+                if any {
+                    row.as_flattened_mut().convert_from_f32_slice(long.as_flattened());
                 }
             });
             done += 1;
             report(0.95 * done as f32 / needed.len() as f32)
         })?;
-        sums.par_iter_mut().for_each(|sum| {
-            let [r, g, b, share] = sum.map(f16::to_f32);
-            let up = if share > 1e-3 { 1.0 / share } else { 0.0 };
-            *sum = [r * up, g * up, b * up, 0.0].map(f16::from_f32);
+        sums.par_chunks_mut(width).for_each_init(scratch, |long, row| {
+            row.as_flattened().convert_to_f32_slice(long.as_flattened_mut());
+            for sum in long.iter_mut() {
+                let [r, g, b, share] = *sum;
+                let up = if share > 1e-3 { 1.0 / share } else { 0.0 };
+                *sum = [r * up, g * up, b * up, 0.0];
+            }
+            row.as_flattened_mut().convert_from_f32_slice(long.as_flattened());
         });
         left_out.sort_unstable();
         report(1.0)?;
@@ -608,13 +671,37 @@ impl Correction {
         Some(Self { left, top, share: share.blurred(0.7), gain, most })
     }
 
+    /// The columns of the panorama that can have any of the photo, where the
+    /// panorama starts at `first` and a place in small is `cell` pixels wide.
+    /// A few more than that, to be on the safe side of rounding.
+    fn across(&self, cell: usize, first: usize) -> std::ops::Range<usize> {
+        Self::reach(self.left, self.share.width, cell, first)
+    }
+
+    /// The same for rows.
+    fn down(&self, cell: usize, first: usize) -> std::ops::Range<usize> {
+        Self::reach(self.top, self.share.height, cell, first)
+    }
+
+    fn reach(start: usize, length: usize, cell: usize, first: usize) -> std::ops::Range<usize> {
+        // [`Self::at`] is asked about middles of pixels, and has something from one
+        // place before the first to the end of the last.
+        let from = (start * cell).saturating_sub(cell / 2 + 2 + first);
+        let to = ((start + length + 1) * cell + 2).saturating_sub(first);
+        from..to
+    }
+
     /// The share of the photo at a place in small, and what to add to its light.
     fn at(&self, [x, y]: [f32; 2]) -> Option<(f32, [f32; 3])> {
         let (x, y) = (x - self.left as f32, y - self.top as f32);
-        let inside =
-            x > -1.0 && y > -1.0 && x < self.share.width as f32 && y < self.share.height as f32;
-        let share = if inside { self.share.between(x, y) } else { 0.0 };
-        (share > 1e-3).then(|| (share, [0, 1, 2].map(|c| self.gain[c].between(x, y))))
+        let (width, height) = (self.share.width, self.share.height);
+        if !(x > -1.0 && y > -1.0 && x < width as f32 && y < height as f32) {
+            return None;
+        }
+        // All four planes are of one size.
+        let between = Between::new(x, y, width, height);
+        let share = between.of(&self.share);
+        (share > 1e-3).then(|| (share, [0, 1, 2].map(|c| between.of(&self.gain[c]))))
     }
 }
 

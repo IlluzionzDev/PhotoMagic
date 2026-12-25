@@ -9,6 +9,7 @@ mod dng;
 mod libraw;
 mod picture;
 pub mod sample;
+mod strips;
 mod tiff;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -25,7 +26,7 @@ use rawler::rawimage::{BlackLevel, RawImage, RawPhotometricInterpretation as Pho
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 
-pub use dng::{LightPhoto, write_dng};
+pub use dng::{LightPhoto, Packed, pack, write_dng, write_packed};
 pub use picture::LONGEST;
 use picture::Picture;
 pub use tiff::{Entry, directory};

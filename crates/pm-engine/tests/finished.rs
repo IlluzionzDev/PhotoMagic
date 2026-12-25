@@ -100,3 +100,40 @@ fn merged_light_looks_like_the_photo_it_came_from() {
     let (a, b) = (shown(&grey, 0.0), shown(&light(8.0), -40f32.log2()));
     assert!((0..3).all(|c| (a[c] - b[c]).abs() <= 1), "{a:?} {b:?}");
 }
+
+#[test]
+fn the_light_of_a_photo_is_what_was_recorded() {
+    let Some(studio) = studio() else { return };
+    // A width whose rows do not fill the graphics card's rows of memory.
+    let (width, height) = SIZE;
+    let recorded = |x: u32, y: u32| {
+        let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+        [0.01 + 3.0 * u, 0.5 * v, 0.2 + u * v, 0.0].map(f16::from_f32)
+    };
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    let pixels: Vec<[f16; 4]> = places.map(|(x, y)| recorded(x, y)).collect();
+    let raw = RawPhoto {
+        width,
+        height,
+        pixels: Pixels::Light(pixels.clone()),
+        info: Default::default(),
+        ..photo_of(|_, _| [0.1; 3], 0)
+    };
+    let light = studio.stills.develop.light(&raw).unwrap();
+    assert_eq!(light.len(), pixels.len());
+    for (i, (have, want)) in light.iter().zip(&pixels).enumerate() {
+        for c in 0..3 {
+            let (have, want) = (have[c].to_f32(), want[c].to_f32());
+            assert!((have - want).abs() <= want * 0.002 + 1e-4, "{have} not {want} at {i}");
+        }
+        assert_eq!(have[3], f16::ZERO, "nothing is blown out at {i}");
+    }
+    // A sensor's own photo comes out the same way: before white balance.
+    let grey = photo_of(|_, _| [0.2; 3], 0);
+    let light = studio.stills.develop.light(&grey).unwrap();
+    let middle = light[(200 * grey.width + 300) as usize];
+    for c in 0..3 {
+        let want = 0.2 / grey.wb[c];
+        assert!((middle[c].to_f32() - want).abs() < 0.004, "{middle:?}, colour {c}");
+    }
+}
