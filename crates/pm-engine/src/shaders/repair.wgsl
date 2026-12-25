@@ -13,6 +13,8 @@ struct Params {
     lens: u32,          // 1 = there is a lens to correct
     reach: f32,         // the distance of the last lens entry
     blurred: u32,       // 1 = something is out of focus
+    spread: f32,        // how far apart to read, in pixels, for a picture that is
+                        // shown at between half and all of its size; or 0
     offset: vec2i,      // where this part begins in the whole view
     anchor: vec2i,      // a pixel that stays on the same part of the picture
     extent: vec2u,      // how much is drawn; the textures can be larger
@@ -82,8 +84,23 @@ fn sample_sharp(uv: vec2f) -> vec4f {
     return sum;
 }
 
+// For a picture shown at between half and all of its size. A pixel of the
+// screen then covers more than one pixel of the photo and less than four, and
+// one read in the middle of it would skip some of them: fine patterns turn
+// into coarser ones that are not in the photo, and noise looks rougher than it
+// is. Four reads spread over what the pixel covers take all of it in. At full
+// size they fall on one place, and at half size on the four pixels there are.
+fn sample_wide(uv: vec2f) -> vec4f {
+    let by = p.spread / vec2f(textureDimensions(photo));
+    return 0.25 * (textureSampleLevel(photo, smooth_sampler, uv - by, 0.0)
+        + textureSampleLevel(photo, smooth_sampler, uv + vec2f(by.x, -by.y), 0.0)
+        + textureSampleLevel(photo, smooth_sampler, uv + vec2f(-by.x, by.y), 0.0)
+        + textureSampleLevel(photo, smooth_sampler, uv + by, 0.0));
+}
+
 fn sample(uv: vec2f, level: f32) -> vec4f {
     if level == SHARP { return sample_sharp(uv); }
+    if level == 0.0 && p.spread > 0.0 { return sample_wide(uv); }
     return textureSampleLevel(photo, smooth_sampler, uv, level);
 }
 

@@ -258,6 +258,72 @@ fn areas_keep_their_light_when_a_picture_is_rounded_for_a_file() {
     assert!(far == 0 && worst < 0.02, "{far} pixels far off, areas off by {worst}");
 }
 
+/// The green of what a window shows at a zoom, as light, and its size.
+fn shown_at(studio: &Studio, photo: &Photo, settings: &Settings, zoom: f32) -> (usize, Vec<f32>) {
+    let canvas = photo.canvas(settings);
+    let size = ((canvas.width * zoom).round() as u32, (canvas.height * zoom).round() as u32);
+    let target = studio.gpu.photo_target(size);
+    let placement =
+        pm_edit::Placement::zoomed(canvas, [size.0 as f32, size.1 as f32], zoom, [0.5, 0.5]);
+    let show = pm_engine::Show::Picture;
+    let space = DisplaySpace::Srgb;
+    let scene = pm_engine::Scene { photo, settings, placement, space, show, headroom: 0.0 };
+    let mut encoder = studio.gpu.device.create_command_encoder(&Default::default());
+    studio.stills.develop.render(&mut encoder, &mut View::default(), &scene, &target);
+    studio.gpu.queue.submit([encoder.finish()]);
+    let bytes = studio.gpu.read_texture(&target).unwrap();
+    let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let green = |p: &[u8; 8]| decode(f16::from_le_bytes([p[2], p[3]]).to_f32());
+    (size.0 as usize, bytes.as_chunks::<8>().0.iter().map(green).collect())
+}
+
+/// Between half and all of its size, a pixel of the window covers more than one
+/// pixel of the photo and fewer than four. It must show all of what it covers:
+/// a single read in its middle turns fine stripes into coarse ones that are not
+/// in the photo.
+#[test]
+fn a_view_between_half_and_full_size_shows_all_that_each_pixel_covers() {
+    let Some(studio) = studio() else { return };
+    let settings = Settings { sharpen_amount: 0.0, ..Default::default() };
+    let stripes = |x: u32, y: u32| {
+        [0.18 + 0.05 * ((x as f32 * 0.37 + y as f32 * 0.21) * std::f32::consts::TAU).sin(); 3]
+    };
+    let photo = studio.load(&photo_of(stripes, 0));
+    let (full_width, full) = shown_at(&studio, &photo, &settings, 1.0);
+    let full_height = full.len() / full_width;
+    let mean = full.iter().sum::<f32>() / full.len() as f32;
+    // Read once in the middle, the four zooms were off by 0.0046, 0.0091, 0.0107
+    // and 0.0270.
+    for (zoom, most) in [(0.9, 0.0045), (0.75, 0.0055), (2.0 / 3.0, 0.006), (0.55, 0.004)] {
+        let (width, small) = shown_at(&studio, &photo, &settings, zoom);
+        let height = small.len() / width;
+        let scale = 1.0 / zoom;
+        let (mut off, mut left, mut count) = (0.0f64, 0.0f64, 0.0f64);
+        for y in 8..height - 8 {
+            for x in 8..width - 8 {
+                // The average of the full picture over the square that the pixel covers.
+                let (x0, x1) = (x as f32 * scale, (x + 1) as f32 * scale);
+                let (y0, y1) = (y as f32 * scale, (y + 1) as f32 * scale);
+                let (mut total, mut area) = (0.0f32, 0.0f32);
+                for fy in y0 as usize..(y1.ceil() as usize).min(full_height) {
+                    let tall = (y1.min(fy as f32 + 1.0) - y0.max(fy as f32)).max(0.0);
+                    for fx in x0 as usize..(x1.ceil() as usize).min(full_width) {
+                        let wide = (x1.min(fx as f32 + 1.0) - x0.max(fx as f32)).max(0.0);
+                        total += full[fy * full_width + fx] * wide * tall;
+                        area += wide * tall;
+                    }
+                }
+                let want = total / area;
+                off += f64::from((small[y * width + x] - want).powi(2));
+                left += f64::from((want - mean).powi(2));
+                count += 1.0;
+            }
+        }
+        let (off, left) = ((off / count).sqrt(), (left / count).sqrt());
+        assert!(off < most && off < left * 0.25, "at {zoom}: off by {off}, of {left}");
+    }
+}
+
 #[test]
 fn a_crop_exports_exactly_those_pixels() {
     let Some(studio) = studio() else { return };

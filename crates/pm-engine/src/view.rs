@@ -495,7 +495,9 @@ pub(crate) struct GeometryParams {
     reach: f32,
     /// 1 = something is out of focus.
     blurred: u32,
-    pad: u32,
+    /// How far from the middle of a pixel the photo is read, in its own pixels,
+    /// when it is shown at between half and all of its size. Otherwise 0.
+    spread: f32,
     /// Where the part that is drawn begins in the whole view.
     pub offset: [i32; 2],
     /// A pixel of the whole view that stays on the same part of the picture when
@@ -1535,17 +1537,26 @@ impl Shape {
 
         let detail = photo.detail.is_some() && scale < 1.999;
         let aligned = placement.canvas.is_straight() && warp.changes_nothing();
+        // Between half and all of its size, a pixel of the screen covers more
+        // than one pixel of the photo. The reads are spread so that together
+        // they are as wide as what it covers: one read mixes pixels as a tent
+        // two pixels wide does, and a square of `scale` pixels over pixels of
+        // one is wider than that by (scale² - 1) / 12, counted as the mean
+        // square of the distance. A turned or bent picture near its full size
+        // is better off with the careful reading that keeps it sharp.
+        let wide = detail && scale > if aligned { 1.0 } else { 1.25 };
+        let spread = if wide { ((scale * scale - 1.0) / 12.0).sqrt() } else { 0.0 };
         let params = GeometryParams {
             matrix: to_gpu(&matrix),
             to_uv_x,
             to_uv_y,
             luma: photo.luma_camera,
             level: if detail { 0.0 } else { (scale / 2.0).log2().max(0.0) },
-            sharp: u32::from(detail && !aligned),
+            sharp: u32::from(detail && !aligned && spread == 0.0),
             lens: u32::from(warp.lens.is_some()),
             reach: LENS_REACH,
             blurred: 0,
-            pad: 0,
+            spread,
             offset: [0; 2],
             // To the nearest pixel, so that it stays put when the picture all but
             // fits its place.
