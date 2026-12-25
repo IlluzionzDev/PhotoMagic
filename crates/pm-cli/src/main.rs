@@ -63,7 +63,11 @@ pm models delete <name>...
 pm assess <raw>...                  how sharp photos are, whose eyes are closed, and how
                                     much each looks like the one before
 pm check <raw>...                   confirm that exports match the screen
-pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed";
+pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed
+pm bench stages <raw>               how long each step of a frame takes on the graphics card
+pm bench regions <raw>              check that parts of a picture drawn on their own fit together
+pm snapshot <raw> <folder>          draw a photo in many ways, to compare two versions of PhotoMagic
+pm snapshot compare <folder> <folder>   tell how far two such sets of pictures are apart";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -86,6 +90,10 @@ fn main() -> Result<()> {
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
         }
+        ["bench", "stages", file] => bench_stages(Path::new(file)),
+        ["snapshot", "compare", a, b] => compare_snapshots(Path::new(a), Path::new(b)),
+        ["bench", "regions", file] => region_error(Path::new(file)),
+        ["snapshot", file, folder] => snapshot(Path::new(file), Path::new(folder)),
         _ => {
             println!("{HELP}");
             Ok(())
@@ -802,8 +810,8 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     let mut photo = develop.load(raw);
     develop.add_detail(&mut photo, None);
     gpu.wait();
+    // Kept from frame to frame, as the window keeps it.
     let target = gpu.photo_target(SCREEN);
-    let target_view = target.create_view(&Default::default());
     let histogram = HistogramReader::new(gpu);
     let busy = Settings {
         white_balance: Some(WhiteBalance { kelvin: 5900.0, tint: 5.0 }),
@@ -842,8 +850,9 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                     headroom: 0.0,
                 };
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                develop.render(&mut encoder, &mut drawing, &scene, &target);
-                histogram.record(&mut encoder, &target_view, SCREEN);
+                develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
+                let view = target.create_view(&Default::default());
+                histogram.record(&mut encoder, &view, SCREEN);
                 gpu.queue.submit([encoder.finish()]);
                 gpu.wait();
             })
@@ -930,8 +939,8 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
     let mut photo = develop.load(raw);
     develop.add_detail(&mut photo, None);
     gpu.wait();
+    // Kept from frame to frame, as the window keeps it.
     let target = gpu.photo_target(SCREEN);
-    let target_view = target.create_view(&Default::default());
     let histogram = HistogramReader::new(gpu);
     let busy = Settings { masks: ten_masks(), ..everything(photo.size(0)) };
     // What moves, and how fine the photo has to be: the settings, then the
@@ -995,8 +1004,9 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                     headroom: 0.0,
                 };
                 let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                develop.render(&mut encoder, &mut drawing, &scene, &target);
-                histogram.record(&mut encoder, &target_view, SCREEN);
+                develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
+                let view = target.create_view(&Default::default());
+                histogram.record(&mut encoder, &view, SCREEN);
                 gpu.queue.submit([encoder.finish()]);
                 gpu.wait();
             };
@@ -1011,6 +1021,436 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
         }
     }
     println!("     {} MB for the picture and its masks", drawing.bytes() / 1_000_000);
+}
+
+/// A view as the window draws it, with 16 bits for each colour.
+fn drawn(
+    gpu: &Gpu,
+    develop: &Develop,
+    view: &mut View,
+    scene: &Scene<'_>,
+    size: (u32, u32),
+) -> Result<Vec<u16>> {
+    drawn_part(gpu, develop, view, scene, [0, 0], size)
+}
+
+/// The same for the part of a view that begins at `from`.
+fn drawn_part(
+    gpu: &Gpu,
+    develop: &Develop,
+    view: &mut View,
+    scene: &Scene<'_>,
+    from: [i32; 2],
+    size: (u32, u32),
+) -> Result<Vec<u16>> {
+    let target = gpu.photo_target(size);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    develop.render_part(&mut encoder, view, scene, from, &target);
+    gpu.queue.submit([encoder.finish()]);
+    let texels = gpu.read_texture(&target)?;
+    let whole = |p: &[u8; 8]| {
+        [0, 2, 4].map(|i| {
+            let v = f16::from_le_bytes([p[i], p[i + 1]]).to_f32();
+            (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+        })
+    };
+    Ok(texels.as_chunks::<8>().0.iter().flat_map(whole).collect())
+}
+
+/// Draws parts of a view of a real photo on their own, with as much around them
+/// as the engine says it needs, and tells how far they are from the same pixels
+/// of the whole view: nothing, or the tiles of an export would not fit together
+/// and a picture that is moved would show where. With half as much around them
+/// there should be a difference, or more is drawn than has to be.
+fn region_error(file: &Path) -> Result<()> {
+    let gpu = Gpu::headless()?;
+    let develop = engine(&gpu)?;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let mut photo = develop.load(&raw);
+    develop.add_detail(&mut photo, None);
+    // At even and at odd places: half-size steps must not depend on that.
+    let regions = [(600u32, 400u32, 256u32, 256u32), (1301, 701, 160, 480), (1800, 301, 512, 96)];
+    let mut wrong = 0;
+    println!("edit        zoom  reach   off with it   off with half of it  (8-bit steps)");
+    for (name, mut settings) in edits(&photo, raw.is_finished()) {
+        photo.measure_upright(&mut settings);
+        let canvas = photo.canvas(&settings);
+        for zoom in [0.4, 0.75, 1.0, 2.0, 4.0] {
+            let placement = Placement::zoomed(canvas, area(SCREEN), zoom, [0.45, 0.55]);
+            let scene = Scene {
+                photo: &photo,
+                settings: &settings,
+                placement,
+                space: DisplaySpace::DisplayP3,
+                show: Show::Picture,
+                headroom: 0.0,
+            };
+            let whole = drawn(&gpu, &develop, &mut View::default(), &scene, SCREEN)?;
+            let reach = develop.reach(&scene);
+            let mut off = [0.0; 2];
+            for (margin, off) in [reach, reach / 2].into_iter().zip(&mut off) {
+                let mut most = 0u16;
+                for (x, y, w, h) in regions {
+                    let size = (w + 2 * margin, h + 2 * margin);
+                    let from = [x as i32 - margin as i32, y as i32 - margin as i32];
+                    let pixels =
+                        drawn_part(&gpu, &develop, &mut View::default(), &scene, from, size)?;
+                    for row in 0..h {
+                        let a = ((row + margin) * size.0 + margin) as usize * 3;
+                        let b = ((row + y) * SCREEN.0 + x) as usize * 3;
+                        let (a, b) =
+                            (&pixels[a..a + w as usize * 3], &whole[b..b + w as usize * 3]);
+                        most = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).fold(most, u16::max);
+                    }
+                }
+                *off = f64::from(most) / 257.0;
+            }
+            wrong += usize::from(off[0] > 0.0);
+            println!("{name:<10} {zoom:>5} {reach:>6} {:>13.3} {:>21.3}", off[0], off[1]);
+        }
+    }
+    anyhow::ensure!(wrong == 0, "{wrong} parts differ from the whole");
+    println!("every part is the same as in the whole");
+    Ok(())
+}
+
+/// Edits that between them use every part of the engine.
+fn edits(photo: &Photo, finished: bool) -> Vec<(&'static str, Settings)> {
+    let size = photo.size(0);
+    let plain = start_of(finished);
+    let strong = Settings {
+        white_balance: Some(WhiteBalance { kelvin: 5900.0, tint: 5.0 }),
+        contrast: 30.0,
+        clarity: 50.0,
+        noise_luminance: 30.0,
+        ..everything(size)
+    };
+    let looks = Settings {
+        monochrome: true,
+        grey_mix: [20.0, -10.0, 0.0, 30.0, 0.0, -40.0, 10.0, 0.0],
+        grain_amount: 40.0,
+        vignette_amount: 30.0,
+        blacks: -30.0,
+        whites: 25.0,
+        sharpen_amount: 80.0,
+        sharpen_masking: 40.0,
+        noise_colour: 60.0,
+        texture: -40.0,
+        dehaze: -20.0,
+        ..plain.clone()
+    };
+    let colours = Settings {
+        saturation: 20.0,
+        vibrance: -30.0,
+        mixer_hue: [10.0, -20.0, 30.0, 0.0, -15.0, 0.0, 25.0, 0.0],
+        mixer_luminance: [-20.0, 0.0, 15.0, 0.0, 30.0, -25.0, 0.0, 10.0],
+        calibrate_red: [10.0, -10.0],
+        calibrate_shadows: 20.0,
+        defringe_purple: 8.0,
+        distortion: 20.0,
+        hdr: 2.0,
+        turns: 1,
+        ..plain.clone()
+    };
+    let retouched = Settings {
+        masks: ten_masks(),
+        spots: sixty_spots(),
+        sharpen_amount: 40.0,
+        ..plain.clone()
+    };
+    vec![
+        ("plain", plain.clone()),
+        ("strong", strong.clone()),
+        ("looks", looks),
+        ("colours", colours),
+        ("masks", Settings { masks: ten_masks(), ..strong }),
+        ("healed", Settings { spots: sixty_spots(), ..plain }),
+        ("retouched", retouched),
+    ]
+}
+
+const SNAPSHOT: (u32, u32) = (1200, 800);
+
+/// Draws a photo with several edits, in several views, and as exports. Each
+/// picture becomes a file of 16-bit numbers that `compare_snapshots` reads.
+fn snapshot(file: &Path, folder: &Path) -> Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let gpu = Gpu::headless()?;
+    let renderer = StillRenderer::new(&gpu, engine(&gpu)?);
+    let develop = &renderer.develop;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let mut photo = develop.load(&raw);
+    develop.add_detail(&mut photo, None);
+    let save = |name: &str, size: (u32, u32), pixels: &[u16]| -> Result<()> {
+        let mut bytes = Vec::with_capacity(8 + pixels.len() * 2);
+        bytes.extend(size.0.to_le_bytes());
+        bytes.extend(size.1.to_le_bytes());
+        bytes.extend(pixels.iter().flat_map(|v| v.to_le_bytes()));
+        Ok(std::fs::write(folder.join(format!("{name}.bin")), bytes)?)
+    };
+    for (name, mut settings) in edits(&photo, raw.is_finished()) {
+        photo.measure_upright(&mut settings);
+        let canvas = photo.canvas(&settings);
+        let room = area(SNAPSHOT);
+        let views = [
+            ("fit", Placement::fitted(canvas, room, 0.0)),
+            ("full", Placement::zoomed(canvas, room, 1.0, [0.5, 0.5])),
+            ("corner", Placement::zoomed(canvas, room, 1.0, [0.1, 0.85])),
+            ("double", Placement::zoomed(canvas, room, 2.0, [0.4, 0.6])),
+            ("third", Placement::zoomed(canvas, room, 0.3, [0.5, 0.5])),
+        ];
+        for (view, placement) in views {
+            let scene = Scene {
+                photo: &photo,
+                settings: &settings,
+                placement,
+                space: DisplaySpace::DisplayP3,
+                show: Show::Picture,
+                headroom: if settings.hdr > 0.0 { 1.5 } else { 0.0 },
+            };
+            let pixels = drawn(&gpu, develop, &mut View::default(), &scene, SNAPSHOT)?;
+            save(&format!("{name}-{view}"), SNAPSHOT, &pixels)?;
+        }
+        // What is shown instead of the picture.
+        let shows: &[(&str, Show)] = match name {
+            "retouched" => &[
+                ("mask", Show::Mask(1, pm_engine::Overlay::Red)),
+                ("range", Show::Mask(8, pm_engine::Overlay::WhiteOnBlack)),
+                ("dust", Show::Dust(60)),
+            ],
+            "looks" => &[("sharpening", Show::SharpeningMask), ("whole", Show::WholePhoto)],
+            _ => &[],
+        };
+        for (shown, show) in shows {
+            let placement = Placement::zoomed(canvas, room, 1.0, [0.5, 0.5]);
+            let scene = Scene {
+                photo: &photo,
+                settings: &settings,
+                placement,
+                space: DisplaySpace::Srgb,
+                show: *show,
+                headroom: 0.0,
+            };
+            let pixels = drawn(&gpu, develop, &mut View::default(), &scene, SNAPSHOT)?;
+            save(&format!("{name}-{shown}"), SNAPSHOT, &pixels)?;
+        }
+        // As files: whole, small, and with the highlights of HDR.
+        let srgb = DisplaySpace::Srgb;
+        if matches!(name, "plain" | "retouched") {
+            let whole = renderer.render_deep(&photo, &settings, srgb)?;
+            save(&format!("{name}-whole"), (whole.width, whole.height), &whole.rgb)?;
+        } else {
+            let whole = renderer.render(&photo, &settings, srgb)?;
+            save(&format!("{name}-whole"), (whole.width, whole.height), &wide(&whole.rgb))?;
+        }
+        if settings.hdr > 0.0 {
+            let bright = renderer.render_bright(&photo, &settings, DisplaySpace::DisplayP3)?;
+            save(&format!("{name}-bright"), (bright.width, bright.height), &bright.rgb)?;
+        }
+        let thumb = renderer.small(&photo, &settings, 512, srgb)?;
+        save(&format!("{name}-thumb"), (thumb.width, thumb.height), &wide(&thumb.rgb))?;
+        println!("{name}");
+    }
+    Ok(())
+}
+
+fn wide(eight: &[u8]) -> Vec<u16> {
+    eight.iter().map(|v| u16::from(*v) * 257).collect()
+}
+
+/// How far the pictures of two snapshots are apart, in steps of 8 bits.
+fn compare_snapshots(a: &Path, b: &Path) -> Result<()> {
+    let read = |path: &Path| -> Result<((u32, u32), Vec<u16>)> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        anyhow::ensure!(bytes.len() >= 8, "{} is no snapshot", path.display());
+        let side = |at: usize| u32::from_le_bytes([0, 1, 2, 3].map(|i| bytes[at + i]));
+        let pixels = bytes[8..].as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes(*p));
+        Ok(((side(0), side(4)), pixels.collect()))
+    };
+    let mut names: Vec<_> = std::fs::read_dir(a)?
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.ends_with(".bin"))
+        .collect();
+    names.sort();
+    let (mut worst, mut differ) = (0.0f64, 0);
+    println!(
+        "{:<24} {:>9} {:>9} {:>9} {:>12}",
+        "picture", "average", "99.9%", "most", "over 1 step"
+    );
+    for name in &names {
+        let ((size, old), (other, new)) = (read(&a.join(name))?, read(&b.join(name))?);
+        if size != other || old.len() != new.len() {
+            println!("{name:<24} sizes differ: {size:?} and {other:?}");
+            differ += 1;
+            continue;
+        }
+        // Counted, as sorting a whole photo takes long.
+        let mut counts = vec![0u64; 65536];
+        for (a, b) in old.iter().zip(&new) {
+            counts[usize::from(a.abs_diff(*b))] += 1;
+        }
+        let all = old.len().max(1) as u64;
+        let sum: u64 = counts.iter().enumerate().map(|(off, n)| off as u64 * n).sum();
+        let steps = |v: f64| v / 257.0;
+        let over: u64 = counts[258..].iter().sum();
+        let largest = counts.iter().rposition(|n| *n > 0).unwrap_or(0);
+        let mut seen = 0;
+        let at = counts.iter().position(|n| {
+            seen += n;
+            seen * 1000 >= all * 999
+        });
+        let most = steps(largest as f64);
+        let nearly = steps(at.unwrap_or(0) as f64);
+        let average = steps(sum as f64 / all as f64);
+        worst = worst.max(most);
+        if most == 0.0 {
+            continue;
+        }
+        differ += 1;
+        // Where they differ, to find out why.
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        let mut worst_at = (0, 0, [0u16; 3], [0u16; 3]);
+        for (at, (a, b)) in old.as_chunks::<3>().0.iter().zip(new.as_chunks::<3>().0).enumerate() {
+            if a != b {
+                let (x, y) = (at as u32 % size.0, at as u32 / size.0);
+                (left, top) = (left.min(x), top.min(y));
+                (right, bottom) = (right.max(x), bottom.max(y));
+                if (0..3).any(|i| usize::from(a[i].abs_diff(b[i])) == largest) {
+                    worst_at = (x, y, *a, *b);
+                }
+            }
+        }
+        println!(
+            "{:<24} {average:>9.4} {nearly:>9.3} {most:>9.2} {:>11.4}%   in {left},{top} to {right},{bottom} of {}x{}, most at {},{}: {:?} and {:?}",
+            name.trim_end_matches(".bin"),
+            over as f64 * 100.0 / all as f64,
+            size.0,
+            size.1,
+            worst_at.0,
+            worst_at.1,
+            worst_at.2.map(|v| v / 257),
+            worst_at.3.map(|v| v / 257),
+        );
+    }
+    println!("{differ} of {} pictures differ, by {worst:.2} steps at most", names.len());
+    Ok(())
+}
+
+/// Draws frames in which everything changes, and tells how long each step took
+/// on the graphics card, on average. The rest of a frame is the time that
+/// recording it takes, and waiting.
+fn bench_stages(file: &Path) -> Result<()> {
+    let gpu = Gpu::headless_timed()?;
+    let develop = engine(&gpu)?;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let mut photo = develop.load(&raw);
+    develop.add_detail(&mut photo, None);
+    gpu.wait();
+    let strong = Settings {
+        white_balance: Some(WhiteBalance { kelvin: 5900.0, tint: 5.0 }),
+        contrast: 30.0,
+        clarity: 50.0,
+        noise_luminance: 30.0,
+        ..everything(photo.size(0))
+    };
+    let plain = start_of(false);
+    let masked = Settings { masks: ten_masks(), ..strong.clone() };
+    let healed = Settings { spots: sixty_spots(), ..plain.clone() };
+    // What changes from frame to frame: the settings, then the middle of the
+    // picture.
+    type Move = fn(&mut Settings, &mut [f32; 2], usize);
+    // Enough to make every step start again, too little to change the work.
+    let everything: Move = |s, _, i| s.perspective_vertical += 0.001 * (i % 7) as f32;
+    let paint: Move = |s, _, i| {
+        let dab =
+            |j: usize| Dab::new([0.2 + 0.003 * j as f32, 0.5 + 0.1 * (j as f32 * 0.1).sin()], 1.0);
+        if let Shape::Brush { strokes } = &mut s.masks[1].parts[0].shape {
+            strokes.push(Stroke {
+                size: 0.06,
+                path: (0..=i).map(dab).collect(),
+                ..Stroke::default()
+            });
+        }
+    };
+    let pan: Move = |_, middle, i| middle[0] = 0.5 + 0.2 * (i as f32 * 0.05).sin();
+    let through: Move = |s, _, i| s.spots[7].path = Line::point([0.3 + 0.001 * i as f32, 0.5]);
+    let alone: Move = |s, _, i| s.spots[7].path = Line::point([0.45 + 0.001 * i as f32, 0.6]);
+    let all: [(&str, &Settings, Move, &[Option<f32>]); 9] = [
+        ("unedited", &plain, everything, &[None, Some(1.0)]),
+        ("strong edit", &strong, everything, &[None, Some(1.0)]),
+        ("ten masks", &masked, everything, &[None, Some(1.0)]),
+        ("healed", &healed, everything, &[None, Some(1.0)]),
+        ("painting", &masked, paint, &[None, Some(1.0)]),
+        ("panning, ten masks", &masked, pan, &[Some(1.0), Some(4.0)]),
+        ("panning, healed", &healed, pan, &[Some(1.0)]),
+        ("moving a spot through what a line is healed from", &healed, through, &[None, Some(1.0)]),
+        ("moving a spot on its own", &healed, alone, &[None, Some(1.0)]),
+    ];
+    let histogram = HistogramReader::new(&gpu);
+    for (name, settings, change, zooms) in all {
+        for zoom in zooms {
+            let target = gpu.photo_target(SCREEN);
+            let mut drawing = View::default();
+            let mut sums: Vec<(String, f64)> = Vec::new();
+            let (mut recording, mut whole) = (0.0, 0.0);
+            const FRAMES: usize = 40;
+            for i in 0..FRAMES + 1 {
+                let mut settings = settings.clone();
+                let mut middle = [0.5; 2];
+                change(&mut settings, &mut middle, i);
+                let canvas = photo.canvas(&settings);
+                let placement = match zoom {
+                    Some(zoom) => Placement::zoomed(canvas, area(SCREEN), *zoom, middle),
+                    None => Placement::fitted(canvas, area(SCREEN), 0.0),
+                };
+                let scene = Scene {
+                    photo: &photo,
+                    settings: &settings,
+                    placement,
+                    space: DisplaySpace::DisplayP3,
+                    show: Show::Picture,
+                    headroom: 0.0,
+                };
+                let start = Instant::now();
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
+                let view = target.create_view(&Default::default());
+                histogram.record(&mut encoder, &view, SCREEN);
+                gpu.end_timed_frame(&mut encoder);
+                gpu.queue.submit([encoder.finish()]);
+                let recorded = start.elapsed().as_secs_f64() * 1000.0;
+                gpu.wait();
+                let done = start.elapsed().as_secs_f64() * 1000.0;
+                let times = gpu.times();
+                // The first frame also makes room for everything.
+                if i == 0 {
+                    continue;
+                }
+                recording += recorded;
+                whole += done;
+                // The same step can come more than once in a frame.
+                for (step, ms) in times {
+                    match sums.iter_mut().find(|s| s.0 == step) {
+                        Some(sum) => sum.1 += ms,
+                        None => sums.push((step, ms)),
+                    }
+                }
+            }
+            let frames = FRAMES as f64;
+            let on_card: f64 = sums.iter().map(|s| s.1).sum::<f64>() / frames;
+            println!(
+                "{name}, {}: {:.2} ms a frame, {:.2} of them recording and {on_card:.2} drawing",
+                zoom.map_or("fit".to_string(), |z| format!("{:.0}%", z * 100.0)),
+                whole / frames,
+                recording / frames,
+            );
+            for (step, ms) in &sums {
+                println!("    {step:<28} {:>6.2} ms", ms / frames);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Repeats a photo to stand in for a larger sensor. Copying by whole Bayer
