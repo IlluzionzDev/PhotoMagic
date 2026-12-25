@@ -192,8 +192,13 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "damaged" {
         return damaged(app, folder);
     }
+    let opened = Instant::now();
     command(app, Command::Develop)?;
     wait_until(app, "loading the first photo", |app| app.photo_ready())?;
+    println!(
+        "first photo: ready {:.0} ms after it was opened",
+        opened.elapsed().as_secs_f64() * 1e3
+    );
     // By itself, without anything being touched.
     app.draw()?;
     let start = Instant::now();
@@ -206,7 +211,11 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
         app.idle()?;
         std::thread::sleep(Duration::from_millis(2));
     }
-    println!("histogram: shown {:.0} ms after the photo", start.elapsed().as_secs_f64() * 1e3);
+    println!(
+        "histogram: shown {:.0} ms after the photo, {:.0} ms after it was opened",
+        start.elapsed().as_secs_f64() * 1e3,
+        opened.elapsed().as_secs_f64() * 1e3
+    );
     screenshot(app, folder, "01-develop")?;
     memory(app, "in Develop")?;
     if part == "retouch" {
