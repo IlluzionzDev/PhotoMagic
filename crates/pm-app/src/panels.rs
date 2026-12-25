@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use pm_edit::{Body, Combine, Group, LocalSlider, Shape, Slider, SpotKind, UprightMode};
+use slint::platform::Key;
 use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel};
 
 use crate::commands::{Command, Shortcut};
@@ -483,10 +484,16 @@ impl Panels {
     fn show_dialog(&mut self, ui: &ui::App, model: &Model) {
         let dialogs = ui.global::<ui::Dialogs>();
         let opened = self.dialog != model.dialog;
+        let kind = |d: &Option<Dialog>| d.as_ref().map(std::mem::discriminant);
+        let another = kind(&self.dialog) != kind(&model.dialog);
         self.dialog.clone_from(&model.dialog);
-        if opened {
+        // Not for another topic in the help, for example.
+        if another {
             // Whatever had the keyboard in the last dialog is gone now. A field
             // in the next one takes it when it appears.
+            let keys = ui.global::<ui::Keys>();
+            keys.set_in_dialog(self.dialog.is_some());
+            keys.set_tabbing(false);
             ui.invoke_focus_photo();
         }
         if self.shelf.borrow_mut().show_dialog(ui, model, opened, self.cache_bytes) {
@@ -593,7 +600,7 @@ impl Panels {
                 dialogs.set_current(ui::Dialog::Lightroom);
             }
             Some(dialog @ (Dialog::Help(_) | Dialog::Welcome | Dialog::About)) => {
-                dialogs.set_current(help::show(ui, model, dialog, opened));
+                dialogs.set_current(help::show(ui, model, dialog, another));
             }
             // The library's own.
             Some(_) => {}
@@ -658,6 +665,7 @@ pub fn connect(
 
     on!(Rows.on_grab release, |m, id| m.row_grab(id as usize));
     on!(Rows.on_slide keep, |m, by| m.row_drag(by));
+    on!(Rows.on_select keep, |m, id| m.row_select(id as usize));
     on!(Rows.on_let_go keep, |m| m.let_go());
     on!(Rows.on_reset release, |m, id| m.row_reset(id as usize));
     on!(Rows.on_typed keep, |m, id, text| m.row_type(id as usize, &text));
@@ -804,10 +812,22 @@ pub fn connect(
             m.space_released();
         }
     });
-    let state = model.clone();
+    let (state, weak) = (model.clone(), ui.as_weak());
     ui.global::<ui::Keys>().on_pressed(move |text, command, shift, alt, repeat| {
         let mut model = state.borrow_mut();
         let base = base_key(&text);
+        // Slint goes to the next control if nobody else wants the key.
+        if text == SharedString::from(Key::Tab) && !command && !alt && !model.awaits_shortcut() {
+            let Some(ui) = weak.upgrade() else { return false };
+            let keys = ui.global::<ui::Keys>();
+            if keys.get_in_dialog() {
+                keys.set_tabbing(true);
+                return false;
+            }
+            if keys.get_walking() {
+                return false;
+            }
+        }
         // On some keyboards signs such as [ need Alt or Shift. If the plain key
         // means nothing with those held, look for the sign itself.
         let same = base == text.to_lowercase().as_str();

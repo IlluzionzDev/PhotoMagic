@@ -50,6 +50,8 @@ pub struct UiWindow {
     window: Arc<Window>,
     size: Cell<PhysicalSize>,
     needs_redraw: Cell<bool>,
+    /// How much larger than usual everything is, if someone wants that.
+    zoom: Cell<f32>,
     pointer: Cell<LogicalPosition>,
     /// The finger or pen that acts as the mouse.
     touch: Cell<Option<u64>>,
@@ -69,18 +71,54 @@ impl UiWindow {
             renderer,
             size: Cell::new(PhysicalSize::new(size.width, size.height)),
             needs_redraw: Cell::new(true),
+            // Set for real before the first frame.
+            zoom: Cell::new(0.0),
             pointer: Cell::default(),
             touch: Cell::default(),
             held: Cell::default(),
             last_key: RefCell::default(),
             window,
         });
-        ui.slint.dispatch_event(UiEvent::ScaleFactorChanged {
-            scale_factor: ui.window.scale_factor() as f32,
-        });
-        ui.resized(size.width, size.height);
+        ui.set_size(1.0);
+        // So that the app sees to the size itself before the first frame.
+        ui.zoom.set(0.0);
         ui.slint.dispatch_event(UiEvent::WindowActiveChanged(true));
         Ok(ui)
+    }
+
+    /// Pixels for each unit of the interface.
+    pub fn scale(&self) -> f32 {
+        self.window.scale_factor() as f32 * self.zoom.get()
+    }
+
+    /// Makes the interface larger or smaller. Returns whether that changed anything.
+    pub fn set_size(&self, zoom: f32) -> bool {
+        if self.zoom.replace(zoom) == zoom {
+            return false;
+        }
+        self.slint.dispatch_event(UiEvent::ScaleFactorChanged { scale_factor: self.scale() });
+        let size = self.window.inner_size();
+        self.resized(size.width, size.height);
+        true
+    }
+
+    /// Whether some part of the interface gets what is typed.
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard_at().is_some()
+    }
+
+    /// Where the part is that gets what is typed: its middle, in units of the interface.
+    pub fn keyboard_at(&self) -> Option<(f32, f32)> {
+        let inner = i_slint_core::window::WindowInner::from_pub(&self.slint);
+        let item = inner.focus_item.borrow().upgrade()?;
+        let place = item.geometry();
+        let middle = item.map_to_window(place.center());
+        Some((middle.x, middle.y))
+    }
+
+    pub fn type_key(&self, key: Key) {
+        self.send(UiEvent::KeyPressed { text: key.into() });
+        self.send(UiEvent::KeyReleased { text: key.into() });
     }
 
     pub fn resized(&self, width: u32, height: u32) {
@@ -157,13 +195,13 @@ impl UiWindow {
     pub fn handle(&self, event: &WindowEvent) {
         let position = self.pointer.get();
         match event {
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                self.send(UiEvent::ScaleFactorChanged { scale_factor: *scale_factor as f32 });
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.send(UiEvent::ScaleFactorChanged { scale_factor: self.scale() });
             }
             WindowEvent::ModifiersChanged(now) => self.held.set(now.state()),
             WindowEvent::Focused(active) => self.send(UiEvent::WindowActiveChanged(*active)),
             WindowEvent::CursorMoved { position, .. } => {
-                let at = position.to_logical::<f32>(self.window.scale_factor());
+                let at = position.to_logical::<f32>(self.scale().into());
                 self.send(UiEvent::PointerMoved { position: LogicalPosition::new(at.x, at.y) });
             }
             WindowEvent::CursorLeft { .. } => self.send(UiEvent::PointerExited),
@@ -181,7 +219,7 @@ impl UiWindow {
             }
             // Windows reports pens this way, and touch screens do everywhere.
             WindowEvent::Touch(touch) => {
-                let at = touch.location.to_logical::<f32>(self.window.scale_factor());
+                let at = touch.location.to_logical::<f32>(self.scale().into());
                 let (position, button) =
                     (LogicalPosition::new(at.x, at.y), PointerEventButton::Left);
                 let is_first = self.touch.get().is_none_or(|id| id == touch.id);
@@ -206,7 +244,7 @@ impl UiWindow {
                 let (delta_x, delta_y) = match delta {
                     MouseScrollDelta::LineDelta(x, y) => (x * 60.0, y * 60.0),
                     MouseScrollDelta::PixelDelta(d) => {
-                        let d = d.to_logical::<f32>(self.window.scale_factor());
+                        let d = d.to_logical::<f32>(self.scale().into());
                         (d.x, d.y)
                     }
                 };

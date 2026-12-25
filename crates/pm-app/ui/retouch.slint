@@ -1,6 +1,6 @@
-import { Commands, Theme } from "theme.slint";
+import { Commands, Keys, Theme } from "theme.slint";
 import {
-    AdjustmentSlider, Choice, CommandButton, Field, PanelTitle, SliderRow, Tabs, TextButton, Tick,
+    AdjustmentSlider, Choice, CommandButton, Field, PanelTitle, Reach, SliderRow, Tabs, TextButton, Tick,
 } from "controls.slint";
 
 export struct MaskRow { name: string, on: bool, inverted: bool }
@@ -121,6 +121,7 @@ component Eye inherits Rectangle {
             : "M 0.7 3 Q 7.5 10.9 14.3 3";
     }
     TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 // How a shape joins the ones before it. Click for the next way.
@@ -147,6 +148,7 @@ component Sign inherits Rectangle {
             : "M 1.5 9 L 1.5 4.5 A 3.5 3.5 0 0 1 8.5 4.5 L 8.5 9";
     }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Reach { usable: root.enabled; used => { root.clicked(); } }
 }
 
 component RowButton inherits Rectangle {
@@ -167,6 +169,7 @@ component RowButton inherits Rectangle {
         font-size: Theme.small;
     }
     touch := TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 component MaskList inherits VerticalLayout {
@@ -182,6 +185,7 @@ component MaskList inherits VerticalLayout {
                 clicked => { Retouch.choose-mask(index); }
                 double-clicked => { root.renaming = index; }
             }
+            Reach { used => { Retouch.choose-mask(index); } }
             Eye {
                 x: 8px;
                 on: mask.on;
@@ -203,7 +207,7 @@ component MaskList inherits VerticalLayout {
             }
             remove := RowButton {
                 x: parent.width - self.width - 8px;
-                visible: root.renaming != index && (touch.has-hover || self.hovered);
+                visible: root.renaming != index && (touch.has-hover || self.hovered || Keys.walking);
                 text: "Delete";
                 clicked => { Retouch.delete-mask(index); }
             }
@@ -230,6 +234,7 @@ component MaskList inherits VerticalLayout {
                 accessible-role: list-item;
                 accessible-label: part.label;
                 over := TouchArea { clicked => { Retouch.choose-part(at); } }
+                Reach { used => { Retouch.choose-part(at); } }
                 Sign {
                     x: 32px;
                     how: part.how;
@@ -245,14 +250,14 @@ component MaskList inherits VerticalLayout {
                 }
                 invert := RowButton {
                     x: drop.x - self.width;
-                    visible: part.inverted || over.has-hover || self.hovered || drop.hovered;
+                    visible: part.inverted || over.has-hover || self.hovered || drop.hovered || Keys.walking;
                     text: part.inverted ? "Inverted" : "Invert";
                     active: part.inverted;
                     clicked => { Retouch.invert-part(at); }
                 }
                 drop := RowButton {
                     x: parent.width - self.width - 8px;
-                    visible: over.has-hover || self.hovered || invert.hovered;
+                    visible: over.has-hover || self.hovered || invert.hovered || Keys.walking;
                     text: "Delete";
                     clicked => { Retouch.delete-part(at); }
                 }
@@ -351,6 +356,7 @@ export component MaskPanel inherits VerticalLayout {
                 commands: "M 1 1 L 7 7 M 7 1 L 1 7";
             }
             swatch := TouchArea { clicked => { Retouch.remove-sample(at); } }
+            Reach { used => { Retouch.remove-sample(at); } }
         }
         VerticalLayout {
             alignment: center;

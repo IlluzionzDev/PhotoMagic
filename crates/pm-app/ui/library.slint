@@ -1,7 +1,7 @@
 import { ListView, ScrollView, Slider } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import {
-    Choice, CommandButton, Field, MenuList, PanelTitle, Tabs, TextButton, Tick,
+    Choice, CommandButton, Field, MenuList, PanelTitle, Reach, Tabs, TextButton, Tick,
 } from "controls.slint";
 
 // Headings, then what photos can come from.
@@ -69,6 +69,7 @@ export component SourceList inherits Rectangle {
                     }
                 }
             }
+            Reach { usable: !entry.heading; used => { Sources.choose(index); } }
             if entry.heading: Text {
                 x: 14px;
                 y: 13px;
@@ -105,6 +106,7 @@ export component SourceList inherits Rectangle {
                     commands: row.open ? "M 0.5 0.5 L 4 4.5 L 7.5 0.5" : "M 0.5 0.5 L 4.5 4 L 0.5 7.5";
                 }
                 TouchArea { clicked => { Sources.toggle(index); } }
+                Reach { used => { Sources.toggle(index); } }
             }
             if !entry.heading: HorizontalLayout {
                 x: 20px + row.depth * 12px;
@@ -209,6 +211,7 @@ export component LabelDot inherits Rectangle {
         opacity: root.on || touch.has-hover ? 1 : 0.55;
     }
     touch := TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 export component FlagButton inherits Rectangle {
@@ -235,6 +238,7 @@ export component FlagButton inherits Rectangle {
             : "M 1 12.5 L 1 1 L 10 4 L 1 7.5";
     }
     touch := TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 // Five stars to click on. Clicking the last one again takes it away.
@@ -260,6 +264,7 @@ export component Stars inherits HorizontalLayout {
             commands: "M 10 1 L 12.6 7 L 19 7.6 L 14.2 11.9 L 15.6 18.2 L 10 14.9 L 4.4 18.2 L 5.8 11.9 L 1 7.6 L 7.4 7 Z";
         }
         touch := TouchArea { clicked => { root.chosen(i + 1 == root.count ? i : i + 1); } }
+        Reach { used => { root.chosen(i + 1 == root.count ? i : i + 1); } }
     }
 }
 
@@ -275,90 +280,98 @@ export component FilterBar inherits Rectangle {
     height: 36px + (Filters.has-columns ? 170px : 0px);
     clip: true;
     VerticalLayout {
-        HorizontalLayout {
+        // With a width of its own, it cannot push the panels aside in a small window. What
+        // does not fit can be scrolled to.
+        Flickable {
             height: 36px;
-            padding-left: 10px;
-            padding-right: 10px;
-            spacing: 8px;
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                search := Field {
-                    min-width: 90px;
-                    placeholder: "Find by name, keyword, camera…";
-                    text <=> Filters.text;
-                    edited(text) => { Filters.search(text); }
-                    accepted => { Keys.release(); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    spacing: 1px;
-                    for flag in [2, 1, 0]: FlagButton {
-                        flag: flag;
-                        on: Filters.flags[flag];
-                        clicked => { Filters.toggle-flag(flag); }
+            interactive: false;
+            content-width: max(self.width, row.min-width);
+            row := HorizontalLayout {
+                width: parent.content-width;
+                height: 36px;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    search := Field {
+                        min-width: 90px;
+                        placeholder: "Find by name, keyword, camera…";
+                        text <=> Filters.text;
+                        edited(text) => { Filters.search(text); }
+                        accepted => { Keys.release(); }
                     }
                 }
-            }
-            VerticalLayout { alignment: center; Gap { } }
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 1px;
+                        for flag in [2, 1, 0]: FlagButton {
+                            flag: flag;
+                            on: Filters.flags[flag];
+                            clicked => { Filters.toggle-flag(flag); }
+                        }
+                    }
+                }
+                VerticalLayout { alignment: center; Gap { } }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        TextButton {
+                            text: ["≥", "=", "≤"][Filters.compare];
+                            compact: true;
+                            clicked => { Filters.next-compare(); }
+                        }
+                        Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
+                    }
+                }
+                VerticalLayout { alignment: center; Gap { } }
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        for label in [1, 2, 3, 4, 5, 0]: LabelDot {
+                            label: label;
+                            on: Filters.labels[label];
+                            clicked => { Filters.toggle-label(label); }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
                     TextButton {
-                        text: ["≥", "=", "≤"][Filters.compare];
+                        text: ["Edited?", "Edited", "Not edited"][Filters.edited];
                         compact: true;
-                        clicked => { Filters.next-compare(); }
-                    }
-                    Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
-                }
-            }
-            VerticalLayout { alignment: center; Gap { } }
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    for label in [1, 2, 3, 4, 5, 0]: LabelDot {
-                        label: label;
-                        on: Filters.labels[label];
-                        clicked => { Filters.toggle-label(label); }
+                        active: Filters.edited != 0;
+                        clicked => { Filters.next-edited(); }
                     }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                TextButton {
-                    text: ["Edited?", "Edited", "Not edited"][Filters.edited];
-                    compact: true;
-                    active: Filters.edited != 0;
-                    clicked => { Filters.next-edited(); }
+                if Filters.has-flaws: VerticalLayout {
+                    alignment: center;
+                    TextButton {
+                        text: ["Flaws?", "Out of focus", "Eyes closed", "Any flaw"][Filters.flaws];
+                        compact: true;
+                        active: Filters.flaws != 0;
+                        clicked => { Filters.next-flaw(); }
+                    }
                 }
-            }
-            if Filters.has-flaws: VerticalLayout {
-                alignment: center;
-                TextButton {
-                    text: ["Flaws?", "Out of focus", "Eyes closed", "Any flaw"][Filters.flaws];
-                    compact: true;
-                    active: Filters.flaws != 0;
-                    clicked => { Filters.next-flaw(); }
+                VerticalLayout {
+                    alignment: center;
+                    TextButton {
+                        text: "More";
+                        compact: true;
+                        active: Filters.has-columns;
+                        clicked => { Filters.toggle-columns(); }
+                    }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                TextButton {
-                    text: "More";
-                    compact: true;
-                    active: Filters.has-columns;
-                    clicked => { Filters.toggle-columns(); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                TextButton {
-                    text: "Clear";
-                    compact: true;
-                    enabled: !Filters.empty;
-                    clicked => { Filters.clear(); }
+                VerticalLayout {
+                    alignment: center;
+                    TextButton {
+                        text: "Clear";
+                        compact: true;
+                        enabled: !Filters.empty;
+                        clicked => { Filters.clear(); }
+                    }
                 }
             }
         }
@@ -403,6 +416,7 @@ export component FilterBar inherits Rectangle {
                                 font-size: Theme.small;
                             }
                             value-touch := TouchArea { clicked => { Filters.toggle-value(c, v); } }
+                            Reach { used => { Filters.toggle-value(c, v); } }
                         }
                     }
                 }
@@ -464,6 +478,7 @@ component Part inherits VerticalLayout {
         accessible-action-default => { Details.toggle(root.index); }
         Rectangle { y: 0px; height: 1px; background: Theme.sunken; }
         touch := TouchArea { clicked => { Details.toggle(root.index); } }
+        Reach { used => { Details.toggle(root.index); } }
         Path {
             x: 14px;
             width: Details.open[root.index] ? 8px : 5px;
@@ -581,9 +596,10 @@ export component DetailsPanel inherits VerticalLayout {
                 for tag[i] in Details.tags: line := Rectangle {
                     height: 22px;
                     border-radius: 4px;
-                    private property <bool> hovered: tag-touch.has-hover || remove.hovered;
+                    private property <bool> hovered: tag-touch.has-hover || remove.hovered || Keys.walking;
                     background: hovered ? Theme.hover : transparent;
                     tag-touch := TouchArea { double-clicked => { Details.edit(i); } }
+                    Reach { used => { Details.edit(i); } }
                     Text {
                         x: 6px;
                         width: parent.width - 70px;
@@ -620,6 +636,7 @@ export component DetailsPanel inherits VerticalLayout {
                         color: Theme.quiet;
                     }
                     use-touch := TouchArea { clicked => { Details.use(i); } }
+                    Reach { used => { Details.use(i); } }
                 }
             }
             Part {

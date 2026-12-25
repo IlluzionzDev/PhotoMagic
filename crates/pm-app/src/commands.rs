@@ -198,6 +198,9 @@ commands! {
     SecondWindow "View" "Second Window" ["F11"];
     SidePanels "View" "Hide or Show Side Panels" ["Tab"];
     AllPanels "View" "Hide or Show All Panels" ["Shift+Tab"];
+    WalkControls "View" "Use Controls with Tab" ["F7"];
+    LargerInterface "View" "Larger Interface" ["Cmd+Alt+="];
+    SmallerInterface "View" "Smaller Interface" ["Cmd+Alt+-"];
     FolderPanel "View" "Library Panel" ["Cmd+Alt+1"];
     PresetPanel "View" "Presets Panel" ["Cmd+Alt+2"];
     HistoryPanel "View" "History Panel" ["Cmd+Alt+3"];

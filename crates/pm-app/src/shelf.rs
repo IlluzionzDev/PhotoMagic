@@ -12,7 +12,8 @@ use pm_catalog::{
 use slint::{ComponentHandle, Model as _, SharedString, VecModel};
 
 use crate::model::{
-    Action, Dialog, Field, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen, SourceRow, Tag,
+    Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen,
+    SourceRow, Tag,
 };
 use crate::panels::{model_of, names, update};
 use crate::updates::{HOME, problem_page};
@@ -74,6 +75,8 @@ impl Shelf {
         dialogs.set_rule_fields(names(RuleField::ALL.map(RuleField::label)));
         let sizes: Vec<String> = CACHE_SIZES.iter().map(|s| format!("{s} GB")).collect();
         dialogs.set_cache_sizes(names(sizes.iter().map(String::as_str)));
+        let sizes: Vec<String> = INTERFACE_SIZES.iter().map(|s| format!("{s}%")).collect();
+        dialogs.set_interface_sizes(names(sizes.iter().map(String::as_str)));
         shelf
     }
 
@@ -402,6 +405,8 @@ impl Shelf {
                 dialogs.set_auto_advance(model.auto_advance);
                 dialogs.set_updates(model.library.setting("updates") == Some("on"));
                 dialogs.set_has_page(!HOME.is_empty());
+                let at = INTERFACE_SIZES.iter().position(|s| *s == model.interface_size());
+                dialogs.set_interface_size(at.unwrap_or(1) as i32);
                 let size = model.library.setting("cache_gb").and_then(|v| v.parse().ok());
                 let size = size.unwrap_or(crate::app::CACHE_GB);
                 let at = CACHE_SIZES.iter().position(|s| *s >= size);
@@ -708,6 +713,9 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         let size = CACHE_SIZES[place(i).min(CACHE_SIZES.len() - 1)];
         m.library.set_setting("cache_gb", size.to_string());
         m.actions.push(Action::SettingsChanged);
+    });
+    on!(Dialogs.on_set_interface_size keep, |m, s, i| {
+        m.set_interface_size(INTERFACE_SIZES[place(i).min(INTERFACE_SIZES.len() - 1)]);
     });
     on!(Dialogs.on_copy_problem keep, |m, s| {
         if let Some(Dialog::Problem(text)) = m.dialog.clone() {

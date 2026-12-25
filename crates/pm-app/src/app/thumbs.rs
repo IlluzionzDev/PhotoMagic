@@ -257,7 +257,7 @@ impl App {
 
     /// Where the filmstrip is, in physical window pixels.
     pub(super) fn strip_rect(&self) -> [f32; 4] {
-        let scale = self.window.scale_factor() as f32;
+        let scale = self.ui_window.scale();
         let ui = &self.ui;
         [ui.get_strip_x(), ui.get_strip_y(), ui.get_strip_width(), ui.get_strip_height()]
             .map(|v| (v * scale).round())

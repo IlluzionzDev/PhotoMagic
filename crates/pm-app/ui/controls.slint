@@ -1,6 +1,56 @@
 import { ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme, Tip } from "theme.slint";
 
+// Lets a control be used from the keyboard, and shows a ring while it has the keyboard.
+// Goes on top of the control.
+export component Reach inherits FocusScope {
+    in property <bool> in-dialog;
+    in property <bool> usable: true;
+    in property <length> ring-radius: 4px;
+    // Whether arrow keys change it.
+    in property <bool> steps;
+    callback used;
+    callback stepped(int);
+    enabled: root.usable && (root.in-dialog ? Keys.in-dialog : Keys.walking && !Keys.in-dialog);
+    focus-on-click: false;
+    function step(by: int) {
+        Keys.staying = true;
+        root.stepped(by);
+        Keys.staying = false;
+    }
+    key-pressed(event) => {
+        if (event.modifiers.control || event.modifiers.alt || event.modifiers.shift) { return reject; }
+        if (event.text == " " || event.text == Key.Return) {
+            if (!event.repeat) {
+                Keys.staying = true;
+                root.used();
+                Keys.staying = false;
+            }
+            return accept;
+        }
+        if (root.steps && (event.text == Key.UpArrow || event.text == Key.LeftArrow)) {
+            root.step(-1);
+            return accept;
+        }
+        if (root.steps && (event.text == Key.DownArrow || event.text == Key.RightArrow)) {
+            root.step(1);
+            return accept;
+        }
+        // In a dialog, it closes the dialog.
+        if (event.text == Key.Escape && !root.in-dialog) {
+            Keys.walking = false;
+            Keys.release();
+            return accept;
+        }
+        reject
+    }
+    if root.has-focus: Rectangle {
+        border-width: 2px;
+        border-color: Theme.bright;
+        border-radius: root.ring-radius;
+    }
+}
+
 export component PanelTitle inherits Rectangle {
     in property <string> text;
     height: 30px;
@@ -22,6 +72,7 @@ export component TextButton inherits Rectangle {
     // Stands out from the ones around it.
     in property <bool> primary;
     in property <bool> compact;
+    in property <bool> in-dialog;
     callback clicked;
     out property <bool> hovered: touch.has-hover;
     width: label.preferred-width + (compact ? 14px : 22px);
@@ -46,6 +97,7 @@ export component TextButton inherits Rectangle {
         clicked => { Tip.text = ""; root.clicked(); }
         changed has-hover => { if (!self.has-hover && root.tip != "" && Tip.text == root.tip) { Tip.text = ""; } }
     }
+    Reach { in-dialog: root.in-dialog; usable: root.enabled; used => { root.clicked(); } }
     Timer {
         interval: 600ms;
         running: touch.has-hover && root.tip != "" && Tip.text != root.tip;
@@ -62,6 +114,7 @@ export component Tick inherits Rectangle {
     in property <string> text;
     in property <bool> on;
     in property <bool> enabled: true;
+    in property <bool> in-dialog;
     callback toggled;
     height: 24px;
     min-width: label.preferred-width + 24px;
@@ -95,6 +148,13 @@ export component Tick inherits Rectangle {
         overflow: elide;
     }
     touch := TouchArea { enabled: root.enabled; clicked => { root.toggled(); } }
+    Reach {
+        x: -4px;
+        width: min(parent.width, label.x + label.preferred-width) + 8px;
+        in-dialog: root.in-dialog;
+        usable: root.enabled;
+        used => { root.toggled(); }
+    }
 }
 
 // A round arrow, for turning the photo. Drawn, because many fonts lack one.
@@ -119,6 +179,7 @@ export component TurnButton inherits Rectangle {
             : "M 2.5 8 A 5.5 5.5 0 1 0 4.5 3.8 M 3.8 0.8 L 3.8 4.4 L 7.4 4.4";
     }
     touch := TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 // A button for something that also has a shortcut.
@@ -153,6 +214,7 @@ export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
     in property <bool> focus-at-start;
+    in property <bool> in-dialog;
     callback edited(string);
     callback accepted(string);
     // The keyboard went elsewhere.
@@ -177,6 +239,8 @@ export component Field inherits Rectangle {
         color: Theme.bright;
         font-size: Theme.body;
         accessible-label: root.placeholder;
+        // Tab must not leave a dialog.
+        enabled: root.in-dialog || !Keys.in-dialog;
         init => { if (root.focus-at-start) { self.focus(); self.select-all(); } }
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
@@ -209,6 +273,7 @@ export global Rows {
     callback let-go;
     callback reset(int);
     callback typed(int, string);
+    callback select(int);
     // A row was selected with the keyboard: its top and height on screen.
     callback reveal(length, length);
 }
@@ -290,6 +355,14 @@ export component AdjustmentSlider inherits Rectangle {
         moved => { Rows.slide((self.mouse-x - self.pressed-x) / root.span); }
         double-clicked => { Rows.reset(data.id); }
     }
+    // The arrow keys up and down go on to the photo, which changes the selected row.
+    reach := Reach {
+        used => { root.typing = true; }
+        changed has-focus => { if (self.has-focus) { Rows.select(data.id); } }
+    }
+    function finish() {
+        if (Keys.walking) { reach.focus(); } else { Keys.release(); }
+    }
     if !root.typing: Text {
         x: root.width - self.width - root.inset;
         y: 4px;
@@ -323,14 +396,14 @@ export component AdjustmentSlider inherits Rectangle {
             key-pressed(event) => {
                 if (event.text == Key.Escape) {
                     root.typing = false;
-                    Keys.release();
+                    root.finish();
                     return accept;
                 }
                 reject
             }
             accepted => {
                 self.keep();
-                Keys.release();
+                root.finish();
             }
             // Clicking elsewhere keeps what was typed. Escape does not.
             changed has-focus => {
@@ -382,6 +455,7 @@ export component Choice inherits Rectangle {
     in property <int> current;
     // Shown when nothing in the list applies.
     in property <string> otherwise;
+    in property <bool> in-dialog;
     callback chosen(int);
 
     private property <length> line: 26px;
@@ -409,6 +483,17 @@ export component Choice inherits Rectangle {
         commands: "M 0.5 0.5 L 4 4.5 L 7.5 0.5";
     }
     touch := TouchArea { clicked => { list.show(); } }
+    // Without opening the list: arrow keys go through it, and Space starts again at the end.
+    Reach {
+        in-dialog: root.in-dialog;
+        steps: true;
+        used => { root.chosen(root.current + 1 < root.model.length ? root.current + 1 : 0); }
+        stepped(by) => {
+            if (root.current + by >= 0 && root.current + by < root.model.length) {
+                root.chosen(root.current + by);
+            }
+        }
+    }
     list := PopupWindow {
         y: root.height + 2px;
         width: root.width;
@@ -458,6 +543,7 @@ export component Tabs inherits Rectangle {
                 color: index == root.current ? Theme.bright : Theme.quiet;
             }
             touch := TouchArea { clicked => { root.chosen(index); } }
+            Reach { used => { root.chosen(index); } }
         }
     }
 }
@@ -559,7 +645,29 @@ export component ColourWheel inherits Rectangle {
         moved => { root.drag(self.at-x(), self.at-y()); }
         double-clicked => { root.reset(); }
     }
+    Reach {
+        ring-radius: self.width / 2;
+        function move(x: float, y: float) {
+            root.press(handle.x + x, handle.y + y);
+            Rows.let-go();
+        }
+        used => { root.reset(); }
+        capture-key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.alt) { return reject; }
+            if (event.text == Key.LeftArrow) { self.move(-0.03, 0); return accept; }
+            if (event.text == Key.RightArrow) { self.move(0.03, 0); return accept; }
+            if (event.text == Key.UpArrow) { self.move(0, -0.03); return accept; }
+            if (event.text == Key.DownArrow) { self.move(0, 0.03); return accept; }
+            reject
+        }
+    }
 }
+
+// The same controls for dialogs, where Tab always goes through them.
+export component DialogButton inherits TextButton { in-dialog: true; }
+export component DialogTick inherits Tick { in-dialog: true; }
+export component DialogChoice inherits Choice { in-dialog: true; }
+export component DialogField inherits Field { in-dialog: true; }
 
 export struct Frame { x: length, y: length, width: length, height: length }
 

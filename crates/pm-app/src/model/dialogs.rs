@@ -70,6 +70,9 @@ pub struct ShortcutEditor {
     pub message: String,
 }
 
+/// Sizes of the interface to choose from, in percent.
+pub const INTERFACE_SIZES: [u32; 6] = [90, 100, 110, 125, 140, 160];
+
 impl Model {
     pub(super) fn open_palette(&mut self) {
         self.finish_drag();
@@ -213,6 +216,11 @@ impl Model {
             format!("Press the new keys for “{}”, or Escape to leave it.", command.label());
     }
 
+    /// Whether the next keys are meant as a shortcut.
+    pub fn awaits_shortcut(&self) -> bool {
+        self.shortcuts.waiting.is_some()
+    }
+
     /// A key press while a shortcut is being changed. Returns whether it was
     /// used for that.
     pub fn shortcut_pressed(&mut self, shortcut: &Shortcut) -> bool {
@@ -269,6 +277,30 @@ impl Model {
     pub fn toggle_updates(&mut self) {
         let on = self.library.setting("updates") == Some("on");
         self.library.set_setting("updates", if on { "off" } else { "on" });
+    }
+
+    /// How large the interface is, in percent.
+    pub fn interface_size(&self) -> u32 {
+        let kept = self.library.setting("interface_size").and_then(|v| v.parse().ok());
+        kept.filter(|size| INTERFACE_SIZES.contains(size)).unwrap_or(100)
+    }
+
+    pub fn set_interface_size(&mut self, size: u32) {
+        self.library.set_setting("interface_size", size.to_string());
+        self.dirty = true;
+    }
+
+    /// The next larger or smaller one.
+    pub fn resize_interface(&mut self, larger: bool) {
+        let now = self.interface_size();
+        let next = if larger {
+            INTERFACE_SIZES.into_iter().find(|s| *s > now)
+        } else {
+            INTERFACE_SIZES.into_iter().rfind(|s| *s < now)
+        };
+        if let Some(next) = next {
+            self.set_interface_size(next);
+        }
     }
 
     /// Greets new users once.

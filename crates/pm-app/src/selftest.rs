@@ -134,7 +134,7 @@ fn slider_at(app: &mut App, slider: Slider) -> Result<(f32, f32)> {
 }
 
 fn window_width(app: &App) -> f32 {
-    app.window.inner_size().to_logical::<f32>(app.window.scale_factor()).width
+    app.window.inner_size().to_logical::<f32>(app.ui_window.scale().into()).width
 }
 
 /// The middle of a row in the list on the left.
@@ -1358,7 +1358,7 @@ fn many_photos(app: &mut App, folder: &Path) -> Result<()> {
 
     // Scroll through them as with a trackpad, once at a steady speed and once
     // about as fast as a hand can.
-    let size = app.window.inner_size().to_logical::<f32>(app.window.scale_factor());
+    let size = app.window.inner_size().to_logical::<f32>(app.ui_window.scale().into());
     let position = at(size.width / 2.0, size.height / 2.0);
     app.ui_window.send(UiEvent::PointerMoved { position });
     for (name, step) in [

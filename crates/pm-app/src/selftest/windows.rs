@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::crash;
+use crate::model::Row;
 
 pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     second_window(app, folder)?;
@@ -25,11 +26,132 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     key(app, Key::Escape);
     settle(app)?;
 
+    keyboard(app, folder)?;
+    larger(app, folder)?;
+
     // On a photo, a crash is an error like any other.
     let result: Result<()> = crash::guard(|| panic!("the self-test did this"));
     ensure!(result.is_err(), "a crash was not caught");
     println!("help: every window was shown");
     Ok(())
+}
+
+/// Presses Tab, and says where the keyboard is now.
+fn tab(app: &mut App) -> Result<(f32, f32)> {
+    key(app, Key::Tab);
+    app.act()?;
+    app.draw()?;
+    // Scrolling to it takes a moment.
+    let start = Instant::now();
+    while app.ui_window.is_animating() {
+        ensure!(start.elapsed() < Duration::from_secs(2), "the interface does not come to rest");
+        std::thread::sleep(Duration::from_millis(4));
+        app.idle()?;
+        app.draw()?;
+    }
+    app.ui_window.keyboard_at().context("nothing has the keyboard")
+}
+
+/// Everything without the mouse.
+fn keyboard(app: &mut App, folder: &Path) -> Result<()> {
+    command(app, Command::Help)?;
+    app.model.borrow_mut().dialog = Some(Dialog::Help(3));
+    settle(app)?;
+    let first = tab(app)?;
+    let second = tab(app)?;
+    ensure!(second.0 == first.0 && second.1 > first.1, "Tab went from {first:?} to {second:?}");
+    key(app, " ");
+    settle(app)?;
+    ensure!(app.model.borrow().dialog == Some(Dialog::Help(1)), "Space did not choose the topic");
+    screenshot(app, folder, "134-keyboard-help")?;
+    // Once around, without ever leaving the window in front.
+    let mut stops = 0;
+    while tab(app)? != second {
+        stops += 1;
+        ensure!(stops < 40, "Tab does not come back to where it started");
+        ensure!(app.model.borrow().side_panels, "Tab hid the panels behind the help");
+    }
+    ensure!(stops >= 10, "only {stops} controls in the help can be reached");
+    key(app, Key::Escape);
+    settle(app)?;
+    ensure!(app.model.borrow().dialog.is_none(), "Escape did not close the help");
+
+    // The same in the main window, but only when asked for.
+    command(app, Command::WalkControls)?;
+    let first = app.ui_window.keyboard_at().context("nothing has the keyboard")?;
+    let window = app.window.inner_size().to_logical::<f32>(app.ui_window.scale().into());
+    let (mut stops, mut exposure) = (1, None);
+    loop {
+        let at = tab(app)?;
+        if at == first {
+            break;
+        }
+        stops += 1;
+        ensure!(stops < 400, "Tab does not come back to where it started");
+        let inside = (0.0..window.width).contains(&at.0) && (0.0..window.height).contains(&at.1);
+        ensure!(inside, "the keyboard is outside the window, at {at:?}");
+        if exposure.is_none() && app.model.borrow().selected == Some(Row::Slider(Slider::Exposure))
+        {
+            exposure = Some(stops);
+        }
+    }
+    println!("keyboard: {stops} controls in Develop can be reached with Tab");
+    for _ in 1..exposure.context("Tab never came to the exposure")? {
+        tab(app)?;
+    }
+    key(app, Key::UpArrow);
+    settle(app)?;
+    ensure!(settings(app).exposure > 0.0, "the arrow key did not change the exposure");
+    screenshot(app, folder, "135-keyboard-slider")?;
+    key(app, Key::Return);
+    settle(app)?;
+    type_text(app, "1.5")?;
+    key(app, Key::Return);
+    settle(app)?;
+    ensure!(settings(app).exposure == 1.5, "typing gave {}", settings(app).exposure);
+    key(app, Key::DownArrow);
+    settle(app)?;
+    let now = settings(app).exposure;
+    ensure!((1.0..1.5).contains(&now), "the slider lost the keyboard after typing: {now}");
+    key(app, Key::Escape);
+    settle(app)?;
+    key(app, Key::Tab);
+    settle(app)?;
+    ensure!(!app.model.borrow().side_panels, "Tab does not hide the panels any more");
+    key(app, Key::Tab);
+    settle(app)?;
+    command(app, Command::Reset)
+}
+
+fn larger(app: &mut App, folder: &Path) -> Result<()> {
+    // What the panels leave for the photo. The window may grow to fit it all.
+    let fits = |app: &App, scale: f32| {
+        let window = app.ui.window().size().width as f32;
+        let (found, expected) = (app.photo_width(), window - (224.0 + 300.0) * scale);
+        ensure!((found - expected).abs() < 2.0, "{found} pixels for the photo, not {expected}");
+        Ok(())
+    };
+    let scale = app.window.scale_factor() as f32;
+    fits(app, scale)?;
+    let inset = app.ui.get_titlebar_inset();
+    ensure!(inset > 70.0 || !cfg!(target_os = "macos"), "buttons on top of each other: {inset}");
+    app.model.borrow_mut().set_interface_size(160);
+    settle(app)?;
+    fits(app, scale * 1.6)?;
+    screenshot(app, folder, "136-large-develop")?;
+    let dialogs = [Command::Settings, Command::Export, Command::Help];
+    for (at, wanted) in dialogs.into_iter().enumerate() {
+        command(app, wanted)?;
+        screenshot(app, folder, &format!("{}-large-dialog", 137 + at))?;
+        key(app, Key::Escape);
+        settle(app)?;
+    }
+    command(app, Command::Library)?;
+    screenshot(app, folder, "140-large-grid")?;
+    command(app, Command::Develop)?;
+    app.model.borrow_mut().set_interface_size(100);
+    settle(app)?;
+    fits(app, scale)
 }
 
 fn second_window(app: &mut App, folder: &Path) -> Result<()> {

@@ -93,11 +93,15 @@ pub fn watch(data: &Path) {
     }));
 }
 
+/// In milliseconds. Dates of files are no use here: some disks round them to seconds.
+fn now() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
+}
+
 /// Nothing here may fail loudly, as something already has.
 fn keep(folder: &Path, text: &str) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let _ = std::fs::create_dir_all(folder);
-    let _ = std::fs::write(folder.join(format!("{:015}.txt", now.as_millis())), text);
+    let _ = std::fs::write(folder.join(format!("{:015}.txt", now())), text);
     let mut all = reports(folder);
     while all.len() > KEPT {
         let _ = std::fs::remove_file(all.remove(0));
@@ -117,16 +121,17 @@ fn reports(folder: &Path) -> Vec<PathBuf> {
 /// about that.
 pub fn began(data: &Path) -> Option<String> {
     let marker = marker(data);
-    let changed = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified());
-    let cut_short = changed(&marker).ok().map(|since| {
+    let cut_short = std::fs::read_to_string(&marker).ok().map(|since| {
         // Reports from before that start are about something else.
+        let since: u128 = since.trim().parse().unwrap_or(0);
+        let written = |p: &PathBuf| p.file_stem()?.to_str()?.parse::<u128>().ok();
         let last = reports(&folder(data)).pop();
-        let last = last.filter(|p| changed(p).is_ok_and(|at| at >= since));
+        let last = last.filter(|p| written(p).is_some_and(|at| at >= since));
         last.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_else(|| {
             about() + "\nPhotoMagic ended without being closed, and could not note why.\n"
         })
     });
-    let _ = std::fs::write(marker, env!("CARGO_PKG_VERSION"));
+    let _ = std::fs::write(marker, now().to_string());
     cut_short
 }
 
@@ -166,9 +171,7 @@ mod tests {
         ended(&data);
         assert_eq!(began(&data), None);
         // Not closed in between.
-        std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(began(&data).unwrap().contains("without being closed"));
-        std::thread::sleep(std::time::Duration::from_millis(20));
         keep(&folder(&data), "it was the lens");
         assert_eq!(began(&data).as_deref(), Some("it was the lens"));
         std::fs::remove_dir_all(data).unwrap();

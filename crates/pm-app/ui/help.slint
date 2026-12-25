@@ -1,6 +1,6 @@
 import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { TextButton, Tick } from "controls.slint";
+import { DialogButton as TextButton, DialogTick as Tick, Reach } from "controls.slint";
 
 export struct HelpLine { text: string, point: bool }
 
@@ -69,6 +69,7 @@ export component HelpDialog inherits Sheet {
                     color: index == Helping.topic ? Theme.bright : Theme.text;
                 }
                 touch := TouchArea { clicked => { Helping.choose(index); } }
+                Reach { in-dialog: true; used => { Helping.choose(index); } }
             }
         }
         VerticalLayout {
@@ -122,6 +123,7 @@ component Way inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Reach { in-dialog: true; ring-radius: 6px; used => { root.clicked(); } }
 }
 
 export component WelcomeDialog inherits Sheet {

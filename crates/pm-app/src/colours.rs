@@ -155,3 +155,48 @@ pub fn histogram(h: &Histogram) -> Image {
     }
     Image::from_rgba8(pixels)
 }
+
+#[cfg(test)]
+mod tests {
+    /// How far apart two greys or colours are in brightness, as the guidelines for
+    /// readable text measure it.
+    fn contrast(a: &str, b: &str) -> f64 {
+        let brightness = |hex: &str| {
+            let part =
+                |i: usize| f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+            let linear =
+                |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(part(1)) + 0.7152 * linear(part(3)) + 0.0722 * linear(part(5))
+        };
+        let (a, b) = (brightness(a), brightness(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_can_be_read() {
+        let theme = include_str!("../ui/theme.slint");
+        let colour = |name: &str, light: bool| {
+            let line = theme.lines().find(|l| l.contains(&format!("<color> {name}:"))).unwrap();
+            let (first, second) = line.split_once("light ? ").unwrap().1.split_once(" : ").unwrap();
+            if light { first } else { second.trim_end_matches(';') }
+        };
+        for light in [false, true] {
+            let far = |text: &str, behind: &str, least: f64| {
+                let found = contrast(colour(text, light), colour(behind, light));
+                assert!(found >= least, "{text} on {behind} has {found:.2}, light: {light}");
+            };
+            for behind in ["panel", "raised", "sunken", "hover"] {
+                far("text", behind, 4.5);
+                far("bright", behind, 4.5);
+                far("quiet", behind, 4.5);
+            }
+            // Next to the name in a chosen line, which is easier to read.
+            far("quiet", "chosen", 4.0);
+            far("bright", "chosen", 4.5);
+            far("bright", "strong", 4.5);
+            far("problem", "panel", 4.5);
+            // The ring around what has the keyboard, and the handle of a slider.
+            far("knob", "panel", 3.0);
+        }
+    }
+}

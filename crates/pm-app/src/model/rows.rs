@@ -540,6 +540,14 @@ impl Model {
         }
     }
 
+    /// Selects a row for the arrow keys.
+    pub fn row_select(&mut self, id: usize) {
+        if let Some(row) = Row::at(id).filter(|row| self.selected != Some(*row)) {
+            self.selected = Some(row);
+            self.dirty = true;
+        }
+    }
+
     /// Moves a grabbed row by a fraction of its length since it was grabbed.
     pub fn row_drag(&mut self, by: f32) {
         let Some(Grabbed { row, position, .. }) = self.grabbed else { return };

@@ -46,7 +46,7 @@ pub use ai::Ai;
 pub use crop::{CropTool, RATIOS};
 pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
-pub use dialogs::Item;
+pub use dialogs::{INTERFACE_SIZES, Item};
 use dialogs::{Palette, ShortcutEditor};
 pub use exports::{ExportBatch, ExportList};
 pub use import::{Candidate, ImportFolder, ImportScreen};
@@ -67,6 +67,8 @@ pub use view::{Compare, ProofView};
 /// Things that need the window, the disk or the GPU.
 #[derive(Debug, PartialEq)]
 pub enum Action {
+    /// Starts or stops going through the controls with Tab.
+    WalkControls,
     Copy(String),
     /// Something on the internet, for the browser.
     OpenPage(String),
@@ -344,7 +346,7 @@ pub struct Model {
     pub ai: Ai,
 
     grabbed: Option<Grabbed>,
-    selected: Option<Row>,
+    pub selected: Option<Row>,
     last_nudge: Option<Instant>,
     held_point: Option<usize>,
     wheel_held: bool,

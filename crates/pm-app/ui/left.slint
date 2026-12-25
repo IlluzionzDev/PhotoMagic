@@ -1,7 +1,7 @@
 import { ListView } from "std-widgets.slint";
-import { Commands, Theme } from "theme.slint";
+import { Commands, Keys, Theme } from "theme.slint";
 import {
-    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, SliderRow, Star, Tabs, TextButton,
+    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, Reach, SliderRow, Star, Tabs, TextButton,
 } from "controls.slint";
 import { SourceList } from "library.slint";
 
@@ -107,6 +107,11 @@ component Presets inherits Rectangle {
                         if (!row.is-group) {
                             if (self.has-hover) { Browse.hover(row.id); } else { Browse.leave(row.id); }
                         }
+                    }
+                }
+                Reach {
+                    used => {
+                        if (row.is-group) { Browse.toggle-group(row.id); } else { Browse.apply(row.id); }
                     }
                 }
                 if row.is-group: Path {
@@ -221,9 +226,10 @@ component History inherits VerticalLayout {
     }
     for name[index] in Browse.snapshots: Rectangle {
         height: 26px;
-        private property <bool> hovered: touch.has-hover || tools.hovered;
+        private property <bool> hovered: touch.has-hover || tools.hovered || Keys.walking;
         background: hovered ? Theme.hover : transparent;
         touch := TouchArea { clicked => { Browse.use-snapshot(index); } }
+        Reach { used => { Browse.use-snapshot(index); } }
         if root.renaming != index: Text {
             x: 14px;
             width: parent.width - 28px - (parent.hovered ? 110px : 0px);
@@ -275,6 +281,7 @@ component History inherits VerticalLayout {
                 color: step.undone ? Theme.faint : Theme.quiet;
             }
             step-touch := TouchArea { clicked => { Browse.go-to(index); } }
+            Reach { used => { Browse.go-to(index); } }
         }
     }
 }

@@ -703,6 +703,9 @@ impl Model {
                     _ => 0,
                 }));
             }
+            C::WalkControls => self.actions.push(Action::WalkControls),
+            C::LargerInterface => self.resize_interface(true),
+            C::SmallerInterface => self.resize_interface(false),
             C::SecondWindow => self.toggle_second_window(),
             C::Welcome => self.dialog = Some(Dialog::Welcome),
             C::About => self.dialog = Some(Dialog::About),

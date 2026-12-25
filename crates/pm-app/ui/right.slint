@@ -1,8 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
-import { Commands, Theme } from "theme.slint";
+import { Commands, Keys, Theme } from "theme.slint";
 import {
-    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Handle, SliderRow, Tabs, TextButton,
-    Tick, TurnButton,
+    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Handle, Reach, SliderRow, Tabs, TextButton, Tick, TurnButton,
 } from "controls.slint";
 import { DetailsPanel, ImportPanel } from "library.slint";
 import { HealPanel, MaskPanel, Retouch } from "retouch.slint";
@@ -113,6 +112,7 @@ component Histogram inherits Rectangle {
         accessible-role: button;
         accessible-label: highlights ? "Mark clipped highlights" : "Mark clipped shadows";
         TouchArea { clicked => { Adjust.toggle-warning(highlights); } }
+        Reach { x: -4px; y: -4px; width: 22px; height: 22px; used => { Adjust.toggle-warning(highlights); } }
     }
 }
 
@@ -163,6 +163,7 @@ component Header inherits Rectangle {
     accessible-action-default => { Adjust.toggle(index); }
     Rectangle { y: 0px; height: 1px; background: Theme.sunken; }
     touch := TouchArea { clicked => { Adjust.toggle(index); } }
+    Reach { used => { Adjust.toggle(index); } }
     Path {
         x: 14px;
         width: data.open ? 8px : 5px;
@@ -193,10 +194,11 @@ component Header inherits Rectangle {
         width: 46px;
         height: 22px;
         border-radius: 4px;
-        visible: data.changed && (touch.has-hover || reset-touch.has-hover);
+        visible: data.changed && (touch.has-hover || reset-touch.has-hover || Keys.walking);
         background: reset-touch.has-hover ? Theme.chosen : transparent;
         Text { text: "Reset"; color: Theme.quiet; font-size: Theme.small; }
         reset-touch := TouchArea { clicked => { Adjust.reset(index); } }
+        Reach { used => { Adjust.reset(index); } }
     }
 }
 
@@ -272,6 +274,7 @@ component Extras inherits VerticalLayout {
                 Rectangle { x: 2px; y: 2px; width: 10px; height: 20px; background: swatch.before; }
                 Rectangle { x: 12px; y: 2px; width: 10px; height: 20px; background: swatch.after; }
                 TouchArea { clicked => { Adjust.choose-swatch(i); } }
+                Reach { used => { Adjust.choose-swatch(i); } }
             }
         }
         HorizontalLayout {

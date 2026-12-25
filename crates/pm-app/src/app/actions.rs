@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use pm_edit::Settings;
 use pm_engine::Photo;
+use slint::ComponentHandle;
+use slint::platform::Key;
 use winit::window::Fullscreen;
 
 use super::App;
-use crate::folders;
 use crate::model::{Action, Dialog, Model, Offer, Tool};
+use crate::{folders, ui};
 
 /// Files that hold presets or profiles.
 const IMPORTS: [&str; 5] = ["xmp", "lrtemplate", "cube", "dcp", "json"];
@@ -89,6 +91,18 @@ impl App {
             Action::DeleteFiles(photos) => self.delete_files(&photos),
             Action::SaveMetadata(photos) => self.save_metadata(&photos, true),
             Action::MakeSmartPreviews(photos) => self.make_smart_previews(&photos),
+            Action::WalkControls => {
+                let keys = self.ui.global::<ui::Keys>();
+                let walks = !keys.get_walking();
+                keys.set_walking(walks);
+                self.ui.invoke_focus_photo();
+                if walks {
+                    // On to the first one.
+                    self.ui_window.type_key(Key::Tab);
+                    let help = "Tab goes on, Space presses, arrows change. Escape stops.";
+                    self.say(help, false);
+                }
+            }
             Action::SettingsChanged => self.look_after(false),
             Action::BackUp => self.look_after(true),
             Action::ShowCatalog => {

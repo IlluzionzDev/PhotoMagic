@@ -6,7 +6,7 @@ import { CullingDialog } from "culling.slint";
 import { MergeDialog } from "merge.slint";
 import { AboutDialog, HelpDialog, WelcomeDialog } from "help.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
-import { Choice, Field, TextButton, Tick } from "controls.slint";
+import { DialogChoice as Choice, DialogField as Field, DialogButton as TextButton, DialogTick as Tick, Reach } from "controls.slint";
 
 export struct ItemRow { label: string, hint: string }
 export struct ShortcutRow {
@@ -118,6 +118,9 @@ export global Dialogs {
     in property <bool> auto-advance;
     in property <[string]> cache-sizes;
     in property <int> cache-size;
+    in property <[string]> interface-sizes;
+    in property <int> interface-size;
+    callback set-interface-size(int);
     in property <string> cache-used;
     in property <string> catalog-folder;
     in property <bool> updates;
@@ -215,6 +218,7 @@ component Shortcuts inherits Card {
             for row in Dialogs.shortcuts: entry := Rectangle {
                 height: row.menu != "" ? 54px : 28px;
                 private property <bool> hovered: touch.has-hover || clear.hovered || usual.hovered;
+                private property <bool> tools: hovered || Keys.tabbing;
                 if row.menu != "": Text {
                     x: 8px;
                     y: 8px;
@@ -229,6 +233,8 @@ component Shortcuts inherits Card {
                     border-radius: 4px;
                     background: row.waiting ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
                     touch := TouchArea { clicked => { Dialogs.change-shortcut(row.id); Keys.release(); } }
+                    // Space and Return can be shortcuts too, so let them through then.
+                    Reach { in-dialog: true; usable: !row.waiting; used => { Dialogs.change-shortcut(row.id); } }
                     Text {
                         x: 8px;
                         width: 270px;
@@ -246,7 +252,7 @@ component Shortcuts inherits Card {
                         width: self.preferred-width;
                         y: 3px;
                         height: 22px;
-                        visible: entry.hovered;
+                        visible: entry.tools;
                         usual := TextButton {
                             text: "Usual";
                             compact: true;
@@ -578,6 +584,7 @@ component Keywords inherits Card {
                 accessible-label: hint;
                 Text { x: 8px; text: hint; color: Theme.text; }
                 touch := TouchArea { clicked => { Dialogs.use-keyword(i); } }
+                Reach { in-dialog: true; used => { Dialogs.use-keyword(i); } }
             }
         }
         Text {
@@ -681,6 +688,16 @@ component Settings inherits Card {
             text: "Look for a new version once a week";
             on: Dialogs.updates;
             toggled => { Dialogs.toggle-updates(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Size of the interface"; color: Theme.text; vertical-alignment: center; }
+            Choice {
+                width: 110px;
+                model: Dialogs.interface-sizes;
+                current: Dialogs.interface-size;
+                chosen(index) => { Dialogs.set-interface-size(index); }
+            }
         }
         HorizontalLayout {
             spacing: 8px;

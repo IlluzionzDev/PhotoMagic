@@ -28,6 +28,10 @@ Press {Palette} and type part of a name to find any command, slider, preset or c
 
 {Shortcuts} lists every shortcut, and lets you change them.
 
+To work without a mouse, press {WalkControls}. Tab then goes from control to control, Space presses one, arrow keys change it, and Escape goes back to the photo. In a window like this one, Tab always does that.
+
+Is everything too small? {LargerInterface} and {SmallerInterface} change the size of the interface, but not of the photo.
+
 ## Choosing the best photos
 
 - {Pick} picks a photo, {Reject} rejects it and {Unflag} takes the flag away.

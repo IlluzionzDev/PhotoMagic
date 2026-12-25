@@ -59,6 +59,9 @@ use crate::updates::{self, Release};
 use crate::window::{UiPlatform, UiWindow};
 use crate::{Start, Wake, colours, crash, exporting, pen, selftest, shelf, tracing, ui};
 
+/// The least room the interface needs, at its usual size.
+const SMALLEST: [f32; 2] = [900.0, 600.0];
+
 pub enum Next {
     Wait(ControlFlow),
     Exit,
@@ -220,7 +223,7 @@ impl App {
 
         let mut attributes = crate::window::attributes("PhotoMagic")
             .with_inner_size(LogicalSize::new(1280.0, 780.0))
-            .with_min_inner_size(LogicalSize::new(900.0, 600.0));
+            .with_min_inner_size(LogicalSize::new(SMALLEST[0], SMALLEST[1]));
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -264,9 +267,6 @@ impl App {
             .ok()
             .context("the interface was started twice")?;
         let ui = ui::App::new()?;
-        if cfg!(target_os = "macos") {
-            ui.set_titlebar_inset(84.0);
-        }
         ui.show()?;
 
         let profiles = Arc::new(ProfileLibrary::open(start.data.join("profiles")));
@@ -650,8 +650,32 @@ impl App {
     }
 
     /// Shows the model's state in the interface.
+    /// Makes the interface as large as in the settings.
+    fn size_interface(&mut self) {
+        let size = self.model.borrow().interface_size() as f32 / 100.0;
+        if !self.ui_window.set_size(size) {
+            return;
+        }
+        if cfg!(target_os = "macos") {
+            // The three buttons of the window stay as they are.
+            self.ui.set_titlebar_inset(78.0 / size + 6.0);
+        }
+        // Enough room for all of it, but no more than there is.
+        let screen = self.window.current_monitor().map(|m| m.size());
+        let scale = self.window.scale_factor() as f32;
+        let room = screen.map_or([f32::MAX; 2], |s| [s.width, s.height].map(|v| v as f32 / scale));
+        let least: [f32; 2] = std::array::from_fn(|i| (SMALLEST[i] * size).min(room[i] * 0.9));
+        self.window.set_min_inner_size(Some(LogicalSize::new(least[0], least[1])));
+        // Photos in the grid change their size too.
+        self.model.borrow_mut().dirty = true;
+    }
+
     fn sync(&mut self) {
         self.inform();
+        // The control that had the keyboard may be gone, or hidden.
+        if !self.ui_window.has_keyboard() {
+            self.ui.invoke_focus_photo();
+        }
         if std::mem::take(&mut self.model.borrow_mut().wants_search) {
             self.ui.set_filter_bar(true);
             self.ui.invoke_find();
@@ -782,9 +806,14 @@ impl App {
         shines.then_some(AGAIN)
     }
 
+    /// How wide the photo area is, in pixels. For the self-test.
+    pub fn photo_width(&self) -> f32 {
+        self.photo_rect()[2]
+    }
+
     /// The photo area in physical window pixels.
     fn photo_rect(&self) -> [f32; 4] {
-        let scale = self.window.scale_factor() as f32;
+        let scale = self.ui_window.scale();
         [
             self.ui.get_photo_x(),
             self.ui.get_photo_y(),
@@ -803,12 +832,13 @@ impl App {
     }
 
     pub fn draw(&mut self) -> Result<()> {
+        self.size_interface();
         // Measure the photo area first: the crop frame depends on it.
         let rect = self.photo_rect();
         let size = (rect[2].max(1.0) as u32, rect[3].max(1.0) as u32);
         let warnings = {
             let mut model = self.model.borrow_mut();
-            model.scale = self.window.scale_factor() as f32;
+            model.scale = self.ui_window.scale();
             model.area = (size.0 as f32, size.1 as f32);
             if (self.photo_target.width(), self.photo_target.height()) != size {
                 self.photo_target = self.gpu.photo_target(size);

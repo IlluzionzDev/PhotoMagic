@@ -9,7 +9,7 @@ export global Theme {
     out property <color> track: light ? #a8a8a8 : #474747;
     out property <color> knob: light ? #4a4a4a : #c4c4c4;
     out property <color> text: light ? #2a2a2a : #d8d8d8;
-    out property <color> quiet: light ? #5c5c5c : #9a9a9a;
+    out property <color> quiet: light ? #4c4c4c : #a8a8a8;
     out property <color> faint: light ? #8e8e8e : #5c5c5c;
     out property <color> bright: light ? #000000 : #f2f2f2;
     out property <color> hover: light ? #c4c4c4 : #333333;
@@ -34,6 +34,14 @@ export global Keys {
     callback released(string);
     // Gives the keyboard back to the photo, after typing somewhere.
     callback release;
+    // Whether Tab goes through the controls: always in a dialog, elsewhere only when
+    // asked for, as it hides the panels otherwise.
+    in property <bool> in-dialog;
+    in-out property <bool> walking;
+    // Tab was used in this dialog, so show what usually waits for the mouse.
+    in property <bool> tabbing;
+    // A control is being used with the keyboard and wants to keep it.
+    in-out property <bool> staying;
 }
 
 // Everything that also has a shortcut, by name.

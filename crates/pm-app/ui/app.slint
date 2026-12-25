@@ -195,7 +195,7 @@ export component App inherits Window {
     private property <bool> light: Theme.light;
     changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
 
-    public function focus-photo() { keys.focus(); }
+    public function focus-photo() { if (!Keys.staying) { keys.focus(); } }
     public function find() { filters.find(); }
     public function reveal(top: length, height: length) { right.reveal(top, height); }
 
@@ -220,9 +220,9 @@ export component App inherits Window {
                 HorizontalLayout {
                     padding-left: root.titlebar-inset;
                     padding-right: 12px;
-                    VerticalLayout {
+                    screens := VerticalLayout {
                         alignment: center;
-                        HorizontalLayout {
+                        screen-row := HorizontalLayout {
                             alignment: start;
                             spacing: 4px;
                             CommandButton { text: "Grid"; active: root.screen == 0; command: "Library"; }
@@ -234,7 +234,7 @@ export component App inherits Window {
                     }
                     VerticalLayout {
                         alignment: center;
-                        HorizontalLayout {
+                        file-row := HorizontalLayout {
                             alignment: end;
                             spacing: 4px;
                             CommandButton { text: "Import…"; active: root.screen == 5; command: "Import"; }
@@ -243,7 +243,17 @@ export component App inherits Window {
                         }
                     }
                 }
-                Text { text: root.photo-name; color: Theme.text; font-size: Theme.body; }
+                // In the middle, or beside it if the buttons need that room.
+                Text {
+                    private property <length> from: root.titlebar-inset + screen-row.min-width + 12px;
+                    private property <length> to: parent.width - 24px - file-row.min-width;
+                    width: max(0px, min(self.preferred-width, to - from));
+                    x: clamp((parent.width - self.width) / 2, from, max(from, to - self.width));
+                    text: root.photo-name;
+                    color: Theme.text;
+                    font-size: Theme.body;
+                    overflow: elide;
+                }
             }
 
             HorizontalLayout {
@@ -292,12 +302,18 @@ export component App inherits Window {
                     color: Theme.quiet;
                     font-size: Theme.small;
                 }
+                // In the middle too, but clear of what is on both sides.
                 HorizontalLayout {
-                    alignment: center;
+                    private property <length> from: 96px;
+                    private property <length> to: parent.width
+                        - (root.activity != "" ? 340px : root.screen == 0 ? 286px : root.timing != "" ? 200px : 14px);
+                    width: max(0px, min(self.preferred-width, to - from));
+                    x: clamp((parent.width - self.width) / 2, from, max(from, to - self.width));
                     spacing: 8px;
                     padding-top: 3px;
                     padding-bottom: 3px;
                     Text {
+                        overflow: elide;
                         text: root.status;
                         vertical-alignment: center;
                         color: root.status-is-problem ? Theme.problem : Theme.text;
