@@ -31,7 +31,7 @@ Not tried: unplugging a drive while photos on it are being edited.
 
 | | Result |
 |---|---|
-| Packages for macOS and Linux | 23 MB each, 87 MB once installed on a Mac |
+| Packages for macOS and Linux | about 24 MB each, 87 MB once installed on a Mac |
 | Processor use when nobody does anything | none |
 | Slider to finished picture, typical / slowest 5% | 6 / 8 ms, with other work going on |
 | Finding the subject, 24 MP | 2.7 s, before 1.9 s |
