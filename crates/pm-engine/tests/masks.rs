@@ -84,7 +84,8 @@ fn every_mask_slider_changes_what_the_mask_covers_and_nothing_else() {
                     }
                 }
             }
-            assert!(inside > 2, "{slider:?} {value} does nothing: {inside}");
+            // More than the one level that is allowed outside.
+            assert!(inside > 1, "{slider:?} {value} does nothing: {inside}");
         }
     }
 }

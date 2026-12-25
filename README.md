@@ -182,6 +182,7 @@ target/release/pm assess *.cr3                   # how sharp photos are, and who
 target/release/pm models download all            # get the models for the AI tools
 target/release/pm presets folder                 # try an import and list what is not supported
 target/release/pm check photo.cr3                # confirm that exports match the screen
+target/release/pm check demosaic *.cr3           # measure how well missing colours are filled in
 target/release/pm bench all photo.cr3            # measure performance
 cargo test --workspace                           # run the tests
 ```

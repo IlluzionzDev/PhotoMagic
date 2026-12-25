@@ -78,7 +78,7 @@ pub struct Develop {
     pub(crate) stages: Stages,
     demosaic_half: Step,
     /// The four steps of full-resolution demosaicing.
-    detail: [Step; 4],
+    detail: [Step; 5],
     /// The same two sizes for photos that need no demosaicing.
     colour_half: Step,
     colour_full: Step,
@@ -149,7 +149,7 @@ impl Develop {
             coefficients_haze: gpu.compute(&analyse, "coefficients_haze"),
             blur_final: gpu.compute(&analyse, "blur_final"),
             stages: Stages::new(gpu),
-            detail: ["differences", "choose", "refine", "colours"]
+            detail: ["differences", "choose", "refine", "level_greens", "colours"]
                 .map(|step| gpu.compute(&detail, step)),
             colour_half: gpu.compute_later(&colour, "half"),
             colour_full: gpu.compute_later(&colour, "full"),
@@ -457,8 +457,10 @@ impl Develop {
             self.gpu.queue.submit([encoder.finish()]);
             return;
         }
+        // Only the red and blue pixels of each row: see detail.wgsl.
+        let half = (size.0 + 2 * DETAIL_MARGIN).div_ceil(2);
         let scratch: [_; 2] = std::array::from_fn(|_| {
-            let size = (size.0 + 2 * DETAIL_MARGIN, DETAIL_STRIP + 2 * DETAIL_MARGIN);
+            let size = (half, DETAIL_STRIP + 2 * DETAIL_MARGIN);
             let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING;
             view(&self.gpu.texture("scratch", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
         });
@@ -472,18 +474,20 @@ impl Develop {
             let strip = (2, strip.as_entire_binding());
             let input = |i: usize| (3, Res::TextureView(&scratch[i]));
             let output = |i: usize| (4, Res::TextureView(&scratch[i]));
-            let around = (size.0 + 2 * DETAIL_MARGIN, height + 2 * DETAIL_MARGIN);
+            let around = (half, height + 2 * DETAIL_MARGIN);
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             let mut step = |step: usize, entries: &[_], size| {
                 self.pass(&mut encoder, &self.detail[step], entries, size);
             };
             let mosaic = (1, Res::TextureView(&source.view));
             let clean = (5, Res::TextureView(source.clean()));
-            step(0, &[params.clone(), mosaic, clean, strip.clone(), output(0)], around);
-            step(1, &[params.clone(), strip.clone(), input(0), output(1)], around);
+            let sensor = [params.clone(), strip.clone(), mosaic, clean];
+            step(0, &[sensor.as_slice(), &[output(0)]].concat(), around);
+            step(1, &[sensor.as_slice(), &[input(0), output(1)]].concat(), around);
             step(2, &[params.clone(), strip.clone(), input(1), output(0)], around);
+            step(3, &[params.clone(), strip.clone(), input(0), output(1)], around);
             let result = (4, Res::TextureView(&whole));
-            step(3, &[params, strip, input(0), result], (size.0, height));
+            step(4, &[params, strip, input(1), result], (size.0, height));
             pieces.submit(encoder);
         }
     }

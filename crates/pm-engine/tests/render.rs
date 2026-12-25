@@ -206,9 +206,10 @@ fn fine_grey_detail_stays_grey_and_sharp() {
             count += 1.0;
         }
     }
-    // The simpler filters used before scored 17.6 and 4.5.
+    // The simplest filters scored 17.6 and 4.5, and choosing a direction for
+    // each pixel without looking at the brightness around it 8.5 and 2.6.
     let (colour, error) = (colour / count, error / count);
-    assert!(colour < 9.0 && error < 2.7, "false colour {colour:.2}, error in green {error:.2}");
+    assert!(colour < 4.6 && error < 1.7, "false colour {colour:.2}, error in green {error:.2}");
 }
 
 /// Every kind of colour and brightness, with edges and some noise.

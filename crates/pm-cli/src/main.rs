@@ -64,8 +64,12 @@ pm assess <raw>...                  how sharp photos are, whose eyes are closed,
                                     much each looks like the one before
 pm check <raw>...                   confirm that exports match the screen
 pm check decoder <raw>...           confirm that the quick decoder reads what rawler reads
+pm check demosaic <raw>...          how well missing colours are filled in: each photo is made
+                                    smaller, laid out as a sensor sees it and filled in again
+    --dump <folder>                 also write what was compared, to try other ways with
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed
 pm bench stages <raw>               how long each step of a frame takes on the graphics card
+pm bench detail <raw>               how long each step of filling in full resolution takes
 pm bench amount <raw>               how long a frame takes while the amount of noise removal changes
 pm bench denoise <raw> [file]       how long removing noise takes. The clean samples go to the
                                     file, to compare two versions of PhotoMagic
@@ -91,11 +95,13 @@ fn main() -> Result<()> {
         ["models", what @ ("download" | "delete"), _, ..] => change_models(what, &args[2..]),
         ["assess", _, ..] => assess(&paths(1)),
         ["check", "decoder", _, ..] => check_decoder(&paths(2)),
+        ["check", "demosaic", _, ..] => check_demosaic(&args[2..]),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
         }
         ["bench", "stages", file] => bench_stages(Path::new(file)),
+        ["bench", "detail", file] => bench_detail(Path::new(file)),
         ["bench", "amount", file] => bench_amount(Path::new(file)),
         ["bench", "denoise", file] => bench_denoise(Path::new(file), None),
         ["bench", "denoise", file, out] => bench_denoise(Path::new(file), Some(Path::new(out))),
@@ -694,6 +700,258 @@ fn check_decoder(files: &[PathBuf]) -> Result<()> {
     println!("{} files, {quick} of them decoded the quick way", files.len());
     ensure!(differing == 0, "{differing} files come out differently");
     println!("every file comes out the same both ways");
+    Ok(())
+}
+
+/// A picture whose every colour is known, as a sensor would have recorded it.
+struct Trial {
+    name: &'static str,
+    width: usize,
+    height: usize,
+    /// White-balanced, three numbers a pixel.
+    truth: Vec<f32>,
+    photo: RawPhoto,
+}
+
+/// Numbers that follow one another without a pattern (xorshift), from 0 to 1.
+struct Chance(u64);
+
+impl Chance {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    /// Spread like noise is, around 0 with a deviation of 1 (Box and Muller).
+    fn bell(&mut self) -> f32 {
+        let (a, b) = (self.next().max(1e-7), self.next());
+        (-2.0 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+    }
+}
+
+/// A quarter of the size in each direction, straight from what the sensor
+/// measured: each colour is the mean of its own readings in a block of sixteen,
+/// weighted so that all three colours sit at the middle of the block. Nothing in
+/// it was filled in, so it does not depend on what is being checked.
+fn known_picture(raw: &RawPhoto) -> Result<(usize, usize, Vec<f32>)> {
+    let mosaic = raw.mosaic().context("this needs a RAW file from a camera")?;
+    let (width, height) = (raw.width as usize / 4, raw.height as usize / 4);
+    let weight = |at: usize| 1.0 - (at as f32 - 1.5).abs() / 2.0;
+    let mut truth = vec![0.0f32; width * height * 3];
+    for (y, row) in truth.chunks_exact_mut(width * 3).enumerate() {
+        for (x, out) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (mut sum, mut weights) = ([0.0f32; 3], [0.0f32; 3]);
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let place = (dy & 1) * 2 + (dx & 1);
+                    let colour = mosaic.cfa[place] as usize;
+                    let sample = mosaic.samples[(y * 4 + dy) * raw.width as usize + x * 4 + dx];
+                    let level = (sample as f32 - mosaic.black[place])
+                        / (mosaic.white[place] - mosaic.black[place]);
+                    let share = weight(dx) * weight(dy);
+                    sum[colour] += share * level.clamp(-0.05, 1.0) * raw.wb[colour];
+                    weights[colour] += share;
+                }
+            }
+            for c in 0..3 {
+                out[c] = (sum[c] / weights[c]).max(0.0);
+            }
+        }
+    }
+    Ok((width, height, truth))
+}
+
+/// Softens a picture as a lens and the filter before a sensor do.
+fn softened(truth: &[f32], width: usize, height: usize, spread: f32) -> Vec<f32> {
+    let weights: Vec<f32> = (-3..=3).map(|i| (-0.5 * (i as f32 / spread).powi(2)).exp()).collect();
+    let total: f32 = weights.iter().sum();
+    let at = |i: isize, last: usize| i.clamp(0, last as isize - 1) as usize;
+    let mut across = vec![0.0f32; truth.len()];
+    for y in 0..height {
+        for x in 0..width {
+            for c in 0..3 {
+                let sum: f32 = (0..7)
+                    .map(|k| {
+                        weights[k]
+                            * truth[(y * width + at(x as isize + k as isize - 3, width)) * 3 + c]
+                    })
+                    .sum();
+                across[(y * width + x) * 3 + c] = sum / total;
+            }
+        }
+    }
+    let mut both = vec![0.0f32; truth.len()];
+    for y in 0..height {
+        for x in 0..width {
+            for c in 0..3 {
+                let sum: f32 = (0..7)
+                    .map(|k| {
+                        weights[k]
+                            * across[(at(y as isize + k as isize - 3, height) * width + x) * 3 + c]
+                    })
+                    .sum();
+                both[(y * width + x) * 3 + c] = sum / total;
+            }
+        }
+    }
+    both
+}
+
+/// What a sensor like the one of `raw` would have stored of a known picture.
+/// `noise` is how much of it grows with the light, and how much is always there.
+fn as_a_sensor_sees(
+    raw: &RawPhoto,
+    name: &'static str,
+    (width, height, truth): (usize, usize, Vec<f32>),
+    noise: [f32; 2],
+) -> Result<Trial> {
+    let mosaic = raw.mosaic().context("this needs a RAW file from a camera")?;
+    let mut chance = Chance(0x9E37_79B9_7F4A_7C15);
+    let mut samples = vec![0u16; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let place = (y & 1) * 2 + (x & 1);
+            let colour = mosaic.cfa[place] as usize;
+            let mut level = truth[(y * width + x) * 3 + colour] / raw.wb[colour];
+            if noise != [0.0; 2] {
+                level += (noise[0] * level.max(0.0) + noise[1]).sqrt() * chance.bell();
+            }
+            let stored = mosaic.black[place] + level * (mosaic.white[place] - mosaic.black[place]);
+            samples[y * width + x] = stored.round().clamp(0.0, 65535.0) as u16;
+        }
+    }
+    let pixels = Pixels::Mosaic(Mosaic { samples, ..mosaic.clone() });
+    let (w, h) = (width as u32, height as u32);
+    let photo = RawPhoto { width: w, height: h, pixels, info: raw.info.clone(), ..*raw };
+    Ok(Trial { name, width, height, truth, photo })
+}
+
+/// How far a filled-in picture is from the known one, as signal to noise in
+/// decibels: of all colours, of brightness alone, and of colour alone. The last
+/// number is the colour error that one pixel in a hundred exceeds, in 8-bit steps.
+fn closeness(trial: &Trial, filled: &[[f16; 4]]) -> [f64; 4] {
+    let (width, height) = (trial.width, trial.height);
+    let wb = trial.photo.wb;
+    let mean: f64 = trial
+        .truth
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| (p[0] + 2.0 * p[1] + p[2]) as f64 / 4.0)
+        .sum();
+    let gain = (0.18 / (mean / (width * height) as f64).max(1e-6)) as f32;
+    let seen = |v: f32| (v * gain).clamp(0.0, 1.0).powf(1.0 / 2.2);
+    let (mut all, mut light, mut colour, mut count) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+    let mut colours = Vec::new();
+    // The edges have less to go by, in every way of filling in.
+    for y in 12..height - 12 {
+        for x in 12..width - 12 {
+            let i = y * width + x;
+            let known: [f32; 3] = std::array::from_fn(|c| seen(trial.truth[i * 3 + c]));
+            let made: [f32; 3] = std::array::from_fn(|c| seen(filled[i][c].to_f32() * wb[c]));
+            let off: [f32; 3] = std::array::from_fn(|c| made[c] - known[c]);
+            all += off.iter().map(|o| (o * o) as f64).sum::<f64>() / 3.0;
+            let grey = 0.25 * off[0] + 0.5 * off[1] + 0.25 * off[2];
+            light += (grey * grey) as f64;
+            let tint = [off[0] - off[1], off[2] - off[1]];
+            let size = tint[0] * tint[0] + tint[1] * tint[1];
+            colour += size as f64 / 2.0;
+            colours.push(size.sqrt());
+            count += 1;
+        }
+    }
+    let decibels = |sum: f64| -10.0 * (sum / count as f64).max(1e-12).log10();
+    colours.sort_by(f32::total_cmp);
+    let rare = colours[colours.len() * 99 / 100] as f64 * 255.0;
+    [decibels(all), decibels(light), decibels(colour), rare]
+}
+
+fn check_demosaic(args: &[String]) -> Result<()> {
+    let dump = args.iter().position(|a| a == "--dump").map(|i| PathBuf::from(&args[i + 1]));
+    let files: Vec<&String> = match args.iter().position(|a| a == "--dump") {
+        Some(i) => args[..i].iter().chain(&args[i + 2..]).collect(),
+        None => args.iter().collect(),
+    };
+    let gpu = Gpu::headless()?;
+    let develop = engine(&gpu)?;
+    let mut sums: Vec<(&str, [f64; 4], f64)> = Vec::new();
+    println!(
+        "{:<26}{:>10}{:>10}{:>10}{:>12}{:>9}",
+        "", "all dB", "light dB", "colour dB", "rare colour", "ms"
+    );
+    for (number, file) in files.iter().enumerate() {
+        let raw = PhotoFile::open(Path::new(file))?.decode()?;
+        let (width, height, sharp) = known_picture(&raw)?;
+        let soft = softened(&sharp, width, height, 0.7);
+        let middling = softened(&sharp, width, height, 0.45);
+        let trials = [
+            as_a_sensor_sees(&raw, "sharp", (width, height, sharp), [0.0; 2])?,
+            as_a_sensor_sees(&raw, "middling", (width, height, middling), [0.0; 2])?,
+            as_a_sensor_sees(&raw, "soft", (width, height, soft.clone()), [0.0; 2])?,
+            as_a_sensor_sees(&raw, "soft, noisy", (width, height, soft.clone()), [1e-4, 1e-6])?,
+            as_a_sensor_sees(&raw, "soft, very noisy", (width, height, soft), [8e-4, 1e-5])?,
+        ];
+        for trial in &trials {
+            // Once to have everything built, then for the time.
+            develop.light(&trial.photo)?;
+            let start = Instant::now();
+            let filled = develop.light(&trial.photo)?;
+            let time = start.elapsed().as_secs_f64() * 1000.0;
+            let close = closeness(trial, &filled);
+            println!(
+                "{:<8}{:<18}{:>10.2}{:>10.2}{:>10.2}{:>12.2}{:>9.1}",
+                number + 1,
+                trial.name,
+                close[0],
+                close[1],
+                close[2],
+                close[3],
+                time
+            );
+            match sums.iter_mut().find(|(name, ..)| *name == trial.name) {
+                Some((_, sum, times)) => {
+                    (0..4).for_each(|i| sum[i] += close[i]);
+                    *times += time;
+                }
+                None => sums.push((trial.name, close, time)),
+            }
+            if let Some(folder) = &dump {
+                std::fs::create_dir_all(folder)?;
+                let mosaic = trial.photo.mosaic().context("made as a mosaic")?;
+                let mut bytes = Vec::new();
+                bytes.extend(
+                    [trial.width as u32, trial.height as u32].iter().flat_map(|v| v.to_le_bytes()),
+                );
+                bytes.extend(mosaic.cfa.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(mosaic.black.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(mosaic.white.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(trial.photo.wb.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(mosaic.samples.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(trial.truth.iter().flat_map(|v| v.to_le_bytes()));
+                bytes.extend(filled.iter().flat_map(|p| {
+                    let p: [f32; 3] = std::array::from_fn(|c| p[c].to_f32());
+                    p.into_iter().flat_map(f32::to_le_bytes)
+                }));
+                let name = format!("{}-{}.bin", number + 1, trial.name.replace([',', ' '], ""));
+                std::fs::write(folder.join(name), bytes)?;
+            }
+        }
+    }
+    let count = files.len().max(1) as f64;
+    for (name, sum, time) in sums {
+        println!(
+            "{:<8}{:<18}{:>10.2}{:>10.2}{:>10.2}{:>12.2}{:>9.1}",
+            "mean",
+            name,
+            sum[0] / count,
+            sum[1] / count,
+            sum[2] / count,
+            sum[3] / count,
+            time / count
+        );
+    }
     Ok(())
 }
 
@@ -1481,6 +1739,41 @@ fn compare_snapshots(a: &Path, b: &Path) -> Result<()> {
 /// Draws frames in which everything changes, and tells how long each step took
 /// on the graphics card, on average. The rest of a frame is the time that
 /// recording it takes, and waiting.
+fn bench_detail(file: &Path) -> Result<()> {
+    let gpu = Gpu::headless_timed()?;
+    let develop = engine(&gpu)?;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let mut photo = develop.load(&raw);
+    develop.add_detail(&mut photo, None);
+    gpu.wait();
+    let mut sums: Vec<(String, f64)> = Vec::new();
+    const ROUNDS: usize = 10;
+    for round in 0..=ROUNDS {
+        let reuse = photo.take_detail();
+        develop.add_detail(&mut photo, reuse);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        gpu.end_timed_frame(&mut encoder);
+        gpu.queue.submit([encoder.finish()]);
+        gpu.wait();
+        // The first round counts what was drawn before it too.
+        for (name, time) in gpu.times() {
+            if round == 0 {
+                continue;
+            }
+            match sums.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, sum)) => *sum += time,
+                None => sums.push((name, time)),
+            }
+        }
+    }
+    let total: f64 = sums.iter().map(|(_, sum)| sum).sum();
+    for (name, sum) in &sums {
+        println!("{name:<28}{:>8.2} ms", sum / ROUNDS as f64);
+    }
+    println!("{:<28}{:>8.2} ms", "all", total / ROUNDS as f64);
+    Ok(())
+}
+
 fn bench_stages(file: &Path) -> Result<()> {
     let gpu = Gpu::headless_timed()?;
     let develop = engine(&gpu)?;

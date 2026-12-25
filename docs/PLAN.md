@@ -158,7 +158,7 @@ Design points that matter for speed:
 
 | Sensor | Fit view | 100% view and export |
 |---|---|---|
-| Bayer | Half-size binning | RCD, with LMMSE for very high ISO |
+| Bayer | Half-size binning | Green along the row or the column, chosen by which leaves smoother colour and by how the mosaic itself changes; red and blue from their difference to green. `pm check demosaic` measures it |
 | Fujifilm X-Trans | Binned | Markesteijn, 3-pass |
 | Linear DNG, JPEG, TIFF, HEIC | Not needed | Not needed |
 
