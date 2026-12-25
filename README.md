@@ -183,6 +183,7 @@ target/release/pm models download all            # get the models for the AI too
 target/release/pm presets folder                 # try an import and list what is not supported
 target/release/pm check photo.cr3                # confirm that exports match the screen
 target/release/pm check demosaic *.cr3           # measure how well missing colours are filled in
+target/release/pm check pixels *.cr3             # list the stuck pixels that are mended, and the sensor's own
 target/release/pm bench all photo.cr3            # measure performance
 cargo test --workspace                           # run the tests
 ```

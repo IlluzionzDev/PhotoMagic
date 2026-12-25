@@ -136,15 +136,15 @@ Each stage is cached. Moving a slider re-runs only its own stage and those after
 
 | # | Stage | Contents | Re-runs when |
 |---|---|---|---|
-| 1 | Decode (CPU) | Unpack sensor data, black and white levels, metadata | Photo changes |
-| 2 | Base | Hot pixels, highlight reconstruction, demosaic, camera to working space | Photo or profile changes |
+| 1 | Decode (CPU) | Unpack sensor data, black and white levels, metadata. Measure the level at which each colour of the sensor is really full, and mend stuck pixels | Photo changes |
+| 2 | Base | Demosaic, with every sample marked by how full it was | Photo or profile changes |
 | 3 | Repair | AI denoise result, heal and clone | Retouching changes |
-| 4 | Geometry | Lens distortion, colour fringing, lens vignette, perspective, crop and rotation in one resample | Crop, zoom or pan |
+| 4 | Geometry | Lens distortion, colour fringing, lens vignette, perspective, crop and rotation in one resample. Highlight reconstruction | Crop, zoom or pan |
 | 5 | Local analysis | Edge-aware base and detail layers, haze estimate | Geometry or white balance changes |
 | 6 | Masks | Every mask's adjustments summed into one per-pixel map | A mask changes |
 | 7 | Tone and colour | White balance, exposure, contrast, highlights, shadows, whites, blacks, texture, clarity, dehaze, curves, HSL, point colour, colour grading, profile look | Most sliders |
 | 8 | Detail | Noise reduction, sharpening | Stage 7 or detail sliders |
-| 9 | Finish | Vignette, grain, display or export colour transform, dithering | Anything above |
+| 9 | Finish | Vignette, grain, display or export colour transform with colours eased into its range, dithering | Anything above |
 | 10 | Scopes | Histogram, clipping warnings | After each settled frame |
 
 Design points that matter for speed:
@@ -153,6 +153,16 @@ Design points that matter for speed:
 - **Masks do not multiply cost.** Ten masks still mean one tone pass, because it reads the summed map from stage 6.
 - **Exposure does not trigger stage 5.** The base and detail split works on the logarithm of brightness, where exposure is only an offset.
 - **White balance does not re-run demosaic.** It is applied after stage 2 as a colour transform.
+
+Design points that matter for what comes out:
+
+- **Light counts up to where the sensor is full.** The white level that a file names is often lower: on the Canon M50 Mark II by 0.2 to 0.45 stops, depending on ISO. The decoder measures the real level of each colour from the photo itself and keeps what lies between.
+- **Stuck pixels are mended in the mosaic**, before anything is filled in around them. A sample is stuck if it stands out from all its neighbours of the same colour by more than detail of one pixel can. `pm check pixels` lists them, and which are in many photos.
+- **Blown highlights keep what was measured.** Where one or two colours of a pixel are full, the others are still measurements. The full ones are rebuilt from them and from the colour around the blown area, never below what the sensor counted, and fade to white as the last colour fills up.
+- **Colours too vivid for the screen or the file are eased in, not cut off.** All three channels move towards the brightest by one amount, starting at nine tenths of the way to the edge, so hue and shading survive. This runs once into the widest space and once more into sRGB when that is the screen.
+- **Colour tables are read through four of their entries,** those on the way from the lowest corner of the cell to the highest. Greys between entries then get no tint from the colours beside them.
+- **Rounding to 8 or 10 bits gets noise of half a step either way first,** in the window as in files, so areas keep their light exactly and smooth skies show no bands.
+- **Between half and full size, the window averages what each of its pixels covers** with four reads, where one would turn fine patterns into coarser ones.
 
 ### 5.2 Demosaicing
 
@@ -343,7 +353,7 @@ All run locally. Models download the first time a feature is used, and the app i
 | Click or box to select an object | Promptable segmentation | SAM 2.1 tiny |
 | Sky and people masks | Dedicated segmentation models | A U²-Net for skies; D-FINE and MediaPipe for people |
 | Depth range mask, lens blur | Depth estimation | Depth Anything V2 Small |
-| Denoise | Runs on RAW data, result cached | TreeNet from RawForge |
+| Denoise | Runs on RAW data, result cached. What the model changes over areas of 32 pixels is put back, so only noise goes | TreeNet from RawForge |
 | Object removal | Local inpainting | LaMa |
 | Assisted culling | Focus, eyes open, similar-shot grouping | YuNet and OCEC for faces and eyes, the rest without a model |
 
@@ -493,6 +503,7 @@ Writing code is not the slow part. These are:
 Checked on 23 December 2026.
 
 - RapidRAW: [README](https://github.com/CyberTimon/RapidRAW)
+- RapidRAW's [technical reference](https://www.getrapidraw.com/docs/technical/pipeline), read on 26 December 2026 and compared with our pipeline stage by stage. What we took from it are lessons, written anew from the descriptions and from published papers and tuned on our own measurements: no code or shaders were copied, as RapidRAW is under the AGPL
 - rawler and dnglab: [supported cameras](https://github.com/dnglab/dnglab/blob/main/SUPPORTED_CAMERAS.md), [NEF decoder](https://github.com/dnglab/dnglab/blob/main/rawler/src/decoders/nef.rs)
 - LibRaw: [changelog](https://github.com/LibRaw/LibRaw/blob/master/Changelog.txt)
 - Slint 1.19.1: [wgpu texture import](https://github.com/slint-ui/slint/blob/v1.19.1/internal/core/graphics/wgpu_30.rs), [wgpu renderer](https://github.com/slint-ui/slint/blob/v1.19.1/internal/renderers/femtovg/wgpu.rs), [royalty-free licence](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md)

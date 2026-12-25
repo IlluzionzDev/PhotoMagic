@@ -8,7 +8,13 @@ use crate::{Crop, CurvePoint, MOST_MASKS, MOST_SPOTS, Mask, STRAIGHT, Spot};
 ///
 /// - 1: Phase 1. No sharpening, noise reduction or lens corrections.
 /// - 2: Those exist, and are partly on by default.
-pub const PROCESS_VERSION: u32 = 2;
+/// - 3: The sensor's mosaic is filled in another way and its stuck pixels are
+///   mended. Light counts up to where the sensor is full, which is often above
+///   the white level a file names, and blown highlights keep the colours that
+///   were measured. Colours too vivid for the screen or the file are eased in
+///   and keep their hue. Colour tables are read through four of their entries.
+///   The starting point is that of 2.
+pub const PROCESS_VERSION: u32 = 3;
 
 /// The colour of the light a photo was taken in.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
