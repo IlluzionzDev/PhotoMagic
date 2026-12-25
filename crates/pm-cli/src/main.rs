@@ -731,7 +731,7 @@ fn bench(section: &str, files: &[PathBuf]) -> Result<()> {
 /// Exports to memory, so the disk does not colour the result.
 fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<()> {
     let renderer = StillRenderer::new(gpu, develop);
-    let mut steps: [Vec<f64>; 4] = Default::default();
+    let mut steps: [Vec<f64>; 6] = Default::default();
     let web = Size::LongEdge(2048);
     for (kind, size, format) in [
         ("full JPEG", Size::Full, Format::Jpeg),
@@ -745,18 +745,30 @@ fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<(
             let lap = || start.elapsed().as_secs_f64() * 1000.0;
             let raw = PhotoFile::open(path)?.decode()?;
             let decoded = lap();
-            let mut photo = renderer.develop.load(&raw);
-            renderer.develop.add_detail(&mut photo, None);
+            let mut photo = renderer.develop.load_patiently(&raw);
+            gpu.wait();
+            let loaded = lap();
+            renderer.develop.add_detail_patiently(&mut photo);
+            gpu.wait();
+            let detailed = lap();
             let drawn = draw(&renderer, &photo, &everything(photo.size(0)), &options)?;
             let rendered = lap();
             encode(drawn, &raw.info, &About::default(), &options)?;
             let encoded = lap();
-            let parts = [decoded, rendered - decoded, encoded - rendered, encoded];
+            let parts = [
+                decoded,
+                loaded - decoded,
+                detailed - loaded,
+                rendered - detailed,
+                encoded - rendered,
+                encoded,
+            ];
             for (step, value) in steps.iter_mut().zip(parts) {
                 step.push(value);
             }
         }
-        for (name, step) in ["decode", "render", "encode", "whole photo"].iter().zip(&mut steps) {
+        let names = ["decode", "load", "full detail", "draw", "encode", "whole photo"];
+        for (name, step) in names.iter().zip(&mut steps) {
             let mut samples = std::mem::take(step);
             samples.sort_by(f64::total_cmp);
             Timings(samples).report(&format!("export {kind}: {name}"), 1000.0);
