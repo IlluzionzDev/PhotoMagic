@@ -28,12 +28,97 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
 
     keyboard(app, folder)?;
     larger(app, folder)?;
+    everything_rests(app)?;
 
     // On a photo, a crash is an error like any other.
     let result: Result<()> = crash::guard(|| panic!("the self-test did this"));
     ensure!(result.is_err(), "a crash was not caught");
     println!("help: every window was shown");
     Ok(())
+}
+
+/// When nobody does anything, nothing is drawn, whatever is on screen.
+pub fn everything_rests(app: &mut App) -> Result<()> {
+    use Command as C;
+    const SCREENS: [Command; 5] = [C::Library, C::Loupe, C::CompareTwo, C::Survey, C::Develop];
+    const WINDOWS: [Command; 14] = [
+        C::Welcome,
+        C::Help,
+        C::About,
+        C::ReportProblem,
+        C::Palette,
+        C::Shortcuts,
+        C::Settings,
+        C::Models,
+        C::Export,
+        C::CopySettings,
+        C::Keywords,
+        C::NewCollection,
+        C::NewSmartCollection,
+        C::AssistCulling,
+    ];
+    let mut restless = Vec::new();
+    let quick = app.model.borrow().target_collection();
+    for source in [Source::All, Source::Collection(quick)] {
+        app.model.borrow_mut().browse_source(source, None);
+        let count = app.model.borrow().photos.len();
+        for screen in SCREENS {
+            command(app, screen)?;
+            if !rests(app)? {
+                restless.push(format!("{screen:?} with {count} photos"));
+            }
+        }
+        command(app, C::Library)?;
+        for window in WINDOWS {
+            command(app, window)?;
+            let name = format!("{window:?} with {count} photos");
+            if !rests(app)? {
+                restless.push(name);
+            }
+            app.model.borrow_mut().close_dialog();
+            settle(app)?;
+        }
+    }
+    app.model.borrow_mut().browse_source(Source::All, None);
+    // Each of these is switched off by a second time.
+    const TOOLS: [Command; 9] = [
+        C::Crop,
+        C::Heal,
+        C::Masks,
+        C::PickWhite,
+        C::GuidedUpright,
+        C::SoftProof,
+        C::SideBySide,
+        C::Clipping,
+        C::BrowsePresets,
+    ];
+    command(app, C::Develop)?;
+    for tool in TOOLS {
+        command(app, tool)?;
+        if !rests(app)? {
+            restless.push(format!("{tool:?}"));
+        }
+        command(app, tool)?;
+    }
+    ensure!(restless.is_empty(), "these are drawn without end: {}", restless.join(", "));
+    println!("everything rests when nobody does anything");
+    settle(app)
+}
+
+/// Waits until nothing was drawn for a while, or for too long.
+fn rests(app: &mut App) -> Result<bool> {
+    let start = Instant::now();
+    let mut quiet = 0;
+    while quiet < 25 {
+        if start.elapsed() > Duration::from_secs(6) {
+            return Ok(false);
+        }
+        app.idle()?;
+        quiet = if app.is_waiting_to_draw() { 0 } else { quiet + 1 };
+        app.draw()?;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(true)
 }
 
 /// Presses Tab, and says where the keyboard is now.

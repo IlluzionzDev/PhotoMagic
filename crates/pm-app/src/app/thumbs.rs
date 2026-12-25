@@ -23,8 +23,8 @@ pub(super) struct Thumbs {
     /// What was last asked for: which pictures, with which look and how large.
     requested: Vec<(i64, u64, u32)>,
     pub histograms: std::collections::HashMap<i64, Box<Histogram>>,
-    /// Which histogram is shown.
-    pub shown: Option<i64>,
+    /// Whose histogram is shown: a photo's, or an empty one. Nothing if it is not known.
+    pub shown: Option<Option<i64>>,
     pub strip: Option<wgpu::Texture>,
     strip_tiles: Vec<Tile>,
     /// Pictures have arrived since the filmstrip was drawn.
@@ -273,7 +273,7 @@ impl App {
             self.thumbs.histograms.clear();
         }
         self.thumbs.histograms.insert(key, histogram);
-        if self.thumbs.shown == Some(key) {
+        if self.thumbs.shown == Some(Some(key)) {
             self.thumbs.shown = None;
         }
         self.thumbs.changed = true;
@@ -314,13 +314,14 @@ impl App {
         }
         let current = model.current().filter(|_| model.screen != Screen::Import).map(|id| id.0);
         drop(model);
-        if self.thumbs.shown == current && current.is_some() {
+        // An empty one if there is no photo, or if its own is not there yet.
+        let wanted = current.filter(|key| self.thumbs.histograms.contains_key(key));
+        if self.thumbs.shown == Some(wanted) {
             return;
         }
-        let known = current.and_then(|key| self.thumbs.histograms.get(&key));
+        let known = wanted.and_then(|key| self.thumbs.histograms.get(&key));
         let nothing = Histogram { red: [0; 256], green: [0; 256], blue: [0; 256] };
-        let is_known = known.is_some();
         self.show_histogram(&known.map_or(nothing, |h| (**h).clone()));
-        self.thumbs.shown = current.filter(|_| is_known);
+        self.thumbs.shown = Some(wanted);
     }
 }

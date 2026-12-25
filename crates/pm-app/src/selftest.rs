@@ -227,6 +227,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "windows" {
         return windows::run(app, folder);
     }
+    if part == "rest" {
+        return windows::everything_rests(app);
+    }
     if part == "culling" {
         return assisted::culling(app, folder);
     }

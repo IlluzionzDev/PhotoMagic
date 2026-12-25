@@ -1044,6 +1044,14 @@ impl App {
     }
 
     /// Runs when there are no more events. Decides when to wake next.
+    /// Whether anything on screen is waiting to be drawn.
+    pub fn is_waiting_to_draw(&self) -> bool {
+        self.model.borrow().dirty
+            || self.strip_due
+            || self.ui_window.needs_redraw()
+            || self.ui_window.is_animating()
+    }
+
     pub fn idle(&mut self) -> Result<Next> {
         slint::platform::update_timers_and_animations();
         while let Ok(message) = self.results.try_recv() {

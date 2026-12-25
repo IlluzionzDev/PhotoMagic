@@ -15,7 +15,7 @@ use crate::model::{
     Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen,
     SourceRow, Tag,
 };
-use crate::panels::{model_of, names, update};
+use crate::panels::{model_of, names, set_list, update};
 use crate::updates::{HOME, problem_page};
 use crate::{folders, ui};
 
@@ -46,17 +46,6 @@ pub struct Shelf {
 }
 
 pub type Shared = Rc<RefCell<Shelf>>;
-
-/// Sets a list only if it is different, as setting it redraws it.
-fn set_list<T: Clone + PartialEq + 'static>(
-    old: slint::ModelRc<T>,
-    new: Vec<T>,
-    set: impl FnOnce(slint::ModelRc<T>),
-) {
-    if !old.iter().eq(new.iter().cloned()) {
-        set(model_of(new));
-    }
-}
 
 impl Shelf {
     pub fn new(ui: &ui::App) -> Self {

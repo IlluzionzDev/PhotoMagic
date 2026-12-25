@@ -59,6 +59,17 @@ pub struct Panels {
     pub cache_bytes: u64,
 }
 
+/// Sets a list only if it is different, as setting it redraws it.
+pub fn set_list<T: Clone + PartialEq + 'static>(
+    old: ModelRc<T>,
+    new: Vec<T>,
+    set: impl FnOnce(ModelRc<T>),
+) {
+    if !old.iter().eq(new.iter().cloned()) {
+        set(model_of(new));
+    }
+}
+
 pub fn model_of<T: Clone + 'static>(items: impl IntoIterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(items.into_iter().collect::<VecModel<T>>())
 }

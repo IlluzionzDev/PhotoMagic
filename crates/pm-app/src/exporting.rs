@@ -11,7 +11,7 @@ use pm_export::{
 use slint::{ComponentHandle, SharedString};
 
 use crate::model::{Action, ExportFile, ExportScope, Model};
-use crate::panels::{model_of, names};
+use crate::panels::{names, set_list};
 use crate::{folders, ui};
 
 const EXISTING: [Existing; 4] =
@@ -152,13 +152,13 @@ fn read(form: &ui::ExportForm, options: &mut ExportOptions) {
 }
 
 /// The names of all colour spaces, then the profile in use, then a way to others.
-fn spaces(current: &ColourSpace) -> slint::ModelRc<SharedString> {
+fn spaces(current: &ColourSpace) -> Vec<SharedString> {
     let mut spaces: Vec<String> = ColourSpace::NAMED.iter().map(|s| s.1.into()).collect();
     if let ColourSpace::Profile(path) = current {
         spaces.push(folders::name(path));
     }
     spaces.push("Another profile…".into());
-    model_of(spaces.into_iter().map(SharedString::from))
+    spaces.into_iter().map(SharedString::from).collect()
 }
 
 fn space_index(space: &ColourSpace) -> i32 {
@@ -187,7 +187,7 @@ pub fn show_proof(ui: &ui::App, model: &Model) {
         return;
     }
     let (proofing, proof) = (ui.global::<ui::Proofing>(), &model.proof);
-    proofing.set_spaces(spaces(&proof.space));
+    set_list(proofing.get_spaces(), spaces(&proof.space), |l| proofing.set_spaces(l));
     proofing.set_space(space_index(&proof.space));
     proofing.set_perceptual(proof.perceptual);
     proofing.set_has_intent(matches!(proof.space, ColourSpace::Profile(_)));
@@ -208,16 +208,17 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
         exporting.set_form(form_of(options));
     }
     let list = &model.exports;
-    exporting.set_presets(model_of(list.presets.iter().map(|p| ui::ExportPresetRow {
+    let presets = list.presets.iter().map(|p| ui::ExportPresetRow {
         name: p.name.as_str().into(),
         ticked: list.ticked.contains(&p.name),
         chosen: list.chosen.as_ref() == Some(&p.name),
-    })));
+    });
+    set_list(exporting.get_presets(), presets.collect(), |l| exporting.set_presets(l));
     exporting.set_ticked(list.ticked.len() as i32);
     let folder = options.folder.as_deref().map(folders::name);
     exporting.set_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
 
-    exporting.set_spaces(spaces(&options.space));
+    set_list(exporting.get_spaces(), spaces(&options.space), |l| exporting.set_spaces(l));
     let app = match &options.afterwards {
         Afterwards::OpenIn(app) => {
             app.file_stem().unwrap_or_default().to_string_lossy().into_owned()
