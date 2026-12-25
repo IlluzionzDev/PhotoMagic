@@ -67,6 +67,10 @@ pub use view::{Compare, ProofView};
 /// Things that need the window, the disk or the GPU.
 #[derive(Debug, PartialEq)]
 pub enum Action {
+    Copy(String),
+    /// Something on the internet, for the browser.
+    OpenPage(String),
+    LookForUpdate,
     ChooseFolder,
     Show(usize),
     /// Another screen, or a different photo to compare with.
@@ -180,6 +184,10 @@ pub enum Offer {
     GetModel,
     /// Show what was found in the photos.
     Culling,
+    /// Show the report of a crash.
+    ShowProblem(String),
+    /// Show where to get a new version.
+    OpenPage(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +281,12 @@ pub enum Dialog {
     /// All models.
     Models,
     Culling,
+    /// Which topic of the help is open.
+    Help(usize),
+    Welcome,
+    About,
+    /// Something to pass on to whoever can mend it.
+    Problem(String),
 }
 
 /// Which list is shown on the left.
@@ -408,6 +422,8 @@ pub struct Model {
     /// The bars along the top and bottom.
     pub bars: bool,
     pub light_theme: bool,
+    /// Whether there is a second window, with only the photo.
+    pub second_window: bool,
 
     pub screen: Screen,
     pub scroll: f32,
@@ -544,6 +560,7 @@ impl Model {
             side_panels: true,
             bars: true,
             light_theme: false,
+            second_window: false,
             screen: Screen::default(),
             scroll: 0.0,
             strip_scroll: 0.0,

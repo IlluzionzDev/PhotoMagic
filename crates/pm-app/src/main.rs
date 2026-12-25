@@ -9,9 +9,11 @@ mod awake;
 mod bin;
 mod colours;
 mod commands;
+mod crash;
 mod culling;
 mod exporting;
 mod folders;
+mod help;
 mod helpers;
 mod lightroom;
 mod loader;
@@ -26,6 +28,7 @@ mod session;
 mod shelf;
 mod sidecars;
 mod trained;
+mod updates;
 mod window;
 
 use std::path::PathBuf;
@@ -105,8 +108,12 @@ impl ApplicationHandler<Wake> for Shell {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(app) = &mut self.app else { return };
+        if app.is_second(id) {
+            let result = app.second_event(event);
+            return self.check(event_loop, result);
+        }
         if matches!(event, WindowEvent::CloseRequested) {
             if app.may_quit() {
                 event_loop.exit();
@@ -119,6 +126,7 @@ impl ApplicationHandler<Wake> for Shell {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Some(app) = &mut self.app else { return };
+        app.arrange_windows(event_loop);
         match app.idle() {
             Ok(app::Next::Exit) => event_loop.exit(),
             Ok(app::Next::Wait(flow)) => event_loop.set_control_flow(flow),
@@ -169,7 +177,10 @@ fn main() -> Result<()> {
     } else {
         Ok(start.data.clone())
     };
-    let result = data.and_then(|data| run(Start { data, ..start }));
+    let result = data.and_then(|data| {
+        crash::watch(&data);
+        run(Start { data, ..start })
+    });
     if let Err(e) = &result {
         // Started from an icon, there is no terminal to read the error in.
         rfd::MessageDialog::new()

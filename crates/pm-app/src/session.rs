@@ -29,6 +29,7 @@ pub struct Session {
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
     pub view: Option<LibraryView>,
+    pub second_window: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,6 +87,7 @@ impl Session {
             editor: model.editor.clone(),
             merge: model.merge,
             cull: model.cull,
+            second_window: model.second_window,
             panels: Some(Panels {
                 left: model.left_tab,
                 open: model.open_sections.clone(),
@@ -120,6 +122,7 @@ impl Session {
         model.proof = self.proof.clone();
         model.editor = self.editor.clone();
         model.merge = self.merge;
+        model.second_window = self.second_window;
         model.change_culling(|c| *c = self.cull);
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);

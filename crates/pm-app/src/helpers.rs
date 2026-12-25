@@ -127,7 +127,8 @@ impl Helpers {
                         send(Helped::Share(number, share));
                         Ok(())
                     };
-                    let result = help(&assistant, &develop, &smart, job, &report);
+                    let result =
+                        crate::crash::guard(|| help(&assistant, &develop, &smart, job, &report));
                     if is_wanted() {
                         send(Helped::Done(number, result));
                     }

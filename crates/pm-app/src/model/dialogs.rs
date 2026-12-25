@@ -73,9 +73,9 @@ pub struct ShortcutEditor {
 impl Model {
     pub(super) fn open_palette(&mut self) {
         self.finish_drag();
-        let commands = Command::ALL.iter().filter(|c| **c != Command::Palette).map(|c| {
+        let commands = Command::offered().filter(|c| *c != Command::Palette).map(|c| {
             let label = c.label().trim_end_matches('…').to_owned();
-            Item { label, hint: self.keymap.text(*c), target: Target::Command(*c) }
+            Item { label, hint: self.keymap.text(c), target: Target::Command(c) }
         });
         let sliders = Slider::ALL.iter().map(|s| Item {
             label: Row::Slider(*s).full_name(),
@@ -196,14 +196,13 @@ impl Model {
     /// Commands for the shortcuts window, with a heading before each menu.
     pub fn shortcut_list(&self) -> Vec<(Command, bool)> {
         let mut menu = "";
-        let suits = |c: &&Command| {
-            let text = format!("{} {} {}", c.label(), c.menu(), self.keymap.text(**c));
+        let suits = |c: &Command| {
+            let text = format!("{} {} {}", c.label(), c.menu(), self.keymap.text(*c));
             match_words(&text, &self.shortcuts.search).is_some()
         };
-        Command::ALL
-            .iter()
+        Command::offered()
             .filter(suits)
-            .map(|c| (*c, std::mem::replace(&mut menu, c.menu()) != c.menu()))
+            .map(|c| (c, std::mem::replace(&mut menu, c.menu()) != c.menu()))
             .collect()
     }
 
@@ -263,6 +262,24 @@ impl Model {
     pub fn report(&mut self, title: String, lines: Vec<String>) {
         if self.dialog.is_none() {
             self.dialog = Some(Dialog::Report(title, lines));
+        }
+    }
+
+    /// Whether to look for a new version now and then.
+    pub fn toggle_updates(&mut self) {
+        let on = self.library.setting("updates") == Some("on");
+        self.library.set_setting("updates", if on { "off" } else { "on" });
+    }
+
+    /// Greets new users once.
+    pub fn welcome(&mut self) {
+        if self.library.setting("welcomed").is_none() {
+            self.library.set_setting("welcomed", "yes");
+            // Whoever has photos here already knows their way.
+            if self.library.live().next().is_none() {
+                self.dialog = Some(Dialog::Welcome);
+                self.dirty = true;
+            }
         }
     }
 

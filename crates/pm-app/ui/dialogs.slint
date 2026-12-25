@@ -1,9 +1,10 @@
-import { ListView, Slider } from "std-widgets.slint";
+import { ListView, ScrollView, Slider } from "std-widgets.slint";
 import { Keys, Theme } from "theme.slint";
 import { ExportDialog } from "export.slint";
 import { LightroomDialog } from "lightroom.slint";
 import { CullingDialog } from "culling.slint";
 import { MergeDialog } from "merge.slint";
+import { AboutDialog, HelpDialog, WelcomeDialog } from "help.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
 import { Choice, Field, TextButton, Tick } from "controls.slint";
 
@@ -23,6 +24,7 @@ export struct GroupRow { label: string, on: bool }
 export enum Dialog {
     none, palette, shortcuts, groups, rename, report, export, collection, rules, keywords, keyword, rejected,
     settings, merge, lightroom, get-model, models, culling,
+    problem, help, welcome, about,
 }
 
 // A rule of a smart collection.
@@ -72,6 +74,12 @@ export global Dialogs {
     in property <string> report-title;
     in property <[string]> report;
 
+    in property <string> problem;
+    // Whether there is a place on the internet to report it.
+    in property <bool> has-page;
+    callback copy-problem;
+    callback open-problem-page;
+
     in property <string> collection-title;
     in property <string> collection-name;
     // Offers to put the selected photos into it.
@@ -112,6 +120,8 @@ export global Dialogs {
     in property <int> cache-size;
     in property <string> cache-used;
     in property <string> catalog-folder;
+    in property <bool> updates;
+    callback toggle-updates;
     callback toggle-sidecars;
     callback toggle-auto-advance;
     callback set-cache-size(int);
@@ -397,6 +407,52 @@ component Report inherits Card {
     }
 }
 
+component Problem inherits Card {
+    width: 560px;
+    height: 440px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Title { text: "Report a problem"; }
+        Text {
+            text: "Nothing is sent by itself. Copy this, add what you did just before, and pass it on to whoever looks after your copy of PhotoMagic.";
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 4px;
+            background: Theme.sunken;
+            ScrollView {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: parent.height - 16px;
+                content-width: self.visible-width;
+                content-height: report.preferred-height;
+                report := Text {
+                    width: 100%;
+                    text: Dialogs.problem;
+                    color: Theme.text;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Copy"; active: true; clicked => { Dialogs.copy-problem(); } }
+            if Dialogs.has-page: TextButton {
+                text: "Open the page for problems";
+                active: true;
+                clicked => { Dialogs.open-problem-page(); }
+            }
+            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
+        }
+    }
+}
+
 component CollectionName inherits Card {
     width: 340px;
     height: content.preferred-height;
@@ -621,6 +677,11 @@ component Settings inherits Card {
             on: Dialogs.auto-advance;
             toggled => { Dialogs.toggle-auto-advance(); }
         }
+        if Dialogs.has-page: Tick {
+            text: "Look for a new version once a week";
+            on: Dialogs.updates;
+            toggled => { Dialogs.toggle-updates(); }
+        }
         HorizontalLayout {
             spacing: 8px;
             Text { text: "Room for previews"; color: Theme.text; vertical-alignment: center; }
@@ -675,4 +736,8 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.keyword: KeywordEditor { }
     if Dialogs.current == Dialog.rejected: Rejected { }
     if Dialogs.current == Dialog.settings: Settings { }
+    if Dialogs.current == Dialog.problem: Problem { }
+    if Dialogs.current == Dialog.help: HelpDialog { room: root.height - 40px; }
+    if Dialogs.current == Dialog.welcome: WelcomeDialog { }
+    if Dialogs.current == Dialog.about: AboutDialog { room: root.height - 40px; }
 }

@@ -9,6 +9,7 @@ mod library;
 mod lightroom;
 mod merges;
 mod photos;
+mod second;
 mod thumbs;
 
 pub use library::CACHE_GB;
@@ -54,8 +55,9 @@ use crate::panels::{self, Panels};
 use crate::pictures::{self, Pictures};
 use crate::session::Session;
 use crate::sidecars::{Sidecars, Written};
+use crate::updates::{self, Release};
 use crate::window::{UiPlatform, UiWindow};
-use crate::{Start, Wake, colours, exporting, pen, selftest, shelf, tracing, ui};
+use crate::{Start, Wake, colours, crash, exporting, pen, selftest, shelf, tracing, ui};
 
 pub enum Next {
     Wait(ControlFlow),
@@ -81,6 +83,8 @@ enum Message {
     Sidecars(Written),
     Problem(String),
     Note(String),
+    /// Whether there is a new version, and whether someone is waiting to hear.
+    Update(Result<Option<Release>>, bool),
 }
 
 /// Everything known about one file so far.
@@ -197,6 +201,7 @@ pub struct App {
     data: PathBuf,
     self_test: Option<PathBuf>,
     menu: MenuBar,
+    second: Option<second::Second>,
 }
 
 fn ui_texture(gpu: &Gpu, size: (u32, u32)) -> wgpu::Texture {
@@ -323,6 +328,10 @@ impl App {
         let mut model = Model::new(presets, profiles, keymap, library, read_edit);
         model.chart = start.chart;
         session.restore(&mut model);
+        // The self-test cannot open a window later on.
+        if start.self_test.is_some() {
+            model.second_window = std::env::var("PHOTOMAGIC_TEST").is_ok_and(|t| t == "windows");
+        }
         model.exports = ExportList::load(&start.data);
         let model = Rc::new(RefCell::new(model));
         panels::connect(&ui, &model, {
@@ -386,6 +395,7 @@ impl App {
             data: start.data.clone(),
             self_test: start.self_test.clone(),
             menu,
+            second: None,
             model,
             window,
             gpu,
@@ -403,6 +413,15 @@ impl App {
         };
         app.look_for_models();
         app.start(start.path.as_deref(), &session);
+        let info = app.gpu.adapter.get_info();
+        crash::drawn_by(format!("{} with {:?} {}", info.name, info.backend, info.driver_info));
+        // Kept until it has been seen, unless there is worse news.
+        if let Some(report) = crash::began(&start.data) {
+            app.say("PhotoMagic did not close properly last time. Your work is saved.", false);
+            if let Some(status) = &mut app.status {
+                (status.offer, status.until) = (Some(Offer::ShowProblem(report)), None);
+            }
+        }
         if let Some(notice) = notice {
             app.say(notice, true);
         }
@@ -436,8 +455,12 @@ impl App {
         self.describe();
         // Not during a self-test, which measures.
         if self.self_test.is_none() {
+            if path.is_none() {
+                self.model.borrow_mut().welcome();
+            }
             self.check_folders();
             self.look_after(false);
+            self.look_for_update_weekly();
             self.prepare_thumbnails(None);
         }
     }
@@ -459,6 +482,51 @@ impl App {
         let time = Duration::from_secs(if is_problem { 15 } else { 8 });
         let until = Some(Instant::now() + time);
         self.status = Some(Status { text: text.into(), is_problem, until, offer: None });
+    }
+
+    /// Looks for a new version, if there is a place to look.
+    pub(super) fn look_for_update(&mut self, asked: bool) {
+        if updates::HOME.is_empty() {
+            return;
+        }
+        if asked {
+            self.say("Looking for a new version…", false);
+        }
+        let send = self.send.clone();
+        std::thread::spawn(move || send(Message::Update(updates::look(), asked)));
+    }
+
+    /// Only if the user has said yes to it.
+    fn look_for_update_weekly(&mut self) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.map_or(0, |t| t.as_secs() as i64);
+        {
+            let mut model = self.model.borrow_mut();
+            let last = model.library.setting("update_looked").and_then(|t| t.parse::<i64>().ok());
+            // A clock that was wrong must not put it off for years.
+            let is_due = last.is_none_or(|t| !(0..updates::EVERY).contains(&(now - t)));
+            if model.library.setting("updates") != Some("on") || !is_due {
+                return;
+            }
+            model.library.set_setting("update_looked", now.to_string());
+        }
+        self.look_for_update(false);
+    }
+
+    fn update_found(&mut self, found: Result<Option<Release>>, asked: bool) {
+        match found {
+            Ok(Some(release)) => {
+                let version = release.version.trim_start_matches('v');
+                self.say(format!("PhotoMagic {version} is out"), false);
+                if let Some(status) = &mut self.status {
+                    (status.offer, status.until) = (Some(Offer::OpenPage(release.page)), None);
+                }
+            }
+            Ok(None) if asked => self.say("This is the newest version", false),
+            Err(e) if asked => self.say(format!("{e:#}"), true),
+            // There will be another time.
+            _ => {}
+        }
     }
 
     /// Tells the buttons that the shortcuts in their hints have changed.
@@ -503,6 +571,7 @@ impl App {
         // Dropping these waits for the disk.
         self.sidecars = None;
         self.catalog = None;
+        crash::ended(&self.data);
     }
 }
 
@@ -544,6 +613,7 @@ impl App {
                 if self.looked_after.elapsed().as_secs() > 3600 {
                     self.looked_after = Instant::now();
                     self.look_after(false);
+                    self.look_for_update_weekly();
                 }
                 self.check_folders();
             }
@@ -632,6 +702,8 @@ impl App {
                 Some(Offer::ShowExported) => "Show file",
                 Some(Offer::GetModel) => "Download…",
                 Some(Offer::Culling) => "Suggestions…",
+                Some(Offer::ShowProblem(_)) => "Show report…",
+                Some(Offer::OpenPage(_)) => "Show it…",
                 Some(_) => "Undo",
             }
             .into(),
@@ -942,6 +1014,7 @@ impl App {
                 Message::Sidecars(written) => self.sidecars_written(written),
                 Message::Problem(text) => self.say(text, true),
                 Message::Note(text) => self.say(text, false),
+                Message::Update(found, asked) => self.update_found(found, asked),
             }
         }
         // A change to thousands of photos goes on while the window stays alive.
@@ -983,7 +1056,9 @@ impl App {
             self.awake = self.awake.is_none().then(start);
         }
         self.sync();
-        if self.model.borrow().dirty
+        let changed = self.model.borrow().dirty;
+        self.refresh_second(changed);
+        if changed
             || self.strip_due
             || self.ui_window.needs_redraw()
             || self.ui_window.is_animating()
@@ -1025,23 +1100,34 @@ impl App {
     /// Everything on screen as sRGB pixels, for the self-test.
     pub fn screenshot(&self) -> Result<image::RgbImage> {
         let size = (self.config.width, self.config.height);
+        self.picture_of(size, self.display, |presenter, encoder, target| {
+            presenter.proof = self.presenter.proof.clone();
+            presenter.mark_changes = self.presenter.mark_changes;
+            presenter.render(
+                encoder,
+                &self.photo_target.create_view(&Default::default()),
+                self.photo_rect(),
+                self.model.borrow().warnings(),
+                self.thumbs.strip.as_ref().map(|t| Strip { texture: t, rect: self.strip_rect() }),
+                &self.ui_texture.create_view(&Default::default()),
+                target,
+            );
+        })
+    }
+
+    fn picture_of(
+        &self,
+        size: (u32, u32),
+        display: DisplaySpace,
+        draw: impl FnOnce(&mut Presenter, &mut wgpu::CommandEncoder, &wgpu::TextureView),
+    ) -> Result<image::RgbImage> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let target = self.gpu.texture("screenshot", size, 1, format, usage);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        let mut presenter = Presenter::new(&self.gpu, format, self.display);
+        let mut presenter = Presenter::new(&self.gpu, format, display);
         presenter.surround = self.presenter.surround;
-        presenter.proof = self.presenter.proof.clone();
-        presenter.mark_changes = self.presenter.mark_changes;
-        presenter.render(
-            &mut encoder,
-            &self.photo_target.create_view(&Default::default()),
-            self.photo_rect(),
-            self.model.borrow().warnings(),
-            self.thumbs.strip.as_ref().map(|t| Strip { texture: t, rect: self.strip_rect() }),
-            &self.ui_texture.create_view(&Default::default()),
-            &target.create_view(&Default::default()),
-        );
+        draw(&mut presenter, &mut encoder, &target.create_view(&Default::default()));
         self.gpu.queue.submit([encoder.finish()]);
         let pixels = self.gpu.read_texture(&target)?;
         let rgb = pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();

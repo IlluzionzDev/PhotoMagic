@@ -41,7 +41,7 @@ impl App {
         let model_cell = self.model.clone();
         let mut model = model_cell.borrow_mut();
         let current = self.open_file(&model);
-        if !model.screen.shows_photo() {
+        if !model.screen.shows_photo() && self.second.is_none() {
             // One is kept for a moment, and the rest makes room for thumbnails.
             self.entries.retain(|f, e| Some(*f) == current && e.photo.is_some());
             for entry in self.entries.values_mut() {
@@ -54,7 +54,9 @@ impl App {
             return self.loader.photos(Vec::new(), Vec::new());
         }
         self.left_photo = None;
-        self.thumbs.survey = None;
+        if model.screen.shows_photo() {
+            self.thumbs.survey = None;
+        }
         // Which version of a file is shown, as virtual copies share theirs.
         let mut wanted: Vec<(FileId, PhotoId)> = Vec::new();
         let add = |id: Option<PhotoId>, wanted: &mut Vec<(FileId, PhotoId)>| {

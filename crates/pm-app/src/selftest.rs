@@ -8,6 +8,7 @@ mod lightroom;
 mod merging;
 mod retouch;
 mod sharing;
+mod windows;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -219,6 +220,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "sharing" {
         return sharing::run(app, folder);
+    }
+    if part == "windows" {
+        return windows::run(app, folder);
     }
     if part == "culling" {
         return assisted::culling(app, folder);

@@ -11,7 +11,7 @@ use crate::commands::Keymap;
 
 /// In the order they appear.
 #[cfg(target_os = "macos")]
-const MENUS: [&str; 7] = ["File", "Edit", "Photo", "Retouch", "Rate", "Presets", "View"];
+const MENUS: [&str; 8] = ["File", "Edit", "Photo", "Retouch", "Rate", "Presets", "View", "Help"];
 
 #[cfg(target_os = "macos")]
 pub struct MenuBar {
@@ -42,10 +42,10 @@ impl MenuBar {
         let mut items = Vec::new();
         for title in MENUS {
             let submenu = Submenu::new(title, true);
-            for command in Command::ALL.iter().filter(|c| c.menu() == title) {
+            for command in Command::offered().filter(|c| c.menu() == title) {
                 let item = MenuItem::new(command.label(), true, None);
                 submenu.append(&item)?;
-                items.push((*command, item));
+                items.push((command, item));
             }
             menu.append(&submenu)?;
         }

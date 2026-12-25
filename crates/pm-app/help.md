@@ -1,0 +1,106 @@
+# Help
+
+Shown inside PhotoMagic. A name in braces becomes the shortcut of that command, as it is set right now.
+
+## First steps
+
+PhotoMagic never changes your original photos. It remembers what you do to them, and exports make new files.
+
+- Press {OpenFolder} to add a folder. Its photos stay where they are.
+- Press {Import} to copy photos from a memory card.
+- Double-click a photo to see it large, or press {Develop} to edit it.
+- Press {Export} when you want a finished picture.
+
+There is no save button, as everything is saved at once. {Undo} takes back nearly anything.
+
+Press {Palette} and type part of a name to find any command, slider, preset or collection.
+
+## Finding your way
+
+- {Library} shows all photos of a folder or collection as a grid.
+- {Loupe} shows one photo.
+- {Develop} is for editing.
+- {CompareTwo} puts two photos side by side, and {Survey} all that are selected.
+- {PreviousPhoto} and {NextPhoto} go from photo to photo.
+- {Zoom} switches between the whole photo and its real size.
+- {SidePanels} hides the panels at the sides, {AllPanels} everything but the photo.
+- {SecondWindow} opens a second window, for another screen.
+
+{Shortcuts} lists every shortcut, and lets you change them.
+
+## Choosing the best photos
+
+- {Pick} picks a photo, {Reject} rejects it and {Unflag} takes the flag away.
+- {Stars1} to {Stars5} give stars, and {Stars0} takes them away.
+- {Red} to {Blue} give a coloured label.
+- Hold Shift as well to go on to the next photo.
+- {FilterBar} shows the filter bar, for example for photos with four stars or more.
+- {Stack} puts photos that belong together into a stack.
+
+{AssistCulling} looks for photos that are out of focus, where someone's eyes are closed, or that repeat a shot. It only suggests, and you decide.
+
+## Editing
+
+Drag a slider, or click its number to type a value. Double-click a slider to reset it. Hold {alt} while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects.
+
+- {AutoTone} sets the light by itself, which is a good place to start.
+- {Crop} crops and straightens, and Return finishes.
+- {PickWhite} sets the white balance: click something that should be grey.
+- {Before} shows the photo as it was, and {SideBySide} both versions.
+- {Clipping} marks what is too bright or too dark to show any detail.
+- {CopySettings} and {PasteSettings} take settings from one photo to others.
+
+The history on the left lists every step. Click one to go back to it.
+
+## Changing part of a photo
+
+{Masks} opens the masks. A mask limits its own sliders to one part of the photo.
+
+- Subject, Background, Sky, People and Object find that part by themselves. The first time, each needs a download.
+- {BrushMask} paints a mask. Hold {alt} to erase.
+- {LinearMask} and {RadialMask} draw gradients, for skies and for light around someone.
+- Light, Colour and Depth pick a range, such as only the bright parts.
+
+Add, subtract and intersect combine them. {ShowMask} shows what a mask covers.
+
+## Removing things
+
+{Heal} opens the tool for spots, dust and larger things.
+
+- Click a spot, or paint over it.
+- {OtherSource} takes the repair from somewhere else.
+- {ShowDust} makes dust on the sensor easy to see.
+- Remove fills the place of larger things with something new. It needs a download the first time.
+
+## Presets
+
+Rest the pointer on a preset to see it on your photo, and click it to use it. The Amount slider makes it weaker or stronger.
+
+- {NewPreset} keeps the settings of this photo as a preset.
+- {BrowsePresets} shows your photo with every preset.
+- Drop files from Lightroom (.xmp, .lrtemplate), LUTs (.cube) or camera profiles (.dcp) onto the window to add them.
+
+## Exporting
+
+{Export} makes finished files of the selected photos. Tick several presets to make several kinds at once. Exports run in the background, so you can go on editing.
+
+- {ExportAgain} exports with the last settings.
+- {SoftProof} shows how a photo will look in print or in a smaller range of colours.
+- {EditIn} hands the photo to another app, and puts the result next to it.
+
+## Where your work is kept
+
+Your edits, ratings and collections are in one file, the catalog. PhotoMagic makes a copy of it once a day while you use it. {Settings} shows where it is.
+
+Your photos are not in the catalog. Back them up as you would any other files.
+
+To keep edits next to the photos too, turn on XMP files in {Settings}. Other apps can read the ratings and keywords in them.
+
+## When something goes wrong
+
+- A photo is grey, or marked as missing: its folder was moved or its disk is not connected. Click the folder on the left to point out the new place.
+- A photo does not open: the file may be damaged, or the camera is not supported yet.
+- Everything is slow: close other programs that use a lot of memory.
+- PhotoMagic ended by itself: start it again, as your work is saved. It offers a report that you can pass on.
+
+“Report a Problem” in the Help menu shows what to pass on. Nothing is ever sent by itself.

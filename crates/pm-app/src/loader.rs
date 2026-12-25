@@ -20,6 +20,8 @@ use pm_engine::{
 };
 use pm_raw::{PhotoFile, Preview};
 
+use crate::crash::guard;
+
 /// The sides of the thumbnails kept in the cache, which are stretched to fill a
 /// square.
 const SMALL: u32 = 384;
@@ -263,7 +265,7 @@ impl Tools {
                 }
                 wanted
             };
-            let result = self.load(&job, &wanted);
+            let result = guard(|| self.load(&job, &wanted));
             let mut work = self.shared.work();
             work.busy = None;
             let resting = work.photos.is_empty();
@@ -354,10 +356,10 @@ impl Tools {
             });
             // A photo without a thumbnail stays grey. Opening it says why.
             match job {
-                Job::Find(job) => _ = self.thumbnail(&job),
+                Job::Find(job) => _ = guard(|| self.thumbnail(&job)),
                 Job::Prepare(id, path, left) => {
                     if self.cache.small(id).is_none()
-                        && let Ok((picture, aspect)) = camera_preview(&path)
+                        && let Ok((picture, aspect)) = guard(|| camera_preview(&path))
                     {
                         self.keep_small(id, 0, aspect, &picture);
                     }
@@ -461,18 +463,18 @@ impl Tools {
                 Job::Draw(job) => {
                     let renderer = renderer
                         .get_or_insert_with(|| StillRenderer::new(gpu, self.develop.clone()));
-                    let result = self.draw_one(renderer, *job);
+                    let result = guard(|| self.draw_one(renderer, *job));
                     if let (Err(e), true) = (result, crate::tracing()) {
                         eprintln!("no thumbnail: {e:#}");
                     }
                     self.shared.work().drawing = None;
                 }
                 Job::Smart(path, content) => {
-                    let made = self.smart.has(content)
-                        || PhotoFile::open(&path)
-                            .and_then(|f| f.decode())
-                            .and_then(|raw| self.smart.make(content, &raw))
-                            .is_ok();
+                    let make = || {
+                        let raw = PhotoFile::open(&path)?.decode()?;
+                        self.smart.make(content, &raw)
+                    };
+                    let made = self.smart.has(content) || guard(make).is_ok();
                     let mut work = self.shared.work();
                     work.smart_made += usize::from(made);
                     let (made, left) = (work.smart_made, work.smart.len());

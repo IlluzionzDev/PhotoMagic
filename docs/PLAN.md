@@ -436,7 +436,9 @@ Model manager, AI masks, denoise, object removal, lens blur, assisted culling.
 
 ### Phase 7: release (about 4k lines)
 
-Signed installers, automatic updates, opt-in crash reports, onboarding, help, second display, accessibility pass, beta.
+Packages for each system, a notice when there is a new version, crash reports, onboarding, help, second display, accessibility pass, beta.
+
+Packages are not signed, as PhotoMagic is open source and people install or build it themselves. For that reason it only announces new versions and does not replace itself. Crash reports stay on the computer until someone chooses to send one.
 
 **Done when:** a clean machine on each system can install, update and uninstall, and beta testers report no data-loss bugs.
 
@@ -447,7 +449,6 @@ Writing code is not the slow part. These are:
 - Tuning how the sliders feel and look, which needs your eye.
 - Testing on real Windows and Linux machines with different GPUs.
 - Collecting sample files for cameras you do not own.
-- Code signing accounts and approvals from Apple and Microsoft.
 
 ## 14. Testing
 

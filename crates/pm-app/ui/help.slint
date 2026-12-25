@@ -1,0 +1,188 @@
+import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { TextButton, Tick } from "controls.slint";
+
+export struct HelpLine { text: string, point: bool }
+
+// The help, the welcome and what PhotoMagic is made of.
+export global Helping {
+    in property <[string]> topics;
+    in-out property <int> topic;
+    in property <[HelpLine]> lines;
+    callback choose(int);
+
+    in property <bool> has-page;
+    in property <bool> updates;
+    callback toggle-updates;
+    callback open-folder;
+    callback import;
+    callback import-lightroom;
+    callback read-help;
+
+    in property <string> version;
+    in property <[string]> parts;
+    callback open-home;
+    callback close;
+}
+
+component Sheet inherits Rectangle {
+    background: Theme.raised;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #000000a0;
+    // Clicks here must not reach what is behind.
+    TouchArea { }
+}
+
+component Heading inherits Text {
+    color: Theme.bright;
+    font-size: 14px;
+    font-weight: 600;
+    accessible-role: text;
+}
+
+export component HelpDialog inherits Sheet {
+    in property <length> room;
+    width: 680px;
+    height: min(480px, root.room);
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            width: 180px;
+            alignment: start;
+            for title[index] in Helping.topics: Rectangle {
+                height: 28px;
+                border-radius: 4px;
+                background: index == Helping.topic ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: title;
+                accessible-item-selected: index == Helping.topic;
+                accessible-action-default => { Helping.choose(index); }
+                Text {
+                    x: 8px;
+                    text: title;
+                    color: index == Helping.topic ? Theme.bright : Theme.text;
+                }
+                touch := TouchArea { clicked => { Helping.choose(index); } }
+            }
+        }
+        VerticalLayout {
+            spacing: 10px;
+            Heading { text: Helping.topics[Helping.topic]; }
+            scroll := ScrollView {
+                vertical-stretch: 1;
+                property <int> topic: Helping.topic;
+                changed topic => { self.content-y = 0px; }
+                content-width: self.visible-width;
+                content-height: text.preferred-height;
+                text := VerticalLayout {
+                    width: scroll.visible-width;
+                    alignment: start;
+                    spacing: 8px;
+                    padding-right: 12px;
+                    for line in Helping.lines: HorizontalLayout {
+                        spacing: 8px;
+                        if line.point: Text { text: "•"; color: Theme.quiet; vertical-alignment: top; }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: line.text;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                TextButton { text: "Done"; primary: true; clicked => { Helping.close(); } }
+            }
+        }
+    }
+}
+
+component Way inherits Rectangle {
+    in property <string> title;
+    in property <string> about;
+    callback clicked;
+    height: 52px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.hover : Theme.sunken;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.about;
+    accessible-action-default => { root.clicked(); }
+    Text { x: 12px; y: 9px; text: root.title; color: Theme.bright; font-weight: 600; }
+    Text { x: 12px; y: 28px; text: root.about; color: Theme.quiet; }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WelcomeDialog inherits Sheet {
+    width: 460px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        Text { text: "Welcome to PhotoMagic"; color: Theme.bright; font-size: 18px; font-weight: 600; }
+        Text {
+            text: "Your original photos are never changed. Everything you do is saved at once, and exports make new files.";
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Way {
+            title: "Open a folder";
+            about: "The photos stay where they are";
+            clicked => { Helping.open-folder(); }
+        }
+        Way {
+            title: "Copy photos from a card";
+            about: "Into folders by date, for example";
+            clicked => { Helping.import(); }
+        }
+        Way {
+            title: "Bring over a Lightroom Classic catalog";
+            about: "With edits, ratings, keywords and collections";
+            clicked => { Helping.import-lightroom(); }
+        }
+        if Helping.has-page: Tick {
+            text: "Look for a new version once a week";
+            on: Helping.updates;
+            toggled => { Helping.toggle-updates(); }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            TextButton { text: "Read the first steps"; clicked => { Helping.read-help(); } }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Look around first"; clicked => { Helping.close(); } }
+        }
+    }
+}
+
+export component AboutDialog inherits Sheet {
+    in property <length> room;
+    width: 480px;
+    height: min(content.preferred-height, root.room);
+    content := VerticalLayout {
+        padding: 20px;
+        spacing: 10px;
+        Text { text: "PhotoMagic " + Helping.version; color: Theme.bright; font-size: 18px; font-weight: 600; }
+        Text {
+            text: "Free and open source, under the MIT licence. It comes without any warranty.";
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        for part in Helping.parts: Text { text: part; color: Theme.quiet; wrap: word-wrap; }
+        AboutSlint { height: 90px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            if Helping.has-page: TextButton { text: "Open its page"; active: true; clicked => { Helping.open-home(); } }
+            TextButton { text: "Done"; primary: true; clicked => { Helping.close(); } }
+        }
+    }
+}

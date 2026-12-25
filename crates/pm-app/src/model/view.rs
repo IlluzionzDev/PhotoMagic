@@ -177,6 +177,11 @@ impl Model {
         Some(self.place(Canvas::cropped(photo, settings.crop)))
     }
 
+    pub fn toggle_second_window(&mut self) {
+        self.second_window = !self.second_window;
+        self.dirty = true;
+    }
+
     /// Places a picture at the current zoom, whichever photo it is.
     pub fn place(&self, canvas: Canvas) -> Placement {
         match self.zoom {

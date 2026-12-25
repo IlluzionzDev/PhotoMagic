@@ -230,6 +230,19 @@ impl App {
                 }
             }
             Action::PauseExports => self.pause_exports(),
+            Action::Copy(text) => {
+                let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
+                match copied {
+                    Ok(()) => self.say("Copied", false),
+                    Err(e) => self.say(format!("It could not be copied: {e}"), true),
+                }
+            }
+            Action::LookForUpdate => self.look_for_update(true),
+            Action::OpenPage(address) => {
+                if let Err(e) = folders::open_page(&address) {
+                    self.say(format!("{e:#}"), true);
+                }
+            }
             Action::GetModel(skill) => self.helpers.download(skill),
             Action::StopModel(skill) => self.helpers.stop_download(Some(skill)),
             Action::DeleteModel(skill) => self.delete_model(skill),
@@ -268,6 +281,14 @@ impl App {
             }
             Offer::GetModel => self.model.borrow_mut().ask_for_missing(),
             Offer::Culling => self.model.borrow_mut().show_culling(),
+            Offer::OpenPage(address) => {
+                self.model.borrow_mut().actions.push(Action::OpenPage(address));
+            }
+            Offer::ShowProblem(text) => {
+                let mut model = self.model.borrow_mut();
+                model.dialog = Some(Dialog::Problem(text));
+                model.dirty = true;
+            }
             Offer::ShowExported => {
                 if let Some(Err(e)) = self.last_export.as_deref().map(folders::reveal) {
                     self.say(format!("{e:#}"), true);
@@ -294,7 +315,7 @@ impl App {
         }
     }
 
-    fn open_photo(&self, model: &Model) -> Option<&Photo> {
+    pub(super) fn open_photo(&self, model: &Model) -> Option<&Photo> {
         self.entries.get(&self.open_file(model)?)?.photo.as_deref()
     }
 

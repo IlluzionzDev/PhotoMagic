@@ -46,6 +46,20 @@ pub fn open_in(app: &Path, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Shows a page in the browser.
+pub fn open_page(address: &str) -> Result<()> {
+    use std::process::Command;
+    let mut command = if cfg!(target_os = "macos") {
+        Command::new("open")
+    } else if cfg!(windows) {
+        Command::new("explorer")
+    } else {
+        Command::new("xdg-open")
+    };
+    command.arg(address).spawn().context("the browser could not be opened")?;
+    Ok(())
+}
+
 /// Opens the system's file browser with a file selected.
 pub fn reveal(path: &Path) -> Result<()> {
     use std::process::Command;

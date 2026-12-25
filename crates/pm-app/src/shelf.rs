@@ -15,6 +15,7 @@ use crate::model::{
     Action, Dialog, Field, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen, SourceRow, Tag,
 };
 use crate::panels::{model_of, names, update};
+use crate::updates::{HOME, problem_page};
 use crate::{folders, ui};
 
 /// Room for previews, in GB.
@@ -389,9 +390,18 @@ impl Shelf {
                 }
                 dialogs.set_current(ui::Dialog::Report);
             }
+            Some(Dialog::Problem(text)) => {
+                if opened {
+                    dialogs.set_problem(text.as_str().into());
+                    dialogs.set_has_page(!HOME.is_empty());
+                }
+                dialogs.set_current(ui::Dialog::Problem);
+            }
             Some(Dialog::Settings) => {
                 dialogs.set_sidecars(model.library.setting("sidecars") == Some("on"));
                 dialogs.set_auto_advance(model.auto_advance);
+                dialogs.set_updates(model.library.setting("updates") == Some("on"));
+                dialogs.set_has_page(!HOME.is_empty());
                 let size = model.library.setting("cache_gb").and_then(|v| v.parse().ok());
                 let size = size.unwrap_or(crate::app::CACHE_GB);
                 let at = CACHE_SIZES.iter().position(|s| *s >= size);
@@ -692,11 +702,20 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         let on = m.library.setting("sidecars") == Some("on");
         m.library.set_setting("sidecars", if on { "off" } else { "on" });
     });
+    on!(Dialogs.on_toggle_updates keep, |m, s| m.toggle_updates());
     on!(Dialogs.on_toggle_auto_advance keep, |m, s| m.auto_advance = !m.auto_advance);
     on!(Dialogs.on_set_cache_size keep, |m, s, i| {
         let size = CACHE_SIZES[place(i).min(CACHE_SIZES.len() - 1)];
         m.library.set_setting("cache_gb", size.to_string());
         m.actions.push(Action::SettingsChanged);
+    });
+    on!(Dialogs.on_copy_problem keep, |m, s| {
+        if let Some(Dialog::Problem(text)) = m.dialog.clone() {
+            m.actions.push(Action::Copy(text));
+        }
+    });
+    on!(Dialogs.on_open_problem_page keep, |m, s| {
+        m.actions.push(Action::OpenPage(problem_page()));
     });
     on!(Dialogs.on_back_up keep, |m, s| m.actions.push(Action::BackUp));
     on!(Dialogs.on_show_catalog keep, |m, s| m.actions.push(Action::ShowCatalog));

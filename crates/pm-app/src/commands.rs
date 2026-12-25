@@ -195,6 +195,7 @@ commands! {
     ZoomOut "View" "Zoom Out" ["Cmd+-"];
     ZoomFit "View" "Fit in Window" ["Cmd+0"];
     FullScreen "View" "Full Screen" ["F"];
+    SecondWindow "View" "Second Window" ["F11"];
     SidePanels "View" "Hide or Show Side Panels" ["Tab"];
     AllPanels "View" "Hide or Show All Panels" ["Shift+Tab"];
     FolderPanel "View" "Library Panel" ["Cmd+Alt+1"];
@@ -209,9 +210,21 @@ commands! {
     IncreaseMore "Sliders" "Increase Slider a Lot" ["Shift+Up"];
     DecreaseMore "Sliders" "Decrease Slider a Lot" ["Shift+Down"];
     ResetSlider "Sliders" "Reset Slider" [";"];
+
+    Help "Help" "PhotoMagic Help" ["F1"];
+    Welcome "Help" "Welcome…" [];
+    LookForUpdate "Help" "Look for a New Version" [];
+    ReportProblem "Help" "Report a Problem…" [];
+    About "Help" "About PhotoMagic" [];
 }
 
 impl Command {
+    /// Everything that can be chosen in this copy of PhotoMagic.
+    pub fn offered() -> impl Iterator<Item = Self> {
+        let has_home = !crate::updates::HOME.is_empty();
+        Self::ALL.iter().copied().filter(move |c| has_home || *c != Self::LookForUpdate)
+    }
+
     pub fn named(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|c| c.id() == id)
     }
@@ -231,6 +244,10 @@ impl Command {
                 | Self::Library
                 | Self::OpenFolder
                 | Self::Import
+                | Self::Help
+                | Self::About
+                | Self::ReportProblem
+                | Self::LookForUpdate
         )
     }
 
@@ -283,7 +300,7 @@ pub struct Shortcut {
     pub shift: bool,
 }
 
-const NAMED: [(&str, Key); 17] = [
+const NAMED: [(&str, Key); 25] = [
     ("left", Key::LeftArrow),
     ("right", Key::RightArrow),
     ("up", Key::UpArrow),
@@ -297,10 +314,18 @@ const NAMED: [(&str, Key); 17] = [
     ("end", Key::End),
     ("pageup", Key::PageUp),
     ("pagedown", Key::PageDown),
+    ("f1", Key::F1),
     ("f2", Key::F2),
+    ("f3", Key::F3),
+    ("f4", Key::F4),
     ("f5", Key::F5),
     ("f6", Key::F6),
     ("f7", Key::F7),
+    ("f8", Key::F8),
+    ("f9", Key::F9),
+    ("f10", Key::F10),
+    ("f11", Key::F11),
+    ("f12", Key::F12),
 ];
 
 impl Shortcut {

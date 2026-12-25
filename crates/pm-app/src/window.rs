@@ -236,6 +236,18 @@ fn key_text(key: &WinitKey) -> Option<SharedString> {
         NamedKey::End => Key::End,
         NamedKey::PageUp => Key::PageUp,
         NamedKey::PageDown => Key::PageDown,
+        NamedKey::F1 => Key::F1,
+        NamedKey::F2 => Key::F2,
+        NamedKey::F3 => Key::F3,
+        NamedKey::F4 => Key::F4,
+        NamedKey::F5 => Key::F5,
+        NamedKey::F6 => Key::F6,
+        NamedKey::F7 => Key::F7,
+        NamedKey::F8 => Key::F8,
+        NamedKey::F9 => Key::F9,
+        NamedKey::F10 => Key::F10,
+        NamedKey::F11 => Key::F11,
+        NamedKey::F12 => Key::F12,
         _ => return None,
     };
     Some(key.into())
@@ -322,5 +334,23 @@ impl Platform for UiPlatform {
             Clipboard::DefaultClipboard => self.clipboard.borrow_mut().as_mut()?.get_text().ok(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_that_can_be_a_shortcut_arrives() {
+        let sent = |key: NamedKey, expected: Key| {
+            assert_eq!(key_text(&WinitKey::Named(key)), Some(expected.into()), "{key:?}");
+        };
+        sent(NamedKey::F1, Key::F1);
+        sent(NamedKey::F6, Key::F6);
+        sent(NamedKey::F11, Key::F11);
+        sent(NamedKey::Home, Key::Home);
+        sent(NamedKey::PageDown, Key::PageDown);
+        assert_eq!(key_text(&WinitKey::Named(NamedKey::CapsLock)), None);
     }
 }

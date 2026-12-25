@@ -633,6 +633,10 @@ impl Model {
             Dialog::Settings => Command::Settings,
             Dialog::Models => Command::Models,
             Dialog::Culling => Command::AssistCulling,
+            Dialog::Problem(_) => Command::ReportProblem,
+            Dialog::Help(_) => Command::Help,
+            Dialog::Welcome => Command::Welcome,
+            Dialog::About => Command::About,
             Dialog::Lightroom => Command::ImportLightroom,
             Dialog::Merge(Kind::Hdr) => Command::MergeHdr,
             Dialog::Merge(Kind::Panorama) => Command::MergePanorama,
@@ -691,6 +695,19 @@ impl Model {
             C::SaveMetadata => self.actions.push(Action::SaveMetadata(self.targets())),
             C::SmartPreviews => self.actions.push(Action::MakeSmartPreviews(self.targets())),
             C::Settings => self.dialog = Some(Dialog::Settings),
+            C::Help => {
+                // What is on screen is most likely what it is about.
+                self.dialog = Some(Dialog::Help(match self.screen {
+                    Screen::Develop => 3,
+                    Screen::Compare | Screen::Survey => 2,
+                    _ => 0,
+                }));
+            }
+            C::SecondWindow => self.toggle_second_window(),
+            C::Welcome => self.dialog = Some(Dialog::Welcome),
+            C::About => self.dialog = Some(Dialog::About),
+            C::LookForUpdate => self.actions.push(Action::LookForUpdate),
+            C::ReportProblem => self.dialog = Some(Dialog::Problem(crate::crash::about())),
             C::ImportPresets => self.actions.push(Action::ChooseImports),
             C::Export if self.can_edit() => {
                 self.dialog = Some(Dialog::Export);
