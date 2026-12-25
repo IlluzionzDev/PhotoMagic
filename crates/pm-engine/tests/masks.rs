@@ -535,6 +535,54 @@ fn masks_look_the_same_on_screen_and_in_a_file() {
     assert!(worst <= 2, "{worst}");
 }
 
+/// Tone is set by a step that is built for the masks at hand. A window draws
+/// with one that suits any masks until that is ready.
+#[test]
+fn the_step_built_for_some_masks_gives_the_picture_that_the_one_for_any_masks_gives() {
+    let (Some(fitted), Some(any)) = (studio(), studio()) else { return };
+    any.stills.develop.suit_any_masks();
+    let raw = photo_of(gradient, 0);
+    let adjust = |i: usize| Local {
+        exposure: 0.5 - 0.2 * i as f32,
+        contrast: 20.0,
+        highlights: -30.0,
+        clarity: 30.0,
+        dehaze: 10.0,
+        saturation: 25.0,
+        hue: 15.0,
+        temperature: -20.0,
+        sharpness: 30.0,
+        ..Local::default()
+    };
+    let shape = |i: usize| match i % 3 {
+        0 => Shape::Linear { from: [0.1 * i as f32, 0.2], to: [0.9, 0.1 * i as f32] },
+        1 => brush(vec![stroke(&[[0.1, 0.1 * i as f32], [0.9, 0.8]], 0.1)]),
+        _ => {
+            let centre = [0.1 * i as f32, 0.5];
+            Shape::Radial { centre, radius: [0.3, 0.2], angle: 10.0, feather: 70.0 }
+        }
+    };
+    // None, some in one layer, and so many that there are three layers.
+    for count in [0, 1, 4, 9] {
+        let masks = (0..count).map(|i| Mask { adjust: adjust(i), ..mask(vec![shape(i).into()]) });
+        let settings = Settings { exposure: 0.3, masks: masks.collect(), ..Default::default() };
+        let stills = [&fitted, &any].map(|s| s.still(&s.load(&raw), &settings));
+        let screens = [&fitted, &any]
+            .map(|s| on_screen(s, &mut View::default(), &s.load(&raw), &settings, 23));
+        let apart = stills[0].rgb.iter().zip(&stills[1].rgb).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(apart.unwrap() <= 1, "{count} masks in a file: {apart:?}");
+        let pairs = screens[0].iter().flatten().zip(screens[1].iter().flatten());
+        let apart = pairs.map(|(a, b)| (a - b).abs()).max().unwrap();
+        assert!(apart <= 1, "{count} masks on screen: {apart}");
+    }
+    // The masks do something, or the same picture would say nothing.
+    let plain = Settings { exposure: 0.3, ..Default::default() };
+    let one = Mask { adjust: adjust(0), ..mask(vec![shape(0).into()]) };
+    let masked = Settings { masks: vec![one], ..plain.clone() };
+    let photo = fitted.load(&raw);
+    assert!(difference(&fitted.still(&photo, &plain), &fitted.still(&photo, &masked)) > 1.0);
+}
+
 #[test]
 fn only_what_is_out_of_focus_is_blurred() {
     let Some(studio) = studio() else { return };

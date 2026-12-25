@@ -12,7 +12,7 @@ use wgpu::TextureUsages as Use;
 
 use crate::color::{self, to_gpu, vec4};
 use crate::curve;
-use crate::gpu::Pieces;
+use crate::gpu::{Pieces, Step};
 use crate::look::LookCache;
 use crate::masks;
 use crate::measure::{measure, to_look};
@@ -75,20 +75,20 @@ pub struct Develop {
     pub(crate) sampler: wgpu::Sampler,
     pub(crate) looks: LookCache,
     pub(crate) stages: Stages,
-    demosaic_half: wgpu::ComputePipeline,
+    demosaic_half: Step,
     /// The four steps of full-resolution demosaicing.
-    detail: [wgpu::ComputePipeline; 4],
+    detail: [Step; 4],
     /// The same two sizes for photos that need no demosaicing.
-    colour_half: wgpu::ComputePipeline,
-    colour_full: wgpu::ComputePipeline,
-    mip: wgpu::ComputePipeline,
-    prepare: wgpu::ComputePipeline,
-    blur: wgpu::ComputePipeline,
-    coefficients: wgpu::ComputePipeline,
-    prepare_haze: wgpu::ComputePipeline,
-    coefficients_haze: wgpu::ComputePipeline,
-    blur_final: wgpu::ComputePipeline,
-    preview: wgpu::ComputePipeline,
+    colour_half: Step,
+    colour_full: Step,
+    mip: Step,
+    prepare: Step,
+    blur: Step,
+    coefficients: Step,
+    prepare_haze: Step,
+    coefficients_haze: Step,
+    blur_final: Step,
+    preview: Step,
 }
 
 pub(crate) fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
@@ -116,6 +116,13 @@ fn source_place(photo: &Photo, settings: &Settings, at: [f32; 2]) -> [f32; 2] {
 }
 
 impl Develop {
+    /// Tone is set by a step that is built for the masks of the edit at hand,
+    /// and until that is ready, by one that suits any masks. This keeps to the
+    /// second, for tests that compare the two.
+    pub fn suit_any_masks(&self) {
+        self.stages.fits.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn new(gpu: &Gpu, profiles: Arc<ProfileLibrary>) -> Self {
         let demosaic = gpu.shader("demosaic", include_str!("shaders/demosaic.wgsl"));
         let detail = gpu.shader("detail", include_str!("shaders/detail.wgsl"));
@@ -123,23 +130,28 @@ impl Develop {
         let mip = gpu.shader("mip", include_str!("shaders/mip.wgsl"));
         let analyse = gpu.shader("analyse", include_str!("shaders/analyse.wgsl"));
         let preview = gpu.shader("preview", include_str!("shaders/preview.wgsl"));
+        // Steps are built in the background in the order they are asked for:
+        // what shows a photo for the first time comes first.
+        let preview = gpu.compute(&preview, "main");
+        let demosaic_half = gpu.compute(&demosaic, "half");
+        let mip = gpu.compute(&mip, "main");
         Self {
             sampler: gpu.sampler(),
             looks: LookCache::new(gpu, profiles),
-            stages: Stages::new(gpu),
-            demosaic_half: gpu.compute(&demosaic, "half"),
-            detail: ["differences", "choose", "refine", "colours"]
-                .map(|step| gpu.compute(&detail, step)),
-            colour_half: gpu.compute(&colour, "half"),
-            colour_full: gpu.compute(&colour, "full"),
-            mip: gpu.compute(&mip, "main"),
+            preview,
+            demosaic_half,
+            mip,
             prepare: gpu.compute(&analyse, "prepare"),
             blur: gpu.compute(&analyse, "blur"),
             coefficients: gpu.compute(&analyse, "coefficients"),
             prepare_haze: gpu.compute(&analyse, "prepare_haze"),
             coefficients_haze: gpu.compute(&analyse, "coefficients_haze"),
             blur_final: gpu.compute(&analyse, "blur_final"),
-            preview: gpu.compute(&preview, "main"),
+            stages: Stages::new(gpu),
+            detail: ["differences", "choose", "refine", "colours"]
+                .map(|step| gpu.compute(&detail, step)),
+            colour_half: gpu.compute_later(&colour, "half"),
+            colour_full: gpu.compute_later(&colour, "full"),
             gpu: gpu.clone(),
         }
     }

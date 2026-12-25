@@ -6,7 +6,7 @@ use wgpu::TextureUsages as Use;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::gpu::{Reading, Room};
+use crate::gpu::{Reading, Room, Step};
 use crate::{Develop, DisplaySpace, Gpu, Photo, Scene, Show, View};
 
 /// A finished picture in memory, as packed RGB with 8 or 16 bits.
@@ -36,8 +36,8 @@ const MARGIN: u32 = 48;
 pub struct StillRenderer {
     gpu: Gpu,
     pub develop: Arc<Develop>,
-    finish: wgpu::ComputePipeline,
-    finish_deep: wgpu::ComputePipeline,
+    finish: Step,
+    finish_deep: Step,
     /// The full resolution of a photo that is done with, for the next one.
     spare: Mutex<Option<wgpu::Texture>>,
 }
@@ -77,8 +77,8 @@ impl StillRenderer {
         let shader = gpu.shader("finish", include_str!("shaders/finish.wgsl"));
         Self {
             develop,
-            finish: gpu.compute(&shader, "main"),
-            finish_deep: gpu.compute(&shader, "deep"),
+            finish: gpu.compute_later(&shader, "main"),
+            finish_deep: gpu.compute_later(&shader, "deep"),
             gpu: gpu.clone(),
             spare: Mutex::default(),
         }

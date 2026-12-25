@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -16,6 +17,107 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     /// Only benchmarks have one.
     pub(crate) timer: Option<Arc<Timer>>,
+    /// Whether pictures go to a window, which must never be kept waiting.
+    pub(crate) shown: bool,
+    /// Where steps wait to be built in the background.
+    steps: Arc<Bringing>,
+}
+
+/// A step for the graphics card to run.
+///
+/// The first time a computer sees a step, building it takes up to half a second,
+/// and there are dozens. So they are built in the background, in the order they
+/// were asked for, and whoever needs one before its turn builds it there and
+/// then. The system keeps what it has built once, and is quick from then on.
+#[derive(Clone)]
+pub(crate) struct Step(Arc<Building>);
+
+struct Building {
+    built: OnceLock<wgpu::ComputePipeline>,
+    build: Box<dyn Fn() -> wgpu::ComputePipeline + Send + Sync>,
+}
+
+impl Step {
+    pub(crate) fn is_built(&self) -> bool {
+        self.0.built.get().is_some()
+    }
+}
+
+impl std::ops::Deref for Step {
+    type Target = wgpu::ComputePipeline;
+
+    /// Waits for the step, or builds it.
+    fn deref(&self) -> &wgpu::ComputePipeline {
+        self.0.built.get_or_init(|| (self.0.build)())
+    }
+}
+
+/// How many steps are built at once in the background. The system builds little
+/// more than one at a time, however many are asked for.
+const BUILDERS: usize = 2;
+
+/// Steps that wait to be built: those that every photo needs, and after them
+/// those that only some do.
+#[derive(Default)]
+struct Waiting {
+    steps: Mutex<[VecDeque<Step>; 2]>,
+    changed: Condvar,
+    /// Nobody is left who could bring more.
+    over: AtomicBool,
+}
+
+impl Waiting {
+    fn steps(&self) -> std::sync::MutexGuard<'_, [VecDeque<Step>; 2]> {
+        self.steps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, step: Step, rarely_needed: bool) {
+        self.steps()[usize::from(rarely_needed)].push_back(step);
+        self.changed.notify_one();
+    }
+
+    /// Waits for the next step. `None` once there will be no more.
+    fn next(&self) -> Option<Step> {
+        let mut steps = self.steps();
+        loop {
+            let [soon, later] = &mut *steps;
+            if let Some(step) = soon.pop_front().or_else(|| later.pop_front()) {
+                return Some(step);
+            }
+            if self.over.load(Ordering::Acquire) {
+                return None;
+            }
+            steps = self.changed.wait(steps).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Held by everyone who can bring steps. The builders go home with the last.
+struct Bringing(Arc<Waiting>);
+
+impl Drop for Bringing {
+    fn drop(&mut self) {
+        let waiting = self.0.steps();
+        self.0.over.store(true, Ordering::Release);
+        drop(waiting);
+        self.0.changed.notify_all();
+    }
+}
+
+/// Builds steps in the background as they come in.
+fn build_steps() -> Bringing {
+    let waiting = Arc::new(Waiting::default());
+    for _ in 0..BUILDERS {
+        let waiting = waiting.clone();
+        let work = move || {
+            while let Some(step) = waiting.next() {
+                let _ = std::ops::Deref::deref(&step);
+            }
+        };
+        // Without the thread, steps are built when they are first needed.
+        let _ = std::thread::Builder::new().name("steps".into()).spawn(work);
+    }
+    Bringing(waiting)
 }
 
 /// What a graphics card needs to be able to do for [`Gpu::headless_timed`].
@@ -112,7 +214,8 @@ impl Gpu {
         .context("the graphics device could not be opened")?;
         let timer =
             device.features().contains(TIMES).then(|| Arc::new(Timer::new(&device, &queue)));
-        Ok(Self { instance, adapter, device, queue, timer })
+        let steps = Arc::new(build_steps());
+        Ok(Self { instance, adapter, device, queue, timer, shown: surface.is_some(), steps })
     }
 
     pub fn headless() -> Result<Self> {
@@ -193,23 +296,59 @@ impl Gpu {
         shader
     }
 
-    pub(crate) fn compute(
+    /// A step that every photo needs: built before those that only some do.
+    pub(crate) fn compute(&self, module: &wgpu::ShaderModule, entry: &str) -> Step {
+        self.step(module, entry, &[], false)
+    }
+
+    /// A step that only some photos need.
+    pub(crate) fn compute_later(&self, module: &wgpu::ShaderModule, entry: &str) -> Step {
+        self.step(module, entry, &[], true)
+    }
+
+    /// A step with numbers that its shader leaves open until it is built, which
+    /// costs nothing for each pixel then. See `override` in WGSL.
+    pub(crate) fn compute_fitted(
         &self,
         module: &wgpu::ShaderModule,
         entry: &str,
-    ) -> wgpu::ComputePipeline {
-        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: None,
-            module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        if let Some(timer) = &self.timer {
-            timer.name_step(module, &pipeline, entry);
-        }
-        pipeline
+        numbers: &[(&str, f64)],
+    ) -> Step {
+        self.step(module, entry, numbers, false)
+    }
+
+    fn step(
+        &self,
+        module: &wgpu::ShaderModule,
+        entry: &str,
+        numbers: &[(&str, f64)],
+        rarely_needed: bool,
+    ) -> Step {
+        let (device, module, timer) = (self.device.clone(), module.clone(), self.timer.clone());
+        let entry = entry.to_owned();
+        let numbers: Vec<(String, f64)> =
+            numbers.iter().map(|(name, value)| ((*name).to_owned(), *value)).collect();
+        let build = move || {
+            let constants: Vec<(&str, f64)> =
+                numbers.iter().map(|(name, value)| (name.as_str(), *value)).collect();
+            let options =
+                wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(&entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(&entry),
+                compilation_options: options,
+                cache: None,
+            });
+            if let Some(timer) = &timer {
+                timer.name_step(&module, &pipeline, &entry);
+            }
+            pipeline
+        };
+        let step = Step(Arc::new(Building { built: OnceLock::new(), build: Box::new(build) }));
+        self.steps.0.add(step.clone(), rarely_needed);
+        step
     }
 
     pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> wgpu::Buffer {

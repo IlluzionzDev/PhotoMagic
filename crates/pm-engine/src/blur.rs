@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable, bytes_of};
 use pm_edit::{Find, Settings};
 use wgpu::BindingResource as Res;
 
+use crate::gpu::Step;
 use crate::repair::{Repairs, half_of};
 use crate::view::{GeometryParams, changed, layer};
 use crate::{Develop, Gpu, Photo};
@@ -34,22 +35,22 @@ struct Params {
 }
 
 pub(crate) struct Stages {
-    measure: wgpu::ComputePipeline,
-    tiles: wgpu::ComputePipeline,
-    spread: wgpu::ComputePipeline,
-    gather: wgpu::ComputePipeline,
-    smooth: wgpu::ComputePipeline,
+    measure: Step,
+    tiles: Step,
+    spread: Step,
+    gather: Step,
+    smooth: Step,
 }
 
 impl Stages {
     pub fn new(gpu: &Gpu) -> Self {
         let blur = gpu.shader("blur", include_str!("shaders/blur.wgsl"));
         Self {
-            measure: gpu.compute(&blur, "measure"),
-            tiles: gpu.compute(&blur, "tiles"),
-            spread: gpu.compute(&blur, "spread"),
-            gather: gpu.compute(&blur, "gather"),
-            smooth: gpu.compute(&blur, "smooth_out"),
+            measure: gpu.compute_later(&blur, "measure"),
+            tiles: gpu.compute_later(&blur, "tiles"),
+            spread: gpu.compute_later(&blur, "spread"),
+            gather: gpu.compute_later(&blur, "gather"),
+            smooth: gpu.compute_later(&blur, "smooth_out"),
         }
     }
 }

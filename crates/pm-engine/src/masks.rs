@@ -59,6 +59,12 @@ pub(crate) struct Locals {
 }
 
 impl Locals {
+    /// What a step can be built for: how many layers of masks there are, and
+    /// which adjustments any of them makes.
+    pub fn fit(&self) -> (u32, u32) {
+        (self.layers, self.used)
+    }
+
     fn set(&mut self, mask: usize, added: Added) {
         for (at, value) in added.into_iter().flatten().enumerate() {
             self.masks[mask / 4][at / 4][at % 4][mask % 4] = value;

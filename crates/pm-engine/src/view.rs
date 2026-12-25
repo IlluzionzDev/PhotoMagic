@@ -10,6 +10,10 @@
 //!
 //! The last three add up the adjustments of all masks at each pixel as they go.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use pm_edit::{LENS_REACH, LENS_STEPS, MOST_POINTS, Placement, Settings, curve_tables};
 use wgpu::BindingResource as Res;
@@ -20,6 +24,7 @@ use crate::brush::{self, BrushMaps};
 use crate::color::{self, to_gpu, vec4};
 use crate::develop::view;
 use crate::found;
+use crate::gpu::Step;
 use crate::look::GpuLook;
 use crate::masks::{Layer, Locals, MaskParams, Plan};
 use crate::photo::{scaled, unturned};
@@ -354,18 +359,24 @@ fn covers(gpu: &Gpu, (width, height): (u32, u32), layers: u32) -> wgpu::TextureV
 }
 
 pub(crate) struct Stages {
-    geometry: wgpu::ComputePipeline,
-    repairs: wgpu::ComputePipeline,
+    geometry: Step,
+    repairs: Step,
     pub lens_blur: blur::Stages,
-    pub edges: wgpu::ComputePipeline,
-    pub paint: wgpu::ComputePipeline,
-    masks: wgpu::ComputePipeline,
+    pub edges: Step,
+    pub paint: Step,
+    masks: Step,
     /// Noise reduction: a layer, and one that halves what it leaves.
-    layer: wgpu::ComputePipeline,
-    halved: wgpu::ComputePipeline,
-    tone: wgpu::ComputePipeline,
-    blur: wgpu::ComputePipeline,
-    effects: wgpu::ComputePipeline,
+    layer: Step,
+    halved: Step,
+    tone: Step,
+    /// The same step, built for the masks of one edit: for how many layers of
+    /// them there are, and which adjustments any of them makes.
+    fitted: Mutex<HashMap<(u32, u32), Step>>,
+    /// Off only where a test compares the two.
+    pub fits: AtomicBool,
+    tone_shader: wgpu::ShaderModule,
+    blur: Step,
+    effects: Step,
     clamped: wgpu::Sampler,
     around: wgpu::Sampler,
     /// Stand in when there are no masks.
@@ -408,18 +419,26 @@ impl Stages {
                 ..Default::default()
             })
         };
+        // Asked for in the order they are built in: first what every photo needs.
+        let geometry = gpu.compute(&geometry, "main");
+        let [layer, halved] = ["layer", "halved"].map(|entry| gpu.compute(&noise, entry));
+        let plain = gpu.compute_fitted(&tone, "main", &fitted_to((0, 0)));
+        let [blur, effects] = ["blur", "main"].map(|entry| gpu.compute(&effects, entry));
         Self {
-            geometry: gpu.compute(&geometry, "main"),
-            repairs: gpu.compute(&repairs, "main"),
-            lens_blur: blur::Stages::new(gpu),
-            edges: gpu.compute(&edges, "main"),
-            paint: gpu.compute(&brush, "main"),
-            masks: gpu.compute(&masks, "main"),
-            layer: gpu.compute(&noise, "layer"),
-            halved: gpu.compute(&noise, "halved"),
+            geometry,
+            layer,
+            halved,
+            fitted: Mutex::new(HashMap::from([((0, 0), plain)])),
+            fits: AtomicBool::new(true),
+            blur,
+            effects,
             tone: gpu.compute(&tone, "main"),
-            blur: gpu.compute(&effects, "blur"),
-            effects: gpu.compute(&effects, "main"),
+            tone_shader: tone,
+            masks: gpu.compute_later(&masks, "main"),
+            paint: gpu.compute_later(&brush, "main"),
+            repairs: gpu.compute_later(&repairs, "main"),
+            edges: gpu.compute_later(&edges, "main"),
+            lens_blur: blur::Stages::new(gpu),
             clamped: sampler(wgpu::AddressMode::ClampToEdge),
             around: sampler(wgpu::AddressMode::Repeat),
             no_covers: covers(gpu, (1, 1), 1),
@@ -428,7 +447,40 @@ impl Stages {
             no_changes: gpu.uniform(&NoiseParams::zeroed()),
         }
     }
+
+    /// The step that sets tone, and whether it is the one built for these masks.
+    ///
+    /// The first time, building that takes up to half a second. A window does not
+    /// wait for it and goes on with the step that suits any masks. Everything
+    /// else waits, so that the same edit always gives the same picture.
+    fn tone_for(&self, gpu: &Gpu, locals: &Locals) -> (Step, bool) {
+        if !self.fits.load(Ordering::Relaxed) {
+            return (self.tone.clone(), false);
+        }
+        let masks = locals.fit();
+        let mut fitted = self.fitted.lock().unwrap_or_else(PoisonError::into_inner);
+        if fitted.len() >= MOST_FITTED && !fitted.contains_key(&masks) {
+            // The system still has them, and builds them again in no time.
+            fitted.retain(|kept, _| *kept == (0, 0));
+        }
+        let build = || gpu.compute_fitted(&self.tone_shader, "main", &fitted_to(masks));
+        let step = fitted.entry(masks).or_insert_with(build);
+        if step.is_built() || !gpu.shown {
+            (step.clone(), true)
+        } else {
+            (self.tone.clone(), false)
+        }
+    }
 }
+
+/// The numbers that `local.wgsl` leaves open, for so many layers of masks that
+/// make these adjustments.
+fn fitted_to((layers, used): (u32, u32)) -> [(&'static str, f64); 3] {
+    [("FITTED", 1.0), ("LAYERS", f64::from(layers)), ("USED", f64::from(used))]
+}
+
+/// More than a long evening of editing one photo brings together.
+const MOST_FITTED: usize = 48;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -958,8 +1010,18 @@ impl Develop {
         let curves = curves(settings, &look);
         let name = settings.profile.as_ref().map_or("", |p| p.name.as_str());
         let detail = noise.last().map_or(&[][..], bytes_of);
-        let parts =
-            [bytes_of(&tone), cast_slice(&curves), bytes_of(&plan.locals), detail, name.as_bytes()];
+        let (step, is_fitted) = stages.tone_for(gpu, &plan.locals);
+        // Two steps may round the last digit differently, so parts of a picture
+        // never come from both.
+        let which = [u8::from(is_fitted)];
+        let parts = [
+            bytes_of(&tone),
+            cast_slice(&curves),
+            bytes_of(&plan.locals),
+            detail,
+            name.as_bytes(),
+            &which,
+        ];
         let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
         if changed(&mut made_from[2], &parts) {
             (differs, used) = (all, all);
@@ -970,7 +1032,7 @@ impl Develop {
             let changes = layers.smooth.as_ref().map(|s| &s.changes);
             *drawn += self.pass_over(
                 encoder,
-                &stages.tone,
+                &step,
                 &[
                     (0, params.as_entire_binding()),
                     (1, curves.as_entire_binding()),

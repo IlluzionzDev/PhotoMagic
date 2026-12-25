@@ -3,6 +3,7 @@ use std::sync::mpsc::{Receiver, channel};
 use wgpu::BindingResource as Res;
 
 use crate::Gpu;
+use crate::gpu::Step;
 
 const BYTES: u64 = 768 * 4;
 
@@ -18,7 +19,7 @@ pub struct Histogram {
 /// measuring never holds up drawing.
 pub struct HistogramReader {
     gpu: Gpu,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: Step,
     bins: wgpu::Buffer,
     readback: wgpu::Buffer,
     pending: Option<Receiver<bool>>,
