@@ -162,11 +162,14 @@ struct Region {
     end: [u32; 2],
     /// Where noise reduction keeps what it adds up.
     keep: Rect,
+    /// The blocks of four that noise reduction halves along with its last layer
+    /// at full size.
+    blocks: Rect,
 }
 
 impl Region {
     fn of(rect: Rect) -> Self {
-        Self { start: [rect[0], rect[1]], end: [rect[2], rect[3]], keep: rect }
+        Self { start: [rect[0], rect[1]], end: [rect[2], rect[3]], keep: rect, blocks: [0; 4] }
     }
 
     fn whole((width, height): (u32, u32)) -> Self {
@@ -258,11 +261,12 @@ struct Layers {
 }
 
 struct Smooth {
-    spare: wgpu::TextureView,
     /// Two layers at half size.
     small: [wgpu::TextureView; 2],
-    /// What to do to each pixel, at full size and then at half size.
+    /// What to do to each pixel, at full size and then at half size, with room
+    /// for so many planes: see `changes.wgsl`.
     changes: wgpu::Buffer,
+    planes: u32,
 }
 
 impl View {
@@ -282,7 +286,8 @@ impl View {
 
     pub fn bytes(&self) -> u64 {
         let Some(layers) = &self.layers else { return 0 };
-        let smooth = if layers.smooth.is_some() { 27 } else { 0 };
+        // Two layers at half size, and the changes at full and at half size.
+        let smooth = layers.smooth.as_ref().map_or(0, |s| 4 + 5 * u64::from(s.planes));
         let blurred = if layers.blurred.is_some() { 4 } else { 0 };
         let covers = layers.covers.as_ref().map_or(0, |c| c.texture().depth_or_array_layers());
         let area = area(self.size);
@@ -355,8 +360,9 @@ pub(crate) struct Stages {
     pub edges: wgpu::ComputePipeline,
     pub paint: wgpu::ComputePipeline,
     masks: wgpu::ComputePipeline,
+    /// Noise reduction: a layer, and one that halves what it leaves.
     layer: wgpu::ComputePipeline,
-    halve: wgpu::ComputePipeline,
+    halved: wgpu::ComputePipeline,
     tone: wgpu::ComputePipeline,
     blur: wgpu::ComputePipeline,
     effects: wgpu::ComputePipeline,
@@ -410,7 +416,7 @@ impl Stages {
             paint: gpu.compute(&brush, "main"),
             masks: gpu.compute(&masks, "main"),
             layer: gpu.compute(&noise, "layer"),
-            halve: gpu.compute(&noise, "halve"),
+            halved: gpu.compute(&noise, "halved"),
             tone: gpu.compute(&tone, "main"),
             blur: gpu.compute(&effects, "blur"),
             effects: gpu.compute(&effects, "main"),
@@ -482,10 +488,15 @@ struct NoiseParams {
     half_width: u32,
     half_start: u32,
     masked: u32,
-    pad: u32,
+    /// How many planes of changes there are: colour, then brightness, then
+    /// texture.
+    planes: u32,
     phase: [u32; 2],
     extent: [u32; 2],
     half_extent: [u32; 2],
+    /// 1 = no layer reads what this one leaves.
+    last: u32,
+    pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -1083,13 +1094,20 @@ impl Develop {
         (size, read): ((u32, u32), Rect),
     ) -> (u64, [Rect; 2]) {
         let (gpu, stages) = (&self.gpu, &self.stages);
-        let most = halved(size);
-        let smooth = layers.smooth.get_or_insert_with(|| Smooth {
-            spare: layer(gpu, size),
-            small: [layer(gpu, most), layer(gpu, most)],
-            changes: room(gpu, "changes", (area(size) + area(most)) * 12),
-        });
         let Some(first) = noise.first() else { return (0, [[0; 4]; 2]) };
+        let most = halved(size);
+        let words = (area(size) + area(most)) * 4;
+        // More planes than before need more room. Every pixel is worked out
+        // anew then, as the layers are no longer what they were made from.
+        let planes = first.planes;
+        if layers.smooth.as_ref().is_some_and(|s| s.planes < planes) {
+            layers.smooth = None;
+        }
+        let smooth = layers.smooth.get_or_insert_with(|| Smooth {
+            small: [layer(gpu, most), layer(gpu, most)],
+            changes: room(gpu, "changes", words * u64::from(planes)),
+            planes,
+        });
         let (extent, half) =
             ((first.extent[0], first.extent[1]), (first.half_extent[0], first.half_extent[1]));
         let phase = first.phase;
@@ -1104,53 +1122,84 @@ impl Develop {
         let halved = grown(kept_half, reach(true), half);
         let needed = around(kept, pixels_of(halved, phase, extent));
         let differs = around(kept, grown(pixels_of(kept_half, phase, extent), 2, extent));
-        let mut after: [u32; 2] = [reach(false), reach(true)];
 
-        // The tone stage always runs after this one, so its layer is free here.
-        let full = [&layers.toned, &smooth.spare];
-        let small = [&smooth.small[0], &smooth.small[1]];
-        let source = |t| (1, Res::TextureView(t));
-        let output = |t| (2, Res::TextureView(t));
         let changes = (11, smooth.changes.as_entire_binding());
         let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
         let locals = (20, locals.as_entire_binding());
         let covers = (21, Res::TextureView(covers));
-        let mut last = &layers.base;
-        let mut at_half = false;
         let (mut pixels, mut used) = (0, [0; 4]);
-        for step in noise {
-            let is_half = step.start > 0;
-            let params = gpu.uniform(step);
-            let params = (10, params.as_entire_binding());
-            if is_half && !at_half {
-                let entries = [params.clone(), source(last), output(small[0])];
-                pixels += self.pass_over(encoder, &stages.halve, &entries, Region::of(halved));
-                last = small[0];
-                at_half = true;
-            }
-            let pair = if is_half { small } else { full };
-            let next = if std::ptr::eq(last, pair[0]) { pair[1] } else { pair[0] };
-            let entries = [
-                params,
-                source(last),
-                output(next),
-                changes.clone(),
-                locals.clone(),
-                covers.clone(),
+        let ends = noise.iter().position(|step| step.start > 0).unwrap_or(noise.len());
+        let (full, halves) = noise.split_at(ends);
+        // As `noise_layers` plans them: the first two at full size, the rest not.
+        debug_assert!(full.len() <= 2 && (halves.is_empty() || full.len() == 2));
+        let numbers = |step: &NoiseParams, last: bool| {
+            gpu.uniform(&NoiseParams { last: u32::from(last), ..*step })
+        };
+
+        // At full size. The tone stage always runs after this one, so its layer
+        // is free here.
+        let all = [changes, locals, covers];
+        fn of<'a>(
+            params: &'a wgpu::Buffer,
+            source: &'a wgpu::TextureView,
+            output: &'a wgpu::TextureView,
+            rest: &[(u32, Res<'a>)],
+        ) -> Vec<(u32, Res<'a>)> {
+            let mut entries = vec![
+                (10, params.as_entire_binding()),
+                (1, Res::TextureView(source)),
+                (2, Res::TextureView(output)),
             ];
-            let which = usize::from(is_half);
-            after[which] -= step.spacing as u32;
-            let region = if is_half {
-                Region { keep: kept_half, ..Region::of(grown(kept_half, after[1], half)) }
-            } else {
-                Region { keep: kept, ..Region::of(grown(needed, after[0], extent)) }
-            };
-            pixels += self.pass_over(encoder, &stages.layer, &entries, region);
-            if std::ptr::eq(next, &layers.toned) {
-                used =
-                    around(used, [region.start[0], region.start[1], region.end[0], region.end[1]]);
+            entries.extend(rest.iter().cloned());
+            entries
+        }
+        match full {
+            [only] => {
+                let params = numbers(only, true);
+                let region = Region { keep: kept, ..Region::of(needed) };
+                let entries = of(&params, &layers.base, &layers.toned, &all);
+                pixels += self.pass_over(encoder, &stages.layer, &entries, region);
             }
-            last = next;
+            [one, two, ..] => {
+                let params = numbers(one, false);
+                let around = grown(needed, two.spacing as u32, extent);
+                let region = Region { keep: kept, ..Region::of(around) };
+                let entries = of(&params, &layers.base, &layers.toned, &all);
+                pixels += self.pass_over(encoder, &stages.layer, &entries, region);
+                used = around;
+
+                let blocks = if halves.is_empty() { [0; 4] } else { halved };
+                let region = Region { keep: kept, blocks, ..Region::of(needed) };
+                let size = region.size();
+                if size.0 > 0 && size.1 > 0 {
+                    let params = numbers(two, true);
+                    let pixels_to_do = gpu.uniform(&region);
+                    let mut entries = of(&params, &layers.toned, &smooth.small[0], &all);
+                    entries.push((30, pixels_to_do.as_entire_binding()));
+                    // One of them works out a block of four, and a block can
+                    // begin one pixel before the first of these.
+                    let groups = |i: usize| {
+                        let early = (region.start[i] + phase[i]) % 2;
+                        (region.end[i] - region.start[i] + early).div_ceil(16)
+                    };
+                    let group = gpu.bind(&stages.halved.get_bind_group_layout(0), &entries);
+                    let mut pass = gpu.begin(encoder, &stages.halved);
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.dispatch_workgroups(groups(0), groups(1), 1);
+                    pixels += area(size);
+                }
+            }
+            [] => {}
+        }
+
+        // At half size: from one layer to the other and back.
+        let mut after = reach(true);
+        for (i, step) in halves.iter().enumerate() {
+            after -= step.spacing as u32;
+            let region = Region { keep: kept_half, ..Region::of(grown(kept_half, after, half)) };
+            let params = numbers(step, i + 1 == halves.len());
+            let entries = of(&params, &smooth.small[i % 2], &smooth.small[(i + 1) % 2], &all);
+            pixels += self.pass_over(encoder, &stages.layer, &entries, region);
         }
         (pixels, [differs, used])
     }
@@ -1496,6 +1545,13 @@ fn noise_layers(
     let extent = [size.0, size.1];
     let half_extent = [0, 1].map(|i| (extent[i] + phase[i]).div_ceil(2));
     let (width, half_width, half_start) = (size.0, half_extent[0], size.0 * size.1);
+    // Colour noise alone leaves brightness as it is, and texture counts for
+    // nothing while nothing asks for it.
+    let planes = match (textured, light != 0.0 || masked[1]) {
+        (true, _) => 3,
+        (false, true) => 2,
+        (false, false) => 1,
+    };
     let mut layers: Vec<NoiseParams> = Vec::new();
     for i in 0..IN_LAYER_FULL.len() {
         let spacing = ((1 << i) as f32 * zoom.max(1.0)).round().max(1.0);
@@ -1528,7 +1584,8 @@ fn noise_layers(
         }
         let edge = 0.04 + 7.0 * noise[0];
         // Two steps at full size leave nothing that half size could not hold.
-        let is_half = i >= 2 && spacing >= 4.0;
+        // From the third on they are at least four pixels apart.
+        let is_half = i >= 2;
         let first = layers.last().is_none_or(|l| (l.start > 0) != is_half);
         layers.push(NoiseParams {
             offset,
@@ -1544,10 +1601,12 @@ fn noise_layers(
             half_width,
             half_start,
             masked: u32::from(masked[0]) + 2 * u32::from(masked[1]),
-            pad: 0,
+            planes,
             phase,
             extent,
             half_extent,
+            last: 0,
+            pad: [0; 3],
         });
     }
     layers

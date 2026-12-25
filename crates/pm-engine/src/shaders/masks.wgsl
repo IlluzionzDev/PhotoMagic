@@ -89,13 +89,17 @@ fn brush(which: u32, place: vec2f) -> f32 {
 // change.
 fn colour_at(id: vec2i) -> vec3f {
     let last = vec2i(g.extent) - 1;
+    let none = vec2i(0);
     var sum = vec3f(0.0);
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let near = clamp(id + vec2i(x, y) * 2, vec2i(0), last);
-            sum += textureLoad(photo, near, 0).rgb * f32((2 - abs(x)) * (2 - abs(y)));
-        }
-    }
+    sum += textureLoad(photo, clamp(id + vec2i(-2, -2), none, last), 0).rgb * 1.0;
+    sum += textureLoad(photo, clamp(id + vec2i(0, -2), none, last), 0).rgb * 2.0;
+    sum += textureLoad(photo, clamp(id + vec2i(2, -2), none, last), 0).rgb * 1.0;
+    sum += textureLoad(photo, clamp(id + vec2i(-2, 0), none, last), 0).rgb * 2.0;
+    sum += textureLoad(photo, clamp(id, none, last), 0).rgb * 4.0;
+    sum += textureLoad(photo, clamp(id + vec2i(2, 0), none, last), 0).rgb * 2.0;
+    sum += textureLoad(photo, clamp(id + vec2i(-2, 2), none, last), 0).rgb * 1.0;
+    sum += textureLoad(photo, clamp(id + vec2i(0, 2), none, last), 0).rgb * 2.0;
+    sum += textureLoad(photo, clamp(id + vec2i(2, 2), none, last), 0).rgb * 1.0;
     let lms = p.camera_to_lms * (sum / 16.0);
     let c = sign(lms) * pow(abs(lms), vec3f(1.0 / 3.0));
     let lab = vec3f(
@@ -151,17 +155,24 @@ fn covered(part: Part, id: vec2i, place: vec2f) -> f32 {
     }
 }
 
+// One part added to, taken from or crossed with what the parts before it cover.
+fn joined(total: f32, part: Part, id: vec2i, place: vec2f) -> f32 {
+    var v = covered(part, id, place);
+    if part.inverted == 1u { v = 1.0 - v; }
+    switch part.how {
+        case 0u: { return total + (v - total * v); }
+        case 1u: { return total * (1.0 - v); }
+        default: { return total * v; }
+    }
+}
+
 fn cover(mask: Mask, id: vec2i, place: vec2f) -> f32 {
     var total = 0.0;
-    for (var i = mask.first; i < mask.first + mask.count; i++) {
-        let part = parts[i];
-        var v = covered(part, id, place);
-        if part.inverted == 1u { v = 1.0 - v; }
-        switch part.how {
-            case 0u: { total += v - total * v; }
-            case 1u: { total *= 1.0 - v; }
-            default: { total *= v; }
-        }
+    // Most masks have one part or two, and those need no loop.
+    if mask.count > 0u { total = joined(total, parts[mask.first], id, place); }
+    if mask.count > 1u { total = joined(total, parts[mask.first + 1u], id, place); }
+    for (var i = mask.first + 2u; i < mask.first + mask.count; i++) {
+        total = joined(total, parts[i], id, place);
     }
     if mask.inverted == 1u { return 1.0 - total; }
     return total;
@@ -186,8 +197,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let i = min(u32(at), 254u);
         place *= mix(lens[i], lens[i + 1u], at - f32(i)).y;
     }
-    var v = vec4f(0.0);
-    for (var i = 0u; i < 4u; i++) { v[i] = cover(masks[i], vec2i(px), place); }
+    // Each of the four is written out: a graphics card goes through a loop one
+    // step at a time.
+    var v = vec4f(cover(masks[0], vec2i(px), place), cover(masks[1], vec2i(px), place),
+        cover(masks[2], vec2i(px), place), cover(masks[3], vec2i(px), place));
     // A little noise hides the steps between bytes in wide gradients. Nothing and
     // everything stay exactly that. It keeps to the picture, so that a part drawn
     // on its own, or after moving the picture, comes out the same.

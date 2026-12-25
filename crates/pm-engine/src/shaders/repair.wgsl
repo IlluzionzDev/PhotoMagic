@@ -65,13 +65,18 @@ fn sample_sharp(uv: vec2f) -> vec4f {
     let y = array(middle.y - 1.0, middle.y + w2.y / w12.y, middle.y + 2.0);
     let wx = array(w0.x, w12.x, w3.x);
     let wy = array(w0.y, w12.y, w3.y);
+    // Each of the nine is written out: as a loop this takes three times as long,
+    // since graphics cards go through a loop one step at a time.
     var sum = vec4f(0.0);
-    for (var j = 0; j < 3; j++) {
-        for (var i = 0; i < 3; i++) {
-            let point = vec2f(x[i], y[j]) / size;
-            sum += textureSampleLevel(photo, smooth_sampler, point, 0.0) * wx[i] * wy[j];
-        }
-    }
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[0], y[0]) / size, 0.0) * wx[0] * wy[0];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[1], y[0]) / size, 0.0) * wx[1] * wy[0];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[2], y[0]) / size, 0.0) * wx[2] * wy[0];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[0], y[1]) / size, 0.0) * wx[0] * wy[1];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[1], y[1]) / size, 0.0) * wx[1] * wy[1];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[2], y[1]) / size, 0.0) * wx[2] * wy[1];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[0], y[2]) / size, 0.0) * wx[0] * wy[2];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[1], y[2]) / size, 0.0) * wx[1] * wy[2];
+    sum += textureSampleLevel(photo, smooth_sampler, vec2f(x[2], y[2]) / size, 0.0) * wx[2] * wy[2];
     return sum;
 }
 

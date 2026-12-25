@@ -59,6 +59,13 @@ fn bell(offset: i32) -> f32 {
     return exp(-0.5 * x * x);
 }
 
+// The same for one, two and three pixels away, or nothing for those that are
+// out of reach.
+fn bells(far: i32) -> vec3f {
+    let x = vec3f(1.0, 2.0, 3.0) / p.sharpen.y;
+    return select(vec3f(0.0), exp(-0.5 * x * x), vec3i(far) >= vec3i(1, 2, 3));
+}
+
 // Blurs brightness from side to side. `main` does the other direction.
 @compute @workgroup_size(8, 8)
 fn blur(@builtin(global_invocation_id) id: vec3u) {
@@ -68,10 +75,25 @@ fn blur(@builtin(global_invocation_id) id: vec3u) {
     var sum = 0.0;
     var weight = 0.0;
     let far = reach();
-    for (var i = -far; i <= far; i++) {
-        let w = bell(i);
-        sum += luma_at(vec2i(px) + vec2i(i, 0), last) * w;
-        weight += w;
+    let at = vec2i(px);
+    if far <= 3 {
+        // Nearly always. Written out, as a loop takes a graphics card far longer.
+        let w = bells(far);
+        let middle = bell(0);
+        sum += luma_at(at + vec2i(-3, 0), last) * w.z;
+        sum += luma_at(at + vec2i(-2, 0), last) * w.y;
+        sum += luma_at(at + vec2i(-1, 0), last) * w.x;
+        sum += luma_at(at, last) * middle;
+        sum += luma_at(at + vec2i(1, 0), last) * w.x;
+        sum += luma_at(at + vec2i(2, 0), last) * w.y;
+        sum += luma_at(at + vec2i(3, 0), last) * w.z;
+        weight = w.z + w.y + w.x + middle + w.x + w.y + w.z;
+    } else {
+        for (var i = -far; i <= far; i++) {
+            let w = bell(i);
+            sum += luma_at(at + vec2i(i, 0), last) * w;
+            weight += w;
+        }
     }
     blurred[px.y * p.width + px.x] = sum / weight;
 }
@@ -85,10 +107,23 @@ fn stands_out(rgb: vec3f, id: vec2i, last: vec2i) -> f32 {
     var sum = 0.0;
     var weight = 0.0;
     let far = reach();
-    for (var i = -far; i <= far; i++) {
-        let w = bell(i);
-        sum += blurred_at(id.x, id.y + i, last) * w;
-        weight += w;
+    if far <= 3 {
+        let w = bells(far);
+        let middle = bell(0);
+        sum += blurred_at(id.x, id.y - 3, last) * w.z;
+        sum += blurred_at(id.x, id.y - 2, last) * w.y;
+        sum += blurred_at(id.x, id.y - 1, last) * w.x;
+        sum += blurred_at(id.x, id.y, last) * middle;
+        sum += blurred_at(id.x, id.y + 1, last) * w.x;
+        sum += blurred_at(id.x, id.y + 2, last) * w.y;
+        sum += blurred_at(id.x, id.y + 3, last) * w.z;
+        weight = w.z + w.y + w.x + middle + w.x + w.y + w.z;
+    } else {
+        for (var i = -far; i <= far; i++) {
+            let w = bell(i);
+            sum += blurred_at(id.x, id.y + i, last) * w;
+            weight += w;
+        }
     }
     return dot(rgb, p.luma.xyz) - sum / weight;
 }
@@ -105,12 +140,19 @@ fn sharpened(rgb: vec3f, more: f32, id: vec2i, last: vec2i) -> vec3f {
 
     var mask = 1.0;
     if p.sharpen.w > 0.0 {
+        // The eight around it, each read once.
+        let a = luma_at(id + vec2i(-1, -1), last);
+        let b = luma_at(id + vec2i(0, -1), last);
+        let c = luma_at(id + vec2i(1, -1), last);
+        let d = luma_at(id + vec2i(-1, 0), last);
+        let e = luma_at(id + vec2i(1, 0), last);
+        let f = luma_at(id + vec2i(-1, 1), last);
+        let g = luma_at(id + vec2i(0, 1), last);
+        let h = luma_at(id + vec2i(1, 1), last);
         var gradient = vec2f(0.0);
-        for (var i = -1; i <= 1; i++) {
-            let w = f32(2 - abs(i));
-            gradient.x += (luma_at(id + vec2i(1, i), last) - luma_at(id + vec2i(-1, i), last)) * w;
-            gradient.y += (luma_at(id + vec2i(i, 1), last) - luma_at(id + vec2i(i, -1), last)) * w;
-        }
+        gradient += vec2f(c - a, f - a) * 1.0;
+        gradient += vec2f(e - d, g - b) * 2.0;
+        gradient += vec2f(h - f, h - c) * 1.0;
         let limit = p.sharpen.w * p.sharpen.w * 0.30;
         mask = smoothstep(limit * 0.4, limit, length(gradient) / 4.0);
     }
@@ -131,12 +173,17 @@ fn defringed(rgb: vec3f, id: vec2i, last: vec2i) -> vec3f {
     if strength <= 0.0 { return rgb; }
     var low = y;
     var high = y;
-    for (var i = 0; i < 8; i++) {
-        let angle = f32(i) * 0.7853982;
-        let v = luma_at(id + vec2i(round(vec2f(cos(angle), sin(angle)) * 3.0)), last);
-        low = min(low, v);
-        high = max(high, v);
-    }
+    // Eight places in a ring around it.
+    let ring = array(vec2i(3, 0), vec2i(2, 2), vec2i(0, 3), vec2i(-2, 2),
+        vec2i(-3, 0), vec2i(-2, -2), vec2i(0, -3), vec2i(2, -2));
+    let first = vec4f(luma_at(id + ring[0], last), luma_at(id + ring[1], last),
+        luma_at(id + ring[2], last), luma_at(id + ring[3], last));
+    let second = vec4f(luma_at(id + ring[4], last), luma_at(id + ring[5], last),
+        luma_at(id + ring[6], last), luma_at(id + ring[7], last));
+    let lowest = min(first, second);
+    let highest = max(first, second);
+    low = min(low, min(min(lowest.x, lowest.y), min(lowest.z, lowest.w)));
+    high = max(high, max(max(highest.x, highest.y), max(highest.z, highest.w)));
     let edge = smoothstep(0.08, 0.35, high - low);
     return mix(rgb, vec3f(y), clamp(strength * edge, 0.0, 1.0));
 }

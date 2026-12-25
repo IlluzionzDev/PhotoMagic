@@ -76,17 +76,14 @@ fn differences(@builtin(global_invocation_id) id: vec3u) {
     let reading = level(c);
     let own = p.wb[colour];
     let value = reading * own;
-    var difference = vec2f(0.0);
-    if colour != 1u {
-        let green = p.wb.y;
-        let row = green * (level(c - vec2i(1, 0)) + level(c + vec2i(1, 0)));
-        let column = green * (level(c - vec2i(0, 1)) + level(c + vec2i(0, 1)));
-        let far_row = own * (level(c - vec2i(2, 0)) + level(c + vec2i(2, 0)));
-        let far_column = own * (level(c - vec2i(0, 2)) + level(c + vec2i(0, 2)));
-        let guess = 0.5 * vec2f(row, column)
-            + 0.25 * (2.0 * value - vec2f(far_row, far_column));
-        difference = value - guess;
-    }
+    let green = p.wb.y;
+    let row = green * (level(c - vec2i(1, 0)) + level(c + vec2i(1, 0)));
+    let column = green * (level(c - vec2i(0, 1)) + level(c + vec2i(0, 1)));
+    let far_row = own * (level(c - vec2i(2, 0)) + level(c + vec2i(2, 0)));
+    let far_column = own * (level(c - vec2i(0, 2)) + level(c + vec2i(0, 2)));
+    let guess = 0.5 * vec2f(row, column)
+        + 0.25 * (2.0 * value - vec2f(far_row, far_column));
+    let difference = select(value - guess, vec2f(0.0), colour == 1u);
     textureStore(output, id.xy, vec4f(difference, value, reading));
 }
 
@@ -96,10 +93,7 @@ fn differences(@builtin(global_invocation_id) id: vec3u) {
 fn choose(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
     let here = scratch(id, 0, 0);
-    if colour_at(sensor_pixel(id)) == 1u {
-        textureStore(output, id.xy, vec4f(0.0, 0.0, here.zw));
-        return;
-    }
+    let is_green = colour_at(sensor_pixel(id)) == 1u;
     // d[row][column] at distances of -2, 0 and 2, then the four diagonals.
     let a = scratch(id, -2, -2).xy; let b = scratch(id, 0, -2).xy; let c = scratch(id, 2, -2).xy;
     let d = scratch(id, -2, 0).xy;  let e = here.xy;               let f = scratch(id, 2, 0).xy;
@@ -112,7 +106,7 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
         + abs(a.y - d.y) + abs(d.y - g.y) + abs(c.y - f.y) + abs(f.y - i.y);
     let sure = pow(vec2f(along_column, along_row) + 1e-5, vec2f(4.0));
     let by_row = sure.x / (sure.x + sure.y);
-    textureStore(output, id.xy, vec4f(mix(e.y, e.x, by_row), by_row, here.zw));
+    textureStore(output, id.xy, select(vec4f(mix(e.y, e.x, by_row), by_row, here.zw), vec4f(0.0, 0.0, here.zw), is_green));
 }
 
 // 3. Smooths the differences along the chosen direction.
@@ -120,14 +114,11 @@ fn choose(@builtin(global_invocation_id) id: vec3u) {
 fn refine(@builtin(global_invocation_id) id: vec3u) {
     if outside(id) { return; }
     let here = scratch(id, 0, 0);
-    if colour_at(sensor_pixel(id)) == 1u {
-        textureStore(output, id.xy, here);
-        return;
-    }
     let row = scratch(id, -2, 0).x + scratch(id, 2, 0).x;
     let column = scratch(id, 0, -2).x + scratch(id, 0, 2).x;
     let smoothed = (4.0 * here.x + mix(column, row, here.y)) / 6.0;
-    textureStore(output, id.xy, vec4f(smoothed, here.yzw));
+    let is_green = colour_at(sensor_pixel(id)) == 1u;
+    textureStore(output, id.xy, vec4f(select(smoothed, here.x, is_green), here.yzw));
 }
 
 // 4. All three colours at every pixel.
@@ -143,18 +134,18 @@ fn colours(@builtin(global_invocation_id) index: vec3u) {
     let nw = scratch(id, -1, -1); let ne = scratch(id, 1, -1);
     let sw = scratch(id, -1, 1);  let se = scratch(id, 1, 1);
 
-    var rgb = vec3f(here.z);
-    if colour == 1u {
-        let row_colour = colour_at(c + vec2i(1, 0));
-        rgb[row_colour] = here.z + 0.5 * (w.x + e.x);
-        rgb[2u - row_colour] = here.z + 0.5 * (n.x + s.x);
-    } else {
-        let row = scratch(id, -2, 0).x + scratch(id, 2, 0).x;
-        let column = scratch(id, 0, -2).x + scratch(id, 0, 2).x;
-        rgb.y = here.z - here.x;
-        rgb[2u - colour] = here.z + 0.25 * (nw.x + ne.x + sw.x + se.x)
-            - 0.25 * (2.0 * here.x + mix(column, row, here.y));
-    }
+    // On green: the colour beside it comes from the row, the other from the column.
+    let along = here.z + 0.5 * (w.x + e.x);
+    let across = here.z + 0.5 * (n.x + s.x);
+    let red_beside = colour_at(c + vec2i(1, 0)) == 0u;
+    let on_green = vec3f(select(across, along, red_beside), here.z, select(along, across, red_beside));
+    // On red or blue: green from the difference, the third colour from the corners.
+    let row = scratch(id, -2, 0).x + scratch(id, 2, 0).x;
+    let column = scratch(id, 0, -2).x + scratch(id, 0, 2).x;
+    let third = here.z + 0.25 * (nw.x + ne.x + sw.x + se.x)
+        - 0.25 * (2.0 * here.x + mix(column, row, here.y));
+    let on_red = vec3f(here.z, here.z - here.x, third);
+    let rgb = select(select(on_red.zyx, on_red, colour == 0u), on_green, colour == 1u);
 
     // Alpha records how close the sensor came to saturating, because a clipped
     // channel makes the colour meaningless. See `neutralise` in tone.wgsl.

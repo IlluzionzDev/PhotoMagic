@@ -155,13 +155,14 @@ const CENTRES = array<f32, 9>(
 fn mixer_at(hue: f32) -> vec4f {
     var h = hue;
     if h < CENTRES[0] { h += 2.0 * PI; }
-    for (var i = 0; i < 8; i++) {
-        if h < CENTRES[i + 1] {
-            let t = smoothstep(CENTRES[i], CENTRES[i + 1], h);
-            return mix(p.mixer[i], p.mixer[(i + 1) % 8], t);
-        }
-    }
-    return p.mixer[0];
+    // How many of the centres it has passed. Counting them takes no loop, which a
+    // graphics card would go through one step at a time.
+    let passed = vec4f(h) >= vec4f(CENTRES[1], CENTRES[2], CENTRES[3], CENTRES[4]);
+    let more = vec4f(h) >= vec4f(CENTRES[5], CENTRES[6], CENTRES[7], CENTRES[8]);
+    let i = dot(vec4u(passed), vec4u(1u)) + dot(vec4u(more), vec4u(1u));
+    if i == 8u { return p.mixer[0]; }
+    let t = smoothstep(CENTRES[i], CENTRES[i + 1u], h);
+    return mix(p.mixer[i], p.mixer[(i + 1u) % 8u], t);
 }
 
 fn angle_between(a: f32, b: f32) -> f32 {

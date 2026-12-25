@@ -17,17 +17,28 @@ struct Layers {
     half_width: u32,    // the same for the half-size part
     half_start: u32,
     masked: u32,        // 1 = masks change texture, 2 = masks change noise
+    planes: u32,        // how much of `changes` is in use: see there
     // Blocks of four pixels are halved together. Which four keeps to the picture,
     // not to the part of it that is being drawn: 1 = the first block starts one
     // pixel before the first pixel.
     phase: vec2u,
     extent: vec2u,      // pixels at full size, and at half size
     half_extent: vec2u,
+    last: u32,          // 1 = no layer reads what this one leaves
 }
 
 @group(0) @binding(10) var<uniform> n: Layers;
-// Three words of two half floats for each pixel: full size first, then half size.
+// Words of two half floats, one for each pixel at full size and then at half
+// size. That is the change in colour. With more than one plane the same follows
+// for brightness, with texture turned up beside it, and with three once more for
+// texture turned down. Most photos only have their colour noise removed, and
+// what is not there is neither written nor read.
 @group(0) @binding(11) var<storage, read_write> changes: array<u32>;
+
+// How many words a plane has.
+fn plane() -> u32 {
+    return n.half_start + n.half_extent.x * n.half_extent.y;
+}
 
 fn to_roots(rgb: vec3f) -> vec3f {
     let c = sqrt(max(rgb + n.offset.rgb, vec3f(0.0)));
@@ -40,9 +51,16 @@ struct Change {
 }
 
 fn change(i: u32) -> Change {
-    let a = unpack2x16float(changes[i * 3u]);
-    let b = unpack2x16float(changes[i * 3u + 1u]);
-    return Change(vec3f(a, b.x), vec2f(b.y, unpack2x16float(changes[i * 3u + 2u]).x));
+    var all = Change(vec3f(0.0, unpack2x16float(changes[i])), vec2f(0.0));
+    if n.planes > 1u {
+        let light = unpack2x16float(changes[plane() + i]);
+        all.noise.x = light.x;
+        all.texture.x = light.y;
+    }
+    if n.planes > 2u {
+        all.texture.y = unpack2x16float(changes[2u * plane() + i]).x;
+    }
+    return all;
 }
 
 fn between(a: Change, b: Change, t: f32) -> Change {
