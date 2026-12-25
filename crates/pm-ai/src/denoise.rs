@@ -24,6 +24,11 @@ const SIZES: &[(&str, i64)] = &[("batch_size", 1), ("height", TILE as i64), ("wi
 /// From here to there the original takes over, as the model has never seen light
 /// that is brighter than white.
 const BRIGHT: [f32; 2] = [0.85, 0.97];
+/// The side of the areas over which the model may not change how much light
+/// there is. Half of this follows the photo more closely, and is as good by
+/// the numbers, but brings back the noise of each area as blotches of colour
+/// once there is a lot of it.
+const AREA: usize = 32;
 
 type Mat3 = [[f32; 3]; 3];
 
@@ -229,10 +234,80 @@ impl<'a> Job<'a> {
             let keep = ((most - BRIGHT[0]) / (BRIGHT[1] - BRIGHT[0])).clamp(0.0, 1.0);
             let own = f32::from(samples[i]);
             let clean = clean * (white[at] - black[at]) + black[at];
-            (clean + (own - clean) * keep).round().clamp(0.0, 65535.0) as u16
+            clean + (own - clean) * keep
         };
-        (0..samples.len()).into_par_iter().map(place).collect()
+        let mut clean: Vec<f32> = (0..samples.len()).into_par_iter().map(place).collect();
+        keep_levels(&mut clean, samples, self.width);
+        clean.into_par_iter().map(|v| v.round().clamp(0.0, 65535.0) as u16).collect()
     }
+}
+
+/// Gives every area of the photo the light it had before the noise went.
+///
+/// Noise differs from one pixel to the next, and that is all a model has to
+/// take away. What it changes over a whole area is its own doing: it has never
+/// seen the half of the noise that lies below black, so the darkest parts come
+/// out lighter, by a different amount in each colour, and the two greens of the
+/// sensor drift apart. So what was taken away is averaged over areas, for each
+/// of the four places of the mosaic's pattern, and added back.
+fn keep_levels(clean: &mut [f32], own: &[u16], width: usize) {
+    let height = own.len() / width;
+    let (across, down) = (width.div_ceil(AREA), height.div_ceil(AREA));
+    let mut taken = vec![[0.0f32; 4]; across * down];
+    let rows = clean.par_chunks(width * AREA).zip(own.par_chunks(width * AREA));
+    taken.par_chunks_mut(across).zip(rows).for_each(|(taken, (clean, own))| {
+        let mut count = vec![[0.0f32; 4]; across];
+        for (y, (clean, own)) in clean.chunks(width).zip(own.chunks(width)).enumerate() {
+            for (x, (clean, own)) in clean.iter().zip(own).enumerate() {
+                let kind = (y % 2) * 2 + x % 2;
+                taken[x / AREA][kind] += f32::from(*own) - clean;
+                count[x / AREA][kind] += 1.0;
+            }
+        }
+        for (taken, count) in taken.iter_mut().zip(count) {
+            (0..4).for_each(|kind| taken[kind] /= count[kind].max(1.0));
+        }
+    });
+    // Over a few areas, or the noise of each would come back as blotches.
+    for _ in 0..3 {
+        taken = smoothed(&taken, across, down);
+    }
+    // Where a pixel lies between the middles of the areas around it.
+    let between = |at: usize, areas: usize| {
+        let place = ((at as f32 + 0.5) / AREA as f32 - 0.5).clamp(0.0, (areas - 1) as f32);
+        (place as usize, (place as usize + 1).min(areas - 1), place.fract())
+    };
+    clean.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
+        let (above, below, down_by) = between(y, down);
+        for (x, value) in row.iter_mut().enumerate() {
+            let (left, right, along) = between(x, across);
+            let kind = (y % 2) * 2 + x % 2;
+            let at = |x: usize, y: usize| taken[y * across + x][kind];
+            let upper = at(left, above) + (at(right, above) - at(left, above)) * along;
+            let lower = at(left, below) + (at(right, below) - at(left, below)) * along;
+            *value += upper + (lower - upper) * down_by;
+        }
+    });
+}
+
+/// Each area with a quarter of its neighbours on either side, both ways.
+fn smoothed(areas: &[[f32; 4]], across: usize, down: usize) -> Vec<[f32; 4]> {
+    let mixed = |a: [f32; 4], b: [f32; 4], c: [f32; 4]| -> [f32; 4] {
+        std::array::from_fn(|k| 0.25 * a[k] + 0.5 * b[k] + 0.25 * c[k])
+    };
+    let sideways: Vec<[f32; 4]> = (0..areas.len())
+        .map(|i| {
+            let (x, row) = (i % across, i - i % across);
+            mixed(areas[row + x.saturating_sub(1)], areas[i], areas[row + (x + 1).min(across - 1)])
+        })
+        .collect();
+    (0..areas.len())
+        .map(|i| {
+            let (x, y) = (i % across, i / across);
+            let at = |y: usize| sideways[y * across + x];
+            mixed(at(y.saturating_sub(1)), at(y), at((y + 1).min(down - 1)))
+        })
+        .collect()
 }
 
 fn mirrored(at: isize, length: usize) -> usize {
@@ -311,6 +386,55 @@ mod tests {
                 assert!((0..3).all(|c| (rgb[c] - colour[c]).abs() < 1e-6), "{cfa:?} {rgb:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_a_model_changes_over_an_area_is_put_back() {
+        let (width, height) = (800, 416);
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut noise = move || {
+            // The sum of four dice is close enough to how noise is spread.
+            let mut sum = 0.0;
+            for _ in 0..4 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                sum += (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5;
+            }
+            sum * 40.0
+        };
+        // Dark on the left and light on the right, with an edge between them.
+        let scene = |x: usize| if x < 400 { 2060.0 } else { 6000.0 + x as f32 };
+        let own: Vec<u16> =
+            (0..width * height).map(|i| (scene(i % width) + noise()) as u16).collect();
+        // A model that takes all the noise away, but makes the dark part
+        // lighter, and each place of the pattern a little different.
+        let wrong = |x: usize, y: usize| {
+            let lift = if x < 400 { 9.0 } else { 0.0 };
+            lift + [4.0, 12.0, -10.0, 3.0][(y % 2) * 2 + x % 2]
+        };
+        let model: Vec<f32> =
+            (0..width * height).map(|i| scene(i % width) + wrong(i % width, i / width)).collect();
+        let mut clean = model.clone();
+        keep_levels(&mut clean, &own, width);
+        let (mut worst, mut rough, mut count) = ([0.0f32; 2], 0.0, 0.0);
+        for y in 0..height {
+            // The areas beside the edge share what is on either side of it.
+            for x in (0..width).filter(|x| x.abs_diff(400) > 3 * AREA) {
+                let i = y * width + x;
+                let off = clean[i] - scene(x);
+                worst[0] = worst[0].max(off.abs());
+                worst[1] = worst[1].max((model[i] - scene(x)).abs());
+                rough += off * off;
+                count += 1.0;
+            }
+        }
+        let rough = (rough / count).sqrt();
+        // Off by up to 21 before, and the noise of 23 stays away.
+        assert!(worst[1] > 20.0 && worst[0] < 3.0 && rough < 0.9, "{worst:?} {rough}");
+        // Next to the edge it is no worse than it was.
+        let beside = (0..height).map(|y| (clean[y * width + 390] - scene(390)).abs());
+        assert!(beside.fold(0.0, f32::max) < 22.0);
     }
 
     /// A model that changes nothing would give back the same photo.
