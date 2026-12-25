@@ -503,6 +503,8 @@ pub(crate) struct GeometryParams {
     pub anchor: [i32; 2],
     /// How much is drawn.
     pub extent: [u32; 2],
+    /// The level at which each colour of the sensor is full, and 1 if known.
+    full: [f32; 4],
 }
 
 impl GeometryParams {
@@ -1547,6 +1549,7 @@ impl Shape {
             // fits its place.
             anchor: placement.origin.map(|v| (v + 0.5).floor() as i32),
             extent: [0; 2],
+            full: photo.full,
         };
         Self { params, scale, detail, half: warp.half(), curve: warp.lens }
     }

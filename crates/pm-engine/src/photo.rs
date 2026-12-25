@@ -125,6 +125,9 @@ pub struct Photo {
     pub(crate) spill: wgpu::TextureView,
     pub(crate) luma_camera: [f32; 4],
     pub(crate) wb: [f32; 3],
+    /// The white-balanced level at which each colour of the sensor is full,
+    /// then 1. All 0 for a photo that is not a sensor's mosaic.
+    pub(crate) full: [f32; 4],
     pub(crate) xyz_to_cam: [[f32; 3]; 3],
     pub(crate) measured: Arc<Measurements>,
     /// Where things are that masks are about.
@@ -163,6 +166,19 @@ pub(crate) struct Parts {
     pub measured: Measurements,
 }
 
+/// The white-balanced level at which each colour of a sensor is full, then 1.
+fn full_levels(raw: &pm_raw::RawPhoto) -> [f32; 4] {
+    let Some(mosaic) = raw.mosaic() else { return [0.0; 4] };
+    let mut full = [f32::MAX, f32::MAX, f32::MAX, 1.0];
+    for kind in 0..4 {
+        let colour = mosaic.cfa[kind] as usize % 3;
+        let part = (mosaic.full[kind] - mosaic.black[kind])
+            / (mosaic.white[kind] - mosaic.black[kind]).max(1.0);
+        full[colour] = full[colour].min(part * raw.wb[colour]);
+    }
+    full
+}
+
 impl Source {
     /// Without clean samples nothing reads them, but something has to be there.
     pub fn clean(&self) -> &wgpu::TextureView {
@@ -189,6 +205,7 @@ impl Photo {
             spill: parts.spill,
             luma_camera: parts.luma_camera,
             wb: raw.wb,
+            full: full_levels(raw),
             xyz_to_cam: raw.xyz_to_cam,
             measured: Arc::new(parts.measured),
             maps: None,
@@ -211,6 +228,7 @@ impl Photo {
             spill: self.spill.clone(),
             luma_camera: self.luma_camera,
             wb: self.wb,
+            full: self.full,
             xyz_to_cam: self.xyz_to_cam,
             measured: self.measured.clone(),
             maps: self.maps.clone(),

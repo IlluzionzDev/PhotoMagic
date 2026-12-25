@@ -16,6 +16,8 @@ struct Params {
     offset: vec2i,      // where this part begins in the whole view
     anchor: vec2i,      // a pixel that stays on the same part of the picture
     extent: vec2u,      // how much is drawn; the textures can be larger
+    full: vec4f,        // the level at which each colour of the sensor is full,
+                        // and 1 if that is known
 }
 
 @group(0) @binding(0) var<uniform> p: Params;

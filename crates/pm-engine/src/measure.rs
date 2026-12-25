@@ -172,6 +172,10 @@ fn shrink_mosaic(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
     let (w, h) = (photo.width as usize, photo.height as usize);
     let (width, height) = (w / block, h / block);
     let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
+    // How full a pixel is: of where its kind stops counting, not of white.
+    let fill: [f32; 4] = std::array::from_fn(|i| {
+        (raw.white[i] - raw.black[i]).max(1.0) / (raw.full[i] - raw.black[i]).max(1.0)
+    });
     // How many samples of each colour a block has. Blocks have even sides.
     let mut count = [0.0f32; 3];
     raw.cfa.iter().for_each(|c| count[*c as usize] += (block / 2 * (block / 2)) as f32);
@@ -192,7 +196,7 @@ fn shrink_mosaic(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
                     // No sensor that is known has a row of one colour.
                     for (x, sample) in samples.iter().enumerate() {
                         let level = level(*sample, at[x % 2]);
-                        full = full.max(level);
+                        full = full.max(level * fill[at[x % 2]]);
                         out[colour[0]] += level;
                     }
                 } else {
@@ -200,7 +204,7 @@ fn shrink_mosaic(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
                     let (mut even, mut odd) = (out[colour[0]], out[colour[1]]);
                     for pair in samples.as_chunks::<2>().0 {
                         let levels = [level(pair[0], at[0]), level(pair[1], at[1])];
-                        full = full.max(levels[0]).max(levels[1]);
+                        full = full.max(levels[0] * fill[at[0]]).max(levels[1] * fill[at[1]]);
                         even += levels[0];
                         odd += levels[1];
                     }
@@ -373,7 +377,8 @@ mod tests {
                     let i = (y % 2) * 2 + x % 2;
                     let c = raw.cfa[i] as usize;
                     let level = (f32::from(*sample) - raw.black[i]) * scale[i];
-                    full = full.max(level);
+                    let fill = (raw.white[i] - raw.black[i]) / (raw.full[i] - raw.black[i]);
+                    full = full.max(level * fill);
                     sum[c] += level;
                     count[c] += 1.0;
                 }

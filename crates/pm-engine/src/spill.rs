@@ -2,8 +2,12 @@
 //!
 //! Once a channel is full, the sensor no longer says what colour something was.
 //! The best guess is the colour of the brightest places nearby that still have
-//! one, so that a sunset pulled back down stays yellow all the way to the sun.
-//! The further away that is, the less it counts, and white takes over.
+//! one, so that a sunset pulled back down stays yellow up to the sun. The
+//! further away that is, the less it counts, and white takes over.
+//!
+//! Here those colours are gathered. `geometry.wgsl` puts them to use: only for
+//! the channels of a pixel that were full, and no further than what the others
+//! measured allows.
 
 use half::f16;
 

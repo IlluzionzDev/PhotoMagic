@@ -89,6 +89,70 @@ fn a_blown_sun_is_no_grey_hole_in_the_sky() {
     assert!(sky > 40 && sun * 2 > sky, "sky {sky}, sun {sun}");
 }
 
+/// Brought down far enough to see what is left of the brightest parts.
+fn brought_down(studio: &common::Studio, scene: impl Fn(u32, u32) -> [f32; 3]) -> pm_engine::Still {
+    let settings = Settings { exposure: -2.5, ..Default::default() };
+    studio.still(&studio.load(&photo_of(scene, 0)), &settings)
+}
+
+/// Green is full at 1, blue at 1.5 and red at 2: see `GAINS`.
+#[test]
+fn a_bright_colour_keeps_its_colour_where_one_channel_was_full() {
+    let Some(studio) = studio() else { return };
+    // A leaf in the sun, with more green than can be counted, in front of a
+    // bright wall that would lend it white.
+    let leaf = |x: u32, y: u32| (200..400).contains(&x) && (100..300).contains(&y);
+    let still = brought_down(&studio, |x, y| {
+        if leaf(x, y) { [0.3, 1.0 + x as f32 / 400.0, 0.2] } else { [0.8; 3] }
+    });
+    for x in [220, 300, 380] {
+        let [r, g, b] = pixel(&still.rgb, SIZE.0, x, 200);
+        assert!(g > r + 40 && g > b + 40, "at {x}: {r} {g} {b}");
+    }
+}
+
+#[test]
+fn what_was_measured_under_a_full_channel_is_kept() {
+    let Some(studio) = studio() else { return };
+    // Red is full all over. Blue has stripes that only it can see.
+    let stripes = |x: u32, _| [2.6, 0.5, if (x / 20).is_multiple_of(2) { 0.5 } else { 0.25 }];
+    let still = brought_down(&studio, stripes);
+    let blue = |x: u32| pixel(&still.rgb, SIZE.0, x, 200)[2];
+    assert!(blue(210) > blue(230) + 12, "{} and {}", blue(210), blue(230));
+}
+
+#[test]
+fn white_brighter_than_green_can_count_is_white_whatever_is_around_it() {
+    let Some(studio) = studio() else { return };
+    for around in [[0.8, 0.8, 0.8], [0.9, 0.2, 0.1], [0.1, 0.3, 0.9]] {
+        // Brighter to the right, up to where blue is full too.
+        let cloud = |x: u32, y: u32| (150..450).contains(&x) && (100..300).contains(&y);
+        let still = brought_down(&studio, |x, y| {
+            if cloud(x, y) { [1.1 + (x - 150) as f32 / 600.0; 3] } else { around }
+        });
+        for x in [170, 250, 330, 430] {
+            let [r, g, b] = pixel(&still.rgb, SIZE.0, x, 200);
+            assert!((r - g).abs() <= 3 && (b - g).abs() <= 3, "at {x}, {around:?}: {r} {g} {b}");
+        }
+    }
+}
+
+#[test]
+fn a_rebuilt_colour_gets_brighter_as_the_light_does() {
+    let Some(studio) = studio() else { return };
+    // A warm sky that grows brighter to the right: green is full from a third
+    // of the way, blue never.
+    let still = brought_down(&studio, |x, _| [1.0, 0.8, 0.4].map(|c| c * x as f32 / 300.0));
+    let mut before = [0; 3];
+    for x in (30..570).step_by(30) {
+        let now = pixel(&still.rgb, SIZE.0, x, 200);
+        assert!((0..3).all(|i| now[i] >= before[i]), "at {x}: {now:?} after {before:?}");
+        // Still as warm as it was.
+        assert!(now[0] >= now[1] && now[1] > now[2], "at {x}: {now:?}");
+        before = now;
+    }
+}
+
 #[test]
 fn a_crop_exports_exactly_those_pixels() {
     let Some(studio) = studio() else { return };
