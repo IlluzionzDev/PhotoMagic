@@ -218,8 +218,7 @@ impl App {
     ) -> Result<Self> {
         let session = Session::load(&start.data);
 
-        let mut attributes = Window::default_attributes()
-            .with_title("PhotoMagic")
+        let mut attributes = crate::window::attributes("PhotoMagic")
             .with_inner_size(LogicalSize::new(1280.0, 780.0))
             .with_min_inner_size(LogicalSize::new(900.0, 600.0));
         #[cfg(target_os = "macos")]

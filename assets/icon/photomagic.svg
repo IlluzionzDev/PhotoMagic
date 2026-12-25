@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+ <defs>
+  <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34343a"/><stop offset="1" stop-color="#17171a"/></linearGradient>
+  <clipPath id="rim"><circle cx="512" cy="512" r="300"/></clipPath>
+ </defs>
+ <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <path fill="#f2b544" d="M622.9 448.0L808.8 555.4A300 300 0 0 1 622.9 790.8Z"/>
+  <path fill="#ee7d4b" d="M622.9 576.0L622.9 790.8A300 300 0 0 1 326.0 747.4Z"/>
+  <path fill="#d9567c" d="M512.0 640.0L326.0 747.4A300 300 0 0 1 215.2 468.6Z"/>
+  <path fill="#8c63d6" d="M401.1 576.0L215.2 468.6A300 300 0 0 1 401.1 233.2Z"/>
+  <path fill="#4a86e0" d="M401.1 448.0L401.1 233.2A300 300 0 0 1 698.0 276.6Z"/>
+  <path fill="#3fb6a8" d="M512.0 384.0L698.0 276.6A300 300 0 0 1 808.8 555.4Z"/>
+ <g clip-path="url(#rim)" stroke="#1f1f23" stroke-width="12" stroke-linecap="round">
+  <path d="M512.0 384.0L833.5 569.6"/>
+  <path d="M622.9 448.0L622.9 819.2"/>
+  <path d="M622.9 576.0L301.4 761.6"/>
+  <path d="M512.0 640.0L190.5 454.4"/>
+  <path d="M401.1 576.0L401.1 204.8"/>
+  <path d="M401.1 448.0L722.6 262.4"/>
+ </g>
+ <path fill="#fff" d="M512 408Q532 492 616 512Q532 532 512 616Q492 532 408 512Q492 492 512 408Z"/>
+</svg>

@@ -17,7 +17,31 @@ use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedStr
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-use winit::window::{CursorIcon, Window};
+use winit::window::{CursorIcon, Window, WindowAttributes};
+
+/// What all windows have in common. On a Mac the icon belongs to the app instead.
+pub fn attributes(title: &str) -> WindowAttributes {
+    let attributes = Window::default_attributes().with_title(title);
+    #[cfg(not(target_os = "macos"))]
+    let attributes = {
+        let icon = include_bytes!("../../../assets/icon/photomagic.png");
+        let icon = image::load_from_memory(icon).ok().map(image::DynamicImage::into_rgba8);
+        let icon = icon.and_then(|i| {
+            let (width, height) = i.dimensions();
+            winit::window::Icon::from_rgba(i.into_raw(), width, height).ok()
+        });
+        attributes.with_window_icon(icon)
+    };
+    // Tells the desktop which entry in its menu these windows belong to.
+    #[cfg(target_os = "linux")]
+    let attributes = {
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        use winit::platform::x11::WindowAttributesExtX11;
+        let attributes = WindowAttributesExtX11::with_name(attributes, "photomagic", "photomagic");
+        WindowAttributesExtWayland::with_name(attributes, "photomagic", "photomagic")
+    };
+    attributes
+}
 
 /// One window's worth of interface.
 pub struct UiWindow {

@@ -9,8 +9,8 @@ use slint::ComponentHandle;
 use crate::commands::{Command, Keymap};
 use crate::model::{Action, Dialog, Model};
 use crate::panels::{model_of, names};
-use crate::ui;
 use crate::updates::HOME;
+use crate::{folders, ui};
 
 const TEXT: &str = include_str!("../help.md");
 
@@ -65,12 +65,11 @@ fn named(name: &str, keymap: &Keymap) -> String {
 }
 
 /// What others have made, as their licences ask for.
-const PARTS: [&str; 4] = [
+const PARTS: [&str; 3] = [
     "Photos are read with rawler by Daniel Vogelbacher, under the LGPL 2.1.",
     "Lens corrections come from the Lensfun database, under CC BY-SA 3.0.",
     "AI tools run on ONNX Runtime by Microsoft, under the MIT licence. The models have \
      licences of their own: see File > AI Models.",
-    "LICENCES.html, next to the app, lists everything else.",
 ];
 
 /// Shows one of the dialogs. `opened` is whether it was not there a moment ago.
@@ -78,6 +77,7 @@ pub fn show(ui: &ui::App, model: &Model, dialog: &Dialog, opened: bool) -> ui::D
     let helping = ui.global::<ui::Helping>();
     if opened {
         helping.set_has_page(!HOME.is_empty());
+        helping.set_has_licences(folders::licences().is_some());
         helping.set_version(env!("CARGO_PKG_VERSION").into());
         helping.set_parts(names(PARTS));
     }
@@ -122,6 +122,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_read_help, |m| m.dialog = Some(Dialog::Help(0)));
     on!(on_open_home, |m| m.actions.push(Action::OpenPage(HOME.into())));
     on!(on_toggle_updates, |m| m.toggle_updates());
+    on!(on_open_licences, |m| {
+        let file = folders::licences().map(|f| f.display().to_string());
+        m.actions.extend(file.map(Action::OpenPage));
+    });
 }
 
 #[cfg(test)]

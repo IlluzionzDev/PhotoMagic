@@ -4414,7 +4414,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "pm-ai"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4431,7 +4431,7 @@ dependencies = [
 
 [[package]]
 name = "pm-app"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4465,7 +4465,7 @@ dependencies = [
 
 [[package]]
 name = "pm-catalog"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "pm-cli"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "half",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "pm-edit"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "pm-engine"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "pm-export"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "avif-serialize",
@@ -4560,7 +4560,7 @@ dependencies = [
 
 [[package]]
 name = "pm-merge"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "half",
@@ -4573,8 +4573,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-pack"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "image",
+ "resvg",
+ "serde_json",
+]
+
+[[package]]
 name = "pm-preset"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "pm-edit",
@@ -4586,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "pm-profile"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -4596,7 +4606,7 @@ dependencies = [
 
 [[package]]
 name = "pm-raw"
-version = "0.0.1"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "chrono",

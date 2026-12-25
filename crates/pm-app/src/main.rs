@@ -4,6 +4,9 @@
 //! carries on where it was last closed. `--data <folder>` keeps edits somewhere
 //! other than the usual place. Set `PM_TRACE=1` to see timings.
 
+// Windows would open a console next to the app.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod awake;
 mod bin;

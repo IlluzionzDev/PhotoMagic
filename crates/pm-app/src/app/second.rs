@@ -14,7 +14,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use super::App;
-use crate::pictures;
+use crate::{pictures, window};
 
 /// Two clicks within this time are one double-click.
 const DOUBLE: Duration = Duration::from_millis(400);
@@ -62,8 +62,7 @@ fn in_view(centre: [f32; 2], size: [f32; 2], area: [f32; 2]) -> [f32; 2] {
 
 impl Second {
     fn open(app: &App, event_loop: &ActiveEventLoop) -> Result<Self> {
-        let mut attributes = Window::default_attributes()
-            .with_title("PhotoMagic: second window")
+        let mut attributes = window::attributes("PhotoMagic: second window")
             .with_inner_size(LogicalSize::new(960.0, 640.0))
             .with_min_inner_size(LogicalSize::new(320.0, 240.0))
             .with_visible(false);

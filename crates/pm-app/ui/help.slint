@@ -12,6 +12,7 @@ export global Helping {
     callback choose(int);
 
     in property <bool> has-page;
+    in property <bool> has-licences;
     in property <bool> updates;
     callback toggle-updates;
     callback open-folder;
@@ -22,6 +23,7 @@ export global Helping {
     in property <string> version;
     in property <[string]> parts;
     callback open-home;
+    callback open-licences;
     callback close;
 }
 
@@ -181,6 +183,7 @@ export component AboutDialog inherits Sheet {
         HorizontalLayout {
             alignment: end;
             spacing: 4px;
+            if Helping.has-licences: TextButton { text: "Licences of all parts"; active: true; clicked => { Helping.open-licences(); } }
             if Helping.has-page: TextButton { text: "Open its page"; active: true; clicked => { Helping.open-home(); } }
             TextButton { text: "Done"; primary: true; clicked => { Helping.close(); } }
         }

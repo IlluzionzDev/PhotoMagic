@@ -46,7 +46,16 @@ pub fn open_in(app: &Path, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Shows a page in the browser.
+/// The licences of everything in the app. They are only there in a package.
+pub fn licences() -> Option<PathBuf> {
+    let app = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let folder = app.parent()?;
+    let places = ["../Resources", "../share/doc/photomagic", "."];
+    let files = places.map(|place| folder.join(place).join("LICENCES.html"));
+    files.into_iter().find(|f| f.is_file())?.canonicalize().ok()
+}
+
+/// Shows a page in the browser. It can also be a file.
 pub fn open_page(address: &str) -> Result<()> {
     use std::process::Command;
     let mut command = if cfg!(target_os = "macos") {
