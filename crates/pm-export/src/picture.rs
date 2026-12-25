@@ -1,6 +1,7 @@
 //! Work on a finished picture before it goes into a file.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, ensure};
 use fast_image_resize as resize;
@@ -27,43 +28,60 @@ pub(crate) fn resized(
     if (width, height) == (picture.width, picture.height) {
         return Ok(picture);
     }
-    // Dark parts of light need more than 16 bits, unless 8 are left in the end.
-    let kind = if deep { PixelType::F32x3 } else { PixelType::U16x3 };
-    let encoding = resize::create_srgb_mapper();
-    let source = as_image(&picture)?;
-    let mut light = Image::new(picture.width, picture.height, kind);
-    if deep {
-        let from = &picture.rgb;
-        let decode = decoder();
-        let out = light.buffer_mut().par_chunks_exact_mut(4).zip(from);
-        out.for_each(|(out, v)| out.copy_from_slice(&decode[usize::from(*v)].to_ne_bytes()));
-    } else {
-        encoding.forward_map(&source, &mut light)?;
-    }
-    drop(source);
-    drop(picture);
-    let mut small = Image::new(width, height, kind);
     let method = resize::ResizeAlg::Convolution(resize::FilterType::Lanczos3);
     let options = resize::ResizeOptions::new().resize_alg(method);
-    resize::Resizer::new().resize(&light, &mut small, &options)?;
-    drop(light);
-    let rgb = if deep {
+    // Dark parts of light need more than 16 bits, unless 8 are left in the end.
+    if deep {
+        let mut light = Image::new(picture.width, picture.height, PixelType::F32x3);
+        let decode = decoder();
+        let out = light.buffer_mut().par_chunks_exact_mut(4).zip(&picture.rgb);
+        out.for_each(|(out, v)| out.copy_from_slice(&decode[usize::from(*v)].to_ne_bytes()));
+        drop(picture);
+        let mut small = Image::new(width, height, PixelType::F32x3);
+        resize::Resizer::new().resize(&light, &mut small, &options)?;
+        drop(light);
         let number = |v: &[u8]| {
             let v = f32::from_ne_bytes(v.try_into().expect("four bytes")).clamp(0.0, 1.0);
             (encode(v) * 65535.0).round() as u16
         };
-        small.buffer().par_chunks_exact(4).map(number).collect()
-    } else {
-        let mut out = Image::new(width, height, PixelType::U16x3);
-        encoding.backward_map(&small, &mut out)?;
-        bytemuck::pod_collect_to_vec(out.buffer())
-    };
+        let rgb = small.buffer().par_chunks_exact(4).map(number).collect();
+        return Ok(Picture { width, height, rgb });
+    }
+    // Where it is, with no copy of anything this large.
+    let Picture { width: wide, height: high, rgb: mut light } = picture;
+    mapped(&mut light, wide, |part| srgb().forward_map_inplace(part))?;
+    let from = Image::from_slice_u8(wide, high, bytemuck::cast_slice_mut(&mut light), THREE)?;
+    let mut small = Image::new(width, height, THREE);
+    resize::Resizer::new().resize(&from, &mut small, &options)?;
+    drop(light);
+    let mut rgb: Vec<u16> = bytemuck::pod_collect_to_vec(small.buffer());
+    mapped(&mut rgb, width, |part| srgb().backward_map_inplace(part))?;
     Ok(Picture { width, height, rgb })
 }
 
-fn as_image(picture: &Picture) -> Result<Image<'static>> {
-    let bytes = bytemuck::cast_slice(&picture.rgb).to_vec();
-    Ok(Image::from_vec_u8(picture.width, picture.height, bytes, PixelType::U16x3)?)
+/// Three numbers of 16 bits for a pixel.
+const THREE: PixelType = PixelType::U16x3;
+
+/// Between numbers encoded like sRGB and light. Making the tables takes a
+/// while, so they are made once.
+fn srgb() -> &'static resize::PixelComponentMapper {
+    static TABLES: OnceLock<resize::PixelComponentMapper> = OnceLock::new();
+    TABLES.get_or_init(resize::create_srgb_mapper)
+}
+
+/// Changes all numbers of a picture, a few rows on each processor core.
+fn mapped(
+    numbers: &mut [u16],
+    width: u32,
+    change: impl Fn(&mut Image<'_>) -> Result<(), resize::MappingError> + Sync,
+) -> Result<()> {
+    const ROWS: usize = 32;
+    let row = width as usize * 3;
+    numbers.par_chunks_mut(row * ROWS).try_for_each(|part| {
+        let rows = (part.len() / row) as u32;
+        let mut part = Image::from_slice_u8(width, rows, bytemuck::cast_slice_mut(part), THREE)?;
+        Ok(change(&mut part)?)
+    })
 }
 
 pub(crate) fn decode(v: f32) -> f32 {
@@ -124,8 +142,10 @@ pub(crate) fn gain(
     Some(Gain { width, height, most, map })
 }
 
-fn decoder() -> Vec<f32> {
-    (0..=u16::MAX).map(|v| decode(f32::from(v) / 65535.0)).collect()
+/// The light that each number encoded like sRGB stands for.
+fn decoder() -> &'static [f32] {
+    static TABLE: OnceLock<Vec<f32>> = OnceLock::new();
+    TABLE.get_or_init(|| (0..=u16::MAX).map(|v| decode(f32::from(v) / 65535.0)).collect())
 }
 
 /// The radius in pixels, and how strongly edges are lifted.
