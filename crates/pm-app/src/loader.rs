@@ -6,6 +6,7 @@
 //! previews, as neither is urgent.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -184,9 +185,12 @@ impl Loader {
             thread.spawn(move || work(tools)).expect("a thread could not be started");
         };
         start("photos", Box::new(|tools| tools.load_photos()));
-        // Two threads keep up with scrolling without starving the decoder.
-        for _ in 0..2 {
-            start("thumbnails", Box::new(|tools| tools.find_thumbnails()));
+        // Two threads keep up with scrolling without starving the decoder. On
+        // a computer with cores to spare, two more help for as long as no photo
+        // is being opened, which fills a folder that is new twice as quickly.
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        for i in 0..2 + (cores / 2).saturating_sub(2).min(2) {
+            start("thumbnails", Box::new(move |tools| tools.find_thumbnails(i >= 2)));
         }
         let gpu = gpu.clone();
         start("drawings", Box::new(move |tools| tools.draw(&gpu)));
@@ -270,6 +274,8 @@ impl Tools {
             work.busy = None;
             let resting = work.photos.is_empty();
             drop(work);
+            // Whoever stood back for it may go on.
+            self.shared.changed.notify_all();
             match result {
                 Ok(Some(loaded)) => (self.report)(loaded),
                 Ok(None) => {}
@@ -341,13 +347,17 @@ impl Tools {
         Ok(Some(Loaded::Photo { file, photo, smart, millis }))
     }
 
-    fn find_thumbnails(self) {
+    /// `spare` threads stand back while a photo is being opened.
+    fn find_thumbnails(self, spare: bool) {
         enum Job {
             Find(ThumbJob),
             Prepare(PhotoId, PathBuf, usize),
         }
         loop {
             let job = self.shared.next(|w| {
+                if spare && (w.busy.is_some() || !w.photos.is_empty()) {
+                    return None;
+                }
                 if let Some(job) = w.thumbnails.pop() {
                     return Some(Job::Find(job));
                 }
@@ -359,9 +369,9 @@ impl Tools {
                 Job::Find(job) => _ = guard(|| self.thumbnail(&job)),
                 Job::Prepare(id, path, left) => {
                     if self.cache.small(id).is_none()
-                        && let Ok((picture, aspect)) = guard(|| camera_preview(&path))
+                        && let Ok((picture, turns)) = guard(|| camera_preview(&path))
                     {
-                        self.keep_small(id, 0, aspect, &picture);
+                        self.keep_small(id, 0, &picture, turns);
                     }
                     if left.is_multiple_of(20) {
                         (self.report)(Loaded::Ahead(left));
@@ -378,13 +388,13 @@ impl Tools {
     }
 
     fn thumbnail(&self, job: &ThumbJob) -> Result<()> {
-        let send = |picture: &Preview, aspect: f32, look: Option<u64>| {
-            let rgba = shrink(picture, job.side as usize);
-            self.send(job.key, job.side, look, rgba, aspect);
+        let send = |picture: &Preview, turns: u32, look: Option<u64>| {
+            let rgba = shrink(picture, turns, job.side as usize);
+            self.send(job.key, job.side, look, rgba, aspect(picture, turns));
         };
         let Some((id, look)) = job.photo else {
-            let (picture, aspect) = camera_preview(&job.path)?;
-            send(&picture, aspect, Some(0));
+            let (picture, turns) = camera_preview(&job.path)?;
+            send(&picture, turns, Some(0));
             return Ok(());
         };
         let known = self.cache.small(id);
@@ -394,7 +404,8 @@ impl Tools {
             && let Ok(picture) = unpack(&small.jpeg)
         {
             let done = fits && job.side <= SMALL;
-            send(&picture, small.aspect, done.then_some(look));
+            let rgba = shrink(&picture, 0, job.side as usize);
+            self.send(job.key, job.side, done.then_some(look), rgba, small.aspect);
             if done {
                 return Ok(());
             }
@@ -402,10 +413,9 @@ impl Tools {
         }
         if look != 0 {
             if let Some(picture) = self.cache.large(id, look).and_then(|j| unpack(&j).ok()) {
-                let aspect = picture.width as f32 / picture.height as f32;
-                send(&picture, aspect, Some(look));
+                send(&picture, 0, Some(look));
                 if !fits {
-                    self.keep_small(id, look, aspect, &picture);
+                    self.keep_small(id, look, &picture, 0);
                 }
                 return Ok(());
             }
@@ -415,7 +425,7 @@ impl Tools {
             }
         }
         // The camera's own picture is quick to get.
-        let (picture, aspect) = match camera_preview(&job.path) {
+        let (picture, turns) = match camera_preview(&job.path) {
             Ok(found) => found,
             Err(_) if job.path.exists() => {
                 (self.report)(Loaded::NeedsDrawing { photo: id, look, side: job.side });
@@ -423,15 +433,18 @@ impl Tools {
             }
             Err(e) => return Err(e),
         };
-        send(&picture, aspect, (look == 0).then_some(0));
+        send(&picture, turns, (look == 0).then_some(0));
         if look == 0 && !fits {
-            self.keep_small(id, 0, aspect, &picture);
+            self.keep_small(id, 0, &picture, turns);
         }
         Ok(())
     }
 
-    fn keep_small(&self, id: PhotoId, look: u64, aspect: f32, picture: &Preview) {
-        let rgba = shrink(picture, SMALL as usize);
+    /// Keeps a small version of a picture that is upright after so many
+    /// clockwise quarter turns.
+    fn keep_small(&self, id: PhotoId, look: u64, picture: &Preview, turns: u32) {
+        let aspect = aspect(picture, turns);
+        let rgba = shrink(picture, turns, SMALL as usize);
         let rgb: Vec<u8> =
             rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         if let Ok(jpeg) = pack(&rgb, (SMALL, SMALL), 82) {
@@ -517,11 +530,11 @@ impl Tools {
         let jpeg = pack(&still.rgb, (width, height), 88)?;
         let rgba = still.rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]);
         let picture = Preview { width, height, rgba: rgba.collect() };
-        let rgba = shrink(&picture, job.side as usize);
+        let rgba = shrink(&picture, 0, job.side as usize);
         self.send(job.photo.0, job.side, Some(job.look), rgba, aspect);
         // Without a model that it needs, it does not look right yet.
         if found {
-            self.keep_small(job.photo, job.look, aspect, &picture);
+            self.keep_small(job.photo, job.look, &picture, 0);
             self.cache.keep(job.photo, &Small { look: job.look, aspect, jpeg }, true);
         }
         Ok(())
@@ -545,16 +558,23 @@ fn unpack(jpeg: &[u8]) -> Result<Preview> {
     Ok(Preview { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
 }
 
-/// The picture inside a RAW file, turned upright, and its width over height.
-fn camera_preview(path: &Path) -> Result<(Preview, f32)> {
+/// The picture inside a RAW file as it lies there, and the clockwise quarter
+/// turns that show it upright. Thumbnails are turned while they are made small,
+/// which is far less work than turning the whole picture.
+fn camera_preview(path: &Path) -> Result<(Preview, u32)> {
     let file = PhotoFile::open(path)?;
     let preview = file.preview()?.context("there is no picture inside")?;
-    let preview = turned(preview, file.quarter_turns());
-    let aspect = preview.width as f32 / preview.height as f32;
-    Ok((preview, aspect))
+    Ok((preview, file.quarter_turns()))
+}
+
+/// Width over height of a picture once it is turned.
+fn aspect(picture: &Preview, turns: u32) -> f32 {
+    let (width, height) = (picture.width as f32, picture.height as f32);
+    if turns % 2 == 1 { height / width } else { width / height }
 }
 
 /// Turns a picture clockwise by quarter turns.
+#[cfg(test)]
 fn turned(picture: Preview, turns: u32) -> Preview {
     let (w, h) = (picture.width as usize, picture.height as usize);
     if turns.is_multiple_of(4) {
@@ -576,30 +596,55 @@ fn turned(picture: Preview, turns: u32) -> Preview {
     Preview { width: width as u32, height: height as u32, rgba }
 }
 
-/// Scales a picture to fill a square, which the grid stretches back.
-fn shrink(picture: &Preview, size: usize) -> Vec<u8> {
+/// Scales a picture to fill a square, which the grid stretches back, after
+/// turning it clockwise by quarter turns. Each pixel of the square is the mean
+/// of those it stands for.
+fn shrink(picture: &Preview, turns: u32, size: usize) -> Vec<u8> {
     let (w, h) = (picture.width as usize, picture.height as usize);
-    if (w, h) == (size, size) {
+    if (w, h) == (size, size) && turns.is_multiple_of(4) {
         return picture.rgba.clone();
     }
-    let mut out = Vec::with_capacity(size * size * 4);
-    for y in 0..size {
-        let rows = y * h / size..((y + 1) * h / size).max(y * h / size + 1);
-        for x in 0..size {
-            let columns = x * w / size..((x + 1) * w / size).max(x * w / size + 1);
+    // The pixels that one of the square stands for along a side of this length,
+    // counted from the other end if the picture is turned that way.
+    let spans = |length: usize, from_end: bool| -> Vec<Range<usize>> {
+        let span =
+            |i: usize| i * length / size..((i + 1) * length / size).max(i * length / size + 1);
+        let spans = (0..size).map(span);
+        if from_end {
+            spans.map(|s| length - s.end..length - s.start).collect()
+        } else {
+            spans.collect()
+        }
+    };
+    // Lying on its side, the rows of the picture are the columns of the square.
+    let sideways = turns % 2 == 1;
+    let (rows, columns) = match turns % 4 {
+        0 => (spans(h, false), spans(w, false)),
+        1 => (spans(h, true), spans(w, false)),
+        2 => (spans(h, true), spans(w, true)),
+        _ => (spans(h, false), spans(w, true)),
+    };
+    let mut out = vec![255; size * size * 4];
+    // The rows that count for one of the square are added up as a whole, which
+    // goes many numbers at a time, and then the columns of that one row.
+    let mut sums = vec![0u32; w * 4];
+    for (i, rows) in rows.iter().enumerate() {
+        sums.fill(0);
+        for row in rows.clone() {
+            for (sum, v) in sums.iter_mut().zip(&picture.rgba[row * w * 4..][..w * 4]) {
+                *sum += u32::from(*v);
+            }
+        }
+        for (j, columns) in columns.iter().enumerate() {
+            let count = (rows.len() * columns.len()) as u32;
             let mut sum = [0u32; 3];
-            for row in rows.clone() {
-                let line =
-                    &picture.rgba[(row * w + columns.start) * 4..(row * w + columns.end) * 4];
-                for pixel in line.as_chunks::<4>().0 {
-                    for c in 0..3 {
-                        sum[c] += u32::from(pixel[c]);
-                    }
+            for pixel in sums[columns.start * 4..columns.end * 4].as_chunks::<4>().0 {
+                for c in 0..3 {
+                    sum[c] += pixel[c];
                 }
             }
-            let count = (rows.len() * columns.len()) as u32;
-            out.extend(sum.map(|s| (s / count) as u8));
-            out.push(255);
+            let (x, y) = if sideways { (i, j) } else { (j, i) };
+            out[(y * size + x) * 4..][..3].copy_from_slice(&sum.map(|s| (s / count) as u8));
         }
     }
     out
@@ -640,10 +685,58 @@ mod tests {
     fn shrinking_keeps_the_average_colour() {
         let preview =
             Preview { width: 1620, height: 1080, rgba: [10, 20, 30, 255].repeat(1620 * 1080) };
-        let out = shrink(&preview, 256);
+        let out = shrink(&preview, 0, 256);
         assert_eq!(out.len(), 256 * 256 * 4);
         assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [10, 20, 30, 255]));
         assert_eq!(count(&out).green[20], 256 * 256);
+    }
+
+    /// Every pixel of the square one by one, with nothing clever about it.
+    fn shrunk_plainly(picture: &Preview, size: usize) -> Vec<u8> {
+        let (w, h) = (picture.width as usize, picture.height as usize);
+        let mut out = Vec::with_capacity(size * size * 4);
+        for y in 0..size {
+            let rows = y * h / size..((y + 1) * h / size).max(y * h / size + 1);
+            for x in 0..size {
+                let columns = x * w / size..((x + 1) * w / size).max(x * w / size + 1);
+                let mut sum = [0u32; 3];
+                for row in rows.clone() {
+                    for column in columns.clone() {
+                        for c in 0..3 {
+                            sum[c] += u32::from(picture.rgba[(row * w + column) * 4 + c]);
+                        }
+                    }
+                }
+                let count = (rows.len() * columns.len()) as u32;
+                out.extend(sum.map(|s| (s / count) as u8));
+                out.push(255);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_thumbnail_is_the_turned_picture_made_small() {
+        // Sizes that the square divides and that it does not, and smaller ones.
+        for (width, height) in [(162, 108), (100, 100), (37, 91), (8, 3), (64, 64)] {
+            let noise = |i: u32| (i.wrapping_mul(2_654_435_761) >> 11) as u8;
+            let rgba =
+                (0..width * height).flat_map(|i| [noise(i), noise(i + 77), noise(i * 3), 255]);
+            let lying = Preview { width, height, rgba: rgba.collect() };
+            for turns in 0..4 {
+                let lying = || Preview { rgba: lying.rgba.clone(), ..lying };
+                let upright = turned(lying(), turns);
+                for size in [1, 16, 64, 100] {
+                    let what = format!("{width} × {height}, {turns} turns, to {size}");
+                    assert!(
+                        shrink(&lying(), turns, size) == shrunk_plainly(&upright, size),
+                        "{what}"
+                    );
+                }
+                let (w, h) = (upright.width as f32, upright.height as f32);
+                assert_eq!(aspect(&lying(), turns), w / h);
+            }
+        }
     }
 
     #[test]
