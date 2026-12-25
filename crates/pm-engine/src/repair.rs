@@ -75,6 +75,8 @@ impl Repairs {
         let mut params = *params;
         params.matrix = Zeroable::zeroed();
         (params.level, params.sharp) = (0.0, 0);
+        (params.offset, params.anchor) = ([0; 2], [0; 2]);
+        params.extent = [0; 2];
         let fills = photo.fills.as_ref().map_or(0, |f| u64::from(f.id));
         let parts =
             [&photo.id.to_le_bytes(), &fills.to_le_bytes(), bytes_of(&params), cast_slice(lens)]
@@ -270,6 +272,36 @@ fn distance([x, y]: Place, [a, b]: Piece) -> f32 {
     let (fx, fy) = (x - a[0], y - a[1]);
     let t = ((fx * dx + fy * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
     (fx - dx * t).hypot(fy - dy * t)
+}
+
+/// Where a photo looks different once its spots have changed from `old` to
+/// `new`: boxes in centred places. `None` if only drawing everything again can
+/// tell.
+pub(crate) fn changed_places(old: &[Spot], new: &[Spot], half: [f32; 2]) -> Option<Vec<Area>> {
+    // What takes the place of something removed is made elsewhere, and later.
+    if old.iter().chain(new).any(|s| s.kind == SpotKind::Remove) {
+        return None;
+    }
+    // A little more than the spot itself, for the colours that a lens puts
+    // elsewhere.
+    let area = |shape: &Shape| {
+        let more = 0.5f32.max(0.004 / shape.radius.max(1e-6));
+        shape.area(more)
+    };
+    let mut changed: Vec<Area> = Vec::new();
+    for i in 0..old.len().max(new.len()) {
+        let same = old.get(i) == new.get(i);
+        for spot in [old.get(i), new.get(i)].into_iter().flatten() {
+            let shape = Shape::new(spot, half);
+            // A spot that reads where something has changed changes with it.
+            let reads = [area(&shape), moved(area(&shape), shape.offset)];
+            let follows = reads.iter().any(|r| changed.iter().any(|c| overlap(*r, *c)));
+            if !same || follows {
+                changed.push(area(&shape));
+            }
+        }
+    }
+    Some(changed)
 }
 
 pub(crate) fn overlap(a: Area, b: Area) -> bool {

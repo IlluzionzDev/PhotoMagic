@@ -55,7 +55,7 @@ fn joined(a: Option<Region>, b: Option<Region>) -> Option<Region> {
 }
 
 /// The size of the maps. Small brushes need finer ones.
-fn map_size(brushes: &[&[Stroke]], half: [f64; 2]) -> (u32, u32) {
+pub(crate) fn map_size(brushes: &[&[Stroke]], half: [f64; 2]) -> (u32, u32) {
     let smallest = brushes.iter().flat_map(|b| b.iter()).map(|s| s.size).fold(1.0, f32::min);
     let long = if smallest < 0.006 { 4096.0 } else { 2048.0 };
     let [w, h] = half.map(|v| v / half[0].max(half[1]) * long);
@@ -222,6 +222,32 @@ impl BrushMaps {
             (texels(left, right, self.size.0), texels(top, bottom, self.size.1)),
         );
     }
+}
+
+/// Where a photo looks different once brushes have changed what they painted,
+/// each from one list of strokes to another: boxes in centred places. `half` is
+/// half the photo's size there.
+pub(crate) fn changed_places(
+    brushes: &[(Vec<Stroke>, &[Stroke])],
+    half: [f64; 2],
+) -> Vec<[f32; 4]> {
+    // Any size of map will do to measure in. The coarser one reaches further.
+    let size = map_size(&[], half);
+    let scale = size.0 as f32 / (2.0 * half[0] as f32);
+    let boxes = brushes.iter().filter_map(|(old, new)| {
+        let [left, top, right, bottom] = changed_region(old, new, size, scale)?;
+        // Reading between texels spreads what was painted a little further.
+        let place = |cell: u32, more: f32, side: u32, half: f64| {
+            (((cell * CELL) as f32 + more) / side as f32 * 2.0 - 1.0) * half as f32
+        };
+        Some([
+            place(left, -2.0, size.0, half[0]),
+            place(top, -2.0, size.1, half[1]),
+            place(right, 2.0, size.0, half[0]),
+            place(bottom, 2.0, size.1, half[1]),
+        ])
+    });
+    boxes.collect()
 }
 
 fn same_start(a: &[Stroke], b: &[Stroke]) -> usize {

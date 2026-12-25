@@ -415,10 +415,8 @@ fn painting_at_an_edge_stays_out_of_the_other_edge_and_the_other_brush() {
     for turns in 0..4 {
         let photo = studio.load(&photo_of(gradient, turns));
         let middle = stroke(&[[0.4, 0.5], [0.6, 0.5]], 0.03);
-        let edges = [
-            stroke(&[[0.0, 1.0], [1.0, 1.0]], 0.03),
-            stroke(&[[1.0, 0.0], [1.0, 1.0]], 0.03),
-        ];
+        let edges =
+            [stroke(&[[0.0, 1.0], [1.0, 1.0]], 0.03), stroke(&[[1.0, 0.0], [1.0, 1.0]], 0.03)];
         // Not alike, so that each brush keeps its own map.
         let other = stroke(&[[0.5, 0.4], [0.5, 0.6]], 0.02);
         // Both do something, or only the one that is shown would have a map.
@@ -426,8 +424,8 @@ fn painting_at_an_edge_stays_out_of_the_other_edge_and_the_other_brush() {
             adjust: Local { exposure: 0.5, ..Local::default() },
             ..mask(vec![brush(strokes).into()])
         };
-        let mut settings = Settings::default();
-        settings.masks = vec![lighter(vec![middle.clone()]), lighter(vec![other])];
+        let masks = vec![lighter(vec![middle.clone()]), lighter(vec![other])];
+        let mut settings = Settings { masks, ..Settings::default() };
         let mut view = View::default();
         let canvas = photo.canvas(&settings);
         let (w, h) = (canvas.width as usize, canvas.height as usize);

@@ -17,6 +17,12 @@ struct Layers {
     half_width: u32,    // the same for the half-size part
     half_start: u32,
     masked: u32,        // 1 = masks change texture, 2 = masks change noise
+    // Blocks of four pixels are halved together. Which four keeps to the picture,
+    // not to the part of it that is being drawn: 1 = the first block starts one
+    // pixel before the first pixel.
+    phase: vec2u,
+    extent: vec2u,      // pixels at full size, and at half size
+    half_extent: vec2u,
 }
 
 @group(0) @binding(10) var<uniform> n: Layers;
@@ -44,16 +50,16 @@ fn between(a: Change, b: Change, t: f32) -> Change {
 }
 
 // `more` is the texture that masks add.
-fn with_changes(rgb: vec3f, id: vec2u, size: vec2u, more: f32) -> vec3f {
+fn with_changes(rgb: vec3f, id: vec2u, more: f32) -> vec3f {
     let texture = clamp(n.gain.x + more, -1.0, 1.5);
     let push = max(vec2f(texture, -texture), vec2f(0.0));
-    let fine = change(id.y * size.x + id.x);
+    let fine = change(id.y * n.extent.x + id.x);
     var c = to_roots(rgb) + fine.noise;
     c.x += dot(fine.texture, push);
     if n.halves == 1u {
         // Blended smoothly between the four nearest.
-        let last = vec2i((size + 1u) / 2u) - 1;
-        let at = (vec2f(id) + 0.5) / 2.0 - 0.5;
+        let last = vec2i(n.half_extent) - 1;
+        let at = (vec2f(id + n.phase) + 0.5) / 2.0 - 0.5;
         let f = fract(at);
         let a = vec2u(clamp(vec2i(floor(at)), vec2i(0), last));
         let b = vec2u(clamp(vec2i(floor(at)) + 1, vec2i(0), last));

@@ -13,6 +13,9 @@ struct Params {
     lens: u32,          // 1 = there is a lens to correct
     reach: f32,         // the distance of the last lens entry
     blurred: u32,       // 1 = something is out of focus
+    offset: vec2i,      // where this part begins in the whole view
+    anchor: vec2i,      // a pixel that stays on the same part of the picture
+    extent: vec2u,      // how much is drawn; the textures can be larger
 }
 
 @group(0) @binding(0) var<uniform> p: Params;

@@ -48,6 +48,14 @@ struct Params {
 @group(0) @binding(8) var look_map: texture_3d<f32>;
 @group(0) @binding(9) var output: texture_storage_2d<rgba16float, write>;
 
+// The pixels to work out. The others already hold what they should.
+struct Region {
+    start: vec2u,
+    end: vec2u,
+    keep: vec4u,        // only noise reduction has a use for this
+}
+@group(0) @binding(30) var<uniform> region: Region;
+
 const MIDDLE_GREY = 0.18;
 const BASE_EXPOSURE = 0.85;  // stops; with the contrast, fitted to the camera's own JPEGs
 const BASE_CONTRAST = 1.6;
@@ -279,18 +287,19 @@ fn grade(rgb: vec3f) -> vec3f {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(output)) { return; }
-    let texel = textureLoad(photo, id.xy, 0);
+    let px = id.xy + region.start;
+    if any(px >= region.end) { return; }
+    let texel = textureLoad(photo, px, 0);
     // Outside the photo its edge is repeated, for sharpening to work with.
     let inside = select(1.0, 0.0, texel.a < 0.0);
-    let near = textureLoad(local, id.xy, 0);
-    let mask = local_at(id.xy);
+    let near = textureLoad(local, px, 0);
+    let mask = local_at(px);
     let light = p.light + mask.light;
     let ends = p.ends + mask.ends;
     let haze = clamp(p.haze.w + mask.ends.w, -1.0, 1.0);
     var camera = texel.rgb;
     if n.width > 0u {
-        camera = with_changes(camera, id.xy, textureDimensions(output), mask.colour.z);
+        camera = with_changes(camera, px, mask.colour.z);
     }
     let first = log2(max(dot(camera, p.luma_camera.xyz), 1.0 / 16384.0));
     var brightness = first;
@@ -330,7 +339,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if p.probe == 1u {
         let lab = to_lab(rgb);
         let hue = atan2(lab.z, lab.y);
-        textureStore(output, id.xy, vec4f(hue, length(lab.yz) / max(lab.x, 1e-3), lab.x, inside));
+        textureStore(output, px, vec4f(hue, length(lab.yz) / max(lab.x, 1e-3), lab.x, inside));
         return;
     }
     if p.colour.z != 0.0 || p.colour.w != 0.0 || mask.colour.y != 0.0 {
@@ -367,5 +376,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let sharper = 1.0 + 0.25 * clamp(mask.balance.w, -2.0, 2.0);
     rgb = clamp(rgb, vec3f(0.0), vec3f(1.0));
     if glow > 0.0 { rgb = encode(decode(rgb) * exp2(glow)); }
-    textureStore(output, id.xy, vec4f(rgb, inside * sharper));
+    textureStore(output, px, vec4f(rgb, inside * sharper));
 }

@@ -115,9 +115,8 @@ impl StillRenderer {
         for top in (0..height).step_by(down as usize) {
             for left in (0..width).step_by(across as usize) {
                 let size = ((width - left).min(across), (height - top).min(down));
-                let margin = MARGIN as f32;
-                let origin = [margin - left as f32, margin - top as f32];
-                let placement = Placement { canvas, zoom: 1.0, origin };
+                // Every tile is a part of the same view, so that they fit together.
+                let placement = Placement { canvas, zoom: 1.0, origin: [0.0; 2] };
                 let show = Show::Picture;
                 let scene = Scene { photo, settings, placement, space, show, headroom };
                 let tile = self.tile(&mut view, &scene, [left, top], &bench)?;
@@ -152,7 +151,7 @@ impl StillRenderer {
         let zoom = (long_side as f32 / canvas.width.max(canvas.height)).min(1.0);
         let side = |length: f32| ((length * zoom).round() as u32).max(1);
         let (width, height) = (side(canvas.width), side(canvas.height));
-        let placement = Placement { canvas, zoom, origin: [MARGIN as f32; 2] };
+        let placement = Placement { canvas, zoom, origin: [0.0; 2] };
         let show = Show::Picture;
         let scene = Scene { photo, settings, placement, space, show, headroom: 0.0 };
         let bench = self.bench((width, height), Depth::Eight)?;
@@ -185,7 +184,8 @@ impl StillRenderer {
             Depth::Sixteen => (&self.finish_deep, 3),
         };
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        self.develop.render(&mut encoder, view, scene, target);
+        let part = offset.map(|at| at as i32 - MARGIN as i32);
+        self.develop.render_part(&mut encoder, view, scene, part, target);
         let params = self.gpu.uniform(&Params {
             offset: [offset[0], offset[1], MARGIN, 0],
             peak: [scene.headroom.exp2(), 0.0, 0.0, 0.0],

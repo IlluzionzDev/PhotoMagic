@@ -20,12 +20,22 @@ struct Params {
     limit: f32,             // how much dust has to stand out
     mask: u32,              // which one to show
     peak: f32,              // the brightest there can be; 1 is white
+    offset: vec2i,          // where this part begins in the whole view
+    extent: vec2u,          // how much is drawn; the textures can be larger
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> blurred: array<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
+
+// The pixels to work out. The others already hold what they should.
+struct Region {
+    start: vec2u,
+    end: vec2u,
+    keep: vec4u,        // only noise reduction has a use for this
+}
+@group(0) @binding(30) var<uniform> region: Region;
 
 fn encode(x: vec3f) -> vec3f {
     let high = 1.055 * pow(max(x, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055;
@@ -52,18 +62,18 @@ fn bell(offset: i32) -> f32 {
 // Blurs brightness from side to side. `main` does the other direction.
 @compute @workgroup_size(8, 8)
 fn blur(@builtin(global_invocation_id) id: vec3u) {
-    let size = textureDimensions(photo);
-    if any(id.xy >= size) { return; }
-    let last = vec2i(size) - 1;
+    let px = id.xy + region.start;
+    if any(px >= region.end) { return; }
+    let last = vec2i(p.extent) - 1;
     var sum = 0.0;
     var weight = 0.0;
     let far = reach();
     for (var i = -far; i <= far; i++) {
         let w = bell(i);
-        sum += luma_at(vec2i(id.xy) + vec2i(i, 0), last) * w;
+        sum += luma_at(vec2i(px) + vec2i(i, 0), last) * w;
         weight += w;
     }
-    blurred[id.y * p.width + id.x] = sum / weight;
+    blurred[px.y * p.width + px.x] = sum / weight;
 }
 
 fn blurred_at(x: i32, y: i32, last: vec2i) -> f32 {
@@ -184,29 +194,30 @@ fn grained(rgb: vec3f, pixel: vec2f) -> vec3f {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(output)) { return; }
-    let pixel = vec2f(id.xy) + 0.5;
+    let px = id.xy + region.start;
+    if any(px >= region.end) { return; }
+    let pixel = vec2f(vec2i(px) + p.offset) + 0.5;
     if any(pixel < p.area.xy) || any(pixel > p.area.zw) {
-        textureStore(output, id.xy, vec4f(0.0));
+        textureStore(output, px, vec4f(0.0));
         return;
     }
-    let texel = textureLoad(photo, id.xy, 0);
+    let texel = textureLoad(photo, px, 0);
     if texel.a == 0.0 {
-        textureStore(output, id.xy, p.blank);
+        textureStore(output, px, p.blank);
         return;
     }
-    let last = vec2i(textureDimensions(photo)) - 1;
+    let last = vec2i(p.extent) - 1;
     var rgb = texel.rgb;
     if (p.flags & 8u) != 0u {
-        let far = abs(stands_out(rgb, vec2i(id.xy), last));
-        textureStore(output, id.xy, vec4f(vec3f(smoothstep(p.limit, p.limit * 2.0, far)), 1.0));
+        let far = abs(stands_out(rgb, vec2i(px), last));
+        textureStore(output, px, vec4f(vec3f(smoothstep(p.limit, p.limit * 2.0, far)), 1.0));
         return;
     }
-    if (p.flags & 2u) != 0u { rgb = defringed(rgb, vec2i(id.xy), last); }
-    if (p.flags & 1u) != 0u { rgb = sharpened(rgb, (texel.a - 1.0) * 4.0, vec2i(id.xy), last); }
+    if (p.flags & 2u) != 0u { rgb = defringed(rgb, vec2i(px), last); }
+    if (p.flags & 1u) != 0u { rgb = sharpened(rgb, (texel.a - 1.0) * 4.0, vec2i(px), last); }
     if p.show == 1u {
         let shown = select(vec3f(1.0), rgb, (p.flags & 1u) != 0u);
-        textureStore(output, id.xy, vec4f(shown, 1.0));
+        textureStore(output, px, vec4f(shown, 1.0));
         return;
     }
     if p.vignette.x != 0.0 {
@@ -218,8 +229,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         rgb = clamp(encode(p.look_to_display * decode(rgb)), vec3f(0.0), vec3f(p.peak));
     }
     if p.show == 2u {
-        let cover = cover_of(p.mask, id.xy);
+        let cover = cover_of(p.mask, px);
         rgb = select(mix(rgb, p.overlay.rgb, p.overlay.w * cover), vec3f(cover), p.overlay.w == 0.0);
     }
-    textureStore(output, id.xy, vec4f(rgb, 1.0));
+    textureStore(output, px, vec4f(rgb, 1.0));
 }

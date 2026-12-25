@@ -12,6 +12,9 @@ struct Geometry {
     lens: u32,
     reach: f32,
     blurred: u32,
+    offset: vec2i,
+    anchor: vec2i,
+    extent: vec2u,
 }
 
 struct Params {
@@ -46,6 +49,14 @@ struct Part {
 @group(0) @binding(10) var found: texture_2d_array<f32>;
 @group(0) @binding(11) var smoothly: sampler;
 
+// The pixels to work out. The others already hold what they should.
+struct Region {
+    start: vec2u,
+    end: vec2u,
+    keep: vec4u,        // only noise reduction has a use for this
+}
+@group(0) @binding(30) var<uniform> region: Region;
+
 const NOT_FOUND = 0xffffffffu;
 
 // A map holds how the value at a place follows from its colour, so that it keeps
@@ -77,7 +88,7 @@ fn brush(which: u32, place: vec2f) -> f32 {
 // Oklab lightness, and both colour axes relative to it, which exposure does not
 // change.
 fn colour_at(id: vec2i) -> vec3f {
-    let last = vec2i(textureDimensions(photo)) - 1;
+    let last = vec2i(g.extent) - 1;
     var sum = vec3f(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -158,15 +169,17 @@ fn cover(mask: Mask, id: vec2i, place: vec2f) -> f32 {
 
 // Evenly spread from 0 to 1, and different in each channel ("interleaved gradient
 // noise", Jimenez, 2014).
-fn scatter(id: vec2u, layer: u32) -> vec4f {
+fn scatter(id: vec2i, layer: u32) -> vec4f {
     let v = fract(52.9829189 * fract(dot(vec2f(id), vec2f(0.06711056, 0.00583715))));
     return fract(v + vec4f(0.0, 0.25, 0.5, 0.75) + f32(layer) * 0.618);
 }
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(covers)) { return; }
-    let h = g.matrix * vec3f(vec2f(id.xy) + 0.5, 1.0);
+    let px = id.xy + region.start;
+    if any(px >= region.end) { return; }
+    let pixel = vec2i(px) + g.offset;
+    let h = g.matrix * vec3f(vec2f(pixel) + 0.5, 1.0);
     var place = h.xy / max(h.z, 1e-3);
     if g.lens == 1u {
         let at = min(length(place) / g.reach, 1.0) * 255.0;
@@ -174,9 +187,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         place *= mix(lens[i], lens[i + 1u], at - f32(i)).y;
     }
     var v = vec4f(0.0);
-    for (var i = 0u; i < 4u; i++) { v[i] = cover(masks[i], vec2i(id.xy), place); }
+    for (var i = 0u; i < 4u; i++) { v[i] = cover(masks[i], vec2i(px), place); }
     // A little noise hides the steps between bytes in wide gradients. Nothing and
-    // everything stay exactly that.
-    v += (scatter(id.xy, p.layer) - 0.5) * 0.99 / 255.0;
-    textureStore(covers, id.xy, p.layer, clamp(v, vec4f(0.0), vec4f(1.0)));
+    // everything stay exactly that. It keeps to the picture, so that a part drawn
+    // on its own, or after moving the picture, comes out the same.
+    v += (scatter(pixel - g.anchor, p.layer) - 0.5) * 0.99 / 255.0;
+    textureStore(covers, px, p.layer, clamp(v, vec4f(0.0), vec4f(1.0)));
 }

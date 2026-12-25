@@ -16,14 +16,14 @@ use wgpu::BindingResource as Res;
 use wgpu::TextureUsages as Use;
 
 use crate::blur::{self, Blur};
-use crate::brush::BrushMaps;
+use crate::brush::{self, BrushMaps};
 use crate::color::{self, to_gpu, vec4};
 use crate::develop::view;
 use crate::found;
 use crate::look::GpuLook;
 use crate::masks::{Layer, Locals, MaskParams, Plan};
 use crate::photo::{scaled, unturned};
-use crate::repair::Repairs;
+use crate::repair::{self, Area, Repairs};
 use crate::{Develop, DisplaySpace, Gpu, Photo};
 
 /// What to draw instead of the finished picture, if anything.
@@ -93,6 +93,156 @@ pub struct View {
     /// The same for each layer of masks.
     covers_from: Vec<Vec<u8>>,
     maps: BrushMaps,
+    /// What the picture that was drawn last shows, if it was all of a scene.
+    shown: Option<Shown>,
+    /// How many pixels the stages worked out for it, all of them together.
+    drawn: u64,
+}
+
+/// Everything a picture was drawn from.
+struct Shown {
+    /// The photo, and what it had of the things that arrive later.
+    photo: [u64; 4],
+    settings: Settings,
+    placement: Placement,
+    space: DisplaySpace,
+    show: Show,
+    headroom: f32,
+    /// Whether the stages hold this picture too. Not after it was moved: then
+    /// they were only used to work out what came into view.
+    settled: bool,
+}
+
+impl Shown {
+    fn of(scene: &Scene<'_>) -> Self {
+        Self {
+            photo: parts_of(scene.photo),
+            settings: scene.settings.clone(),
+            placement: scene.placement,
+            space: scene.space,
+            show: scene.show,
+            headroom: scene.headroom,
+            settled: true,
+        }
+    }
+}
+
+/// What tells a photo from another, and from itself before something was added.
+fn parts_of(photo: &Photo) -> [u64; 4] {
+    [
+        photo.id,
+        u64::from(photo.detail.is_some()),
+        photo.maps.as_ref().map_or(0, |m| u64::from(m.id) + 1),
+        photo.fills.as_ref().map_or(0, |f| u64::from(f.id) + 1),
+    ]
+}
+
+/// What has to happen to a picture for it to show another scene.
+enum Difference {
+    Nothing,
+    /// The picture has moved by this many pixels.
+    Moved([i32; 2]),
+    /// These parts of the photo look different: boxes in centred places.
+    Places(Vec<Area>),
+    Everything,
+}
+
+/// Pixels of a view: left, top, right, bottom.
+type Rect = [u32; 4];
+
+/// Moving a picture leaves nothing to draw everything from, so drawing strips
+/// of it pays off until they are nearly all of it.
+const WORTH_MOVING: f64 = 0.8;
+
+/// The pixels that a stage works out. See `Region` in the shaders.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Region {
+    start: [u32; 2],
+    end: [u32; 2],
+    /// Where noise reduction keeps what it adds up.
+    keep: Rect,
+}
+
+impl Region {
+    fn of(rect: Rect) -> Self {
+        Self { start: [rect[0], rect[1]], end: [rect[2], rect[3]], keep: rect }
+    }
+
+    fn whole((width, height): (u32, u32)) -> Self {
+        Self::of([0, 0, width, height])
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.end[0].saturating_sub(self.start[0]), self.end[1].saturating_sub(self.start[1]))
+    }
+}
+
+/// How much of a scene to draw.
+#[derive(Clone, Copy)]
+enum What {
+    Everything,
+    /// What begins this many pixels into it and is as large as the target, or as
+    /// `extent` says. With `aside`, the result goes to the first layer and not to
+    /// the target, and the stages hold nothing of use afterwards.
+    Part {
+        offset: [i32; 2],
+        extent: (u32, u32),
+        aside: bool,
+    },
+    /// Everything, but the stages already hold the scene as it was before
+    /// something changed within these pixels.
+    Changed(Rect),
+}
+
+fn is_empty(rect: Rect) -> bool {
+    rect[0] >= rect[2] || rect[1] >= rect[3]
+}
+
+/// A box with `by` pixels more on every side, as far as `size` goes.
+fn grown(rect: Rect, by: u32, size: (u32, u32)) -> Rect {
+    grown_by(rect, [by, by], size)
+}
+
+fn grown_by(rect: Rect, [across, down]: [u32; 2], (width, height): (u32, u32)) -> Rect {
+    if is_empty(rect) {
+        return [0; 4];
+    }
+    [
+        rect[0].saturating_sub(across),
+        rect[1].saturating_sub(down),
+        (rect[2] + across).min(width),
+        (rect[3] + down).min(height),
+    ]
+}
+
+/// The box around two boxes.
+fn around(a: Rect, b: Rect) -> Rect {
+    match (is_empty(a), is_empty(b)) {
+        (true, _) => b,
+        (_, true) => a,
+        _ => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    }
+}
+
+/// The blocks of four that hold any of some pixels, and one more on every side.
+fn halves_of(rect: Rect, phase: [u32; 2], half: (u32, u32)) -> Rect {
+    if is_empty(rect) {
+        return [0; 4];
+    }
+    let first = |i: usize| (rect[i] + phase[i]) / 2;
+    let end = |i: usize| (rect[i + 2] - 1 + phase[i]) / 2 + 1;
+    grown([first(0), first(1), end(0), end(1)], 1, half)
+}
+
+/// The pixels that some blocks of four hold.
+fn pixels_of(rect: Rect, phase: [u32; 2], (width, height): (u32, u32)) -> Rect {
+    if is_empty(rect) {
+        return [0; 4];
+    }
+    let first = |i: usize| (2 * rect[i]).saturating_sub(phase[i]);
+    let end = |i: usize| (2 * rect[i + 2]).saturating_sub(phase[i]);
+    [first(0), first(1), end(0).min(width), end(1).min(height)]
 }
 
 struct Layers {
@@ -117,6 +267,19 @@ struct Smooth {
 
 impl View {
     /// GPU memory in use.
+    /// Whether the stages hold the picture that was drawn last. Not after it was
+    /// moved: then the next change of another kind takes as long as a first
+    /// drawing does, unless [`Develop::render`] has put that right in the meantime.
+    pub fn is_settled(&self) -> bool {
+        self.shown.as_ref().is_none_or(|s| s.settled)
+    }
+
+    /// How many pixels the stages worked out for the picture that was drawn last,
+    /// all of them together: a measure of the work that it took.
+    pub fn pixels_drawn(&self) -> u64 {
+        self.drawn
+    }
+
     pub fn bytes(&self) -> u64 {
         let Some(layers) = &self.layers else { return 0 };
         let smooth = if layers.smooth.is_some() { 27 } else { 0 };
@@ -156,12 +319,14 @@ fn room(gpu: &Gpu, label: &str, size: u64) -> wgpu::Buffer {
     })
 }
 
+/// The most that half the size can take: its blocks of four keep to the
+/// picture, so there can be half a block more at either end.
 fn halved((width, height): (u32, u32)) -> (u32, u32) {
-    (width.div_ceil(2), height.div_ceil(2))
+    (width.div_ceil(2) + 1, height.div_ceil(2) + 1)
 }
 
 pub(crate) fn layer(gpu: &Gpu, size: (u32, u32)) -> wgpu::TextureView {
-    let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
+    let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC | Use::COPY_DST;
     view(&gpu.texture("layer", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
 }
 
@@ -272,7 +437,14 @@ pub(crate) struct GeometryParams {
     reach: f32,
     /// 1 = something is out of focus.
     blurred: u32,
-    pad: [u32; 3],
+    pad: u32,
+    /// Where the part that is drawn begins in the whole view.
+    pub offset: [i32; 2],
+    /// A pixel of the whole view that stays on the same part of the picture when
+    /// the picture is moved by whole pixels.
+    pub anchor: [i32; 2],
+    /// How much is drawn.
+    pub extent: [u32; 2],
 }
 
 impl GeometryParams {
@@ -289,7 +461,8 @@ impl GeometryParams {
         let [u, v] = back.map(|row| [row[0] / w, row[1] / h, row[2]]);
         let columns = [0, 1, 2].map(|i| [u[i], v[i], if i == 2 { 1.0 } else { 0.0 }, 0.0]);
         // One step smaller than the copy that already has half the size.
-        (Self { matrix: columns, level: 1.0, sharp: 0, lens: 0, blurred: 0, ..*self }, back)
+        let whole = Self { matrix: columns, level: 1.0, sharp: 0, lens: 0, blurred: 0, ..*self };
+        (Self { offset: [0; 2], anchor: [0; 2], extent: [size.0, size.1], ..whole }, back)
     }
 }
 
@@ -309,7 +482,10 @@ struct NoiseParams {
     half_width: u32,
     half_start: u32,
     masked: u32,
-    pad: [u32; 3],
+    pad: u32,
+    phase: [u32; 2],
+    extent: [u32; 2],
+    half_extent: [u32; 2],
 }
 
 #[repr(C)]
@@ -363,6 +539,8 @@ struct EffectsParams {
     limit: f32,
     mask: u32,
     peak: f32,
+    offset: [i32; 2],
+    extent: [u32; 2],
 }
 
 impl NoiseParams {
@@ -397,7 +575,7 @@ impl Develop {
         [colours, around]: [&wgpu::TextureView; 2],
     ) {
         let size = (colours.texture().width(), colours.texture().height());
-        let params = self.gpu.uniform(params);
+        let params = self.gpu.uniform(&GeometryParams { extent: [size.0, size.1], ..*params });
         let lens = self.gpu.storage(&vec![[1.0f32; 4]; LENS_STEPS]);
         let entries = [
             (0, params.as_entire_binding()),
@@ -417,10 +595,29 @@ impl Develop {
             (15, Res::TextureView(&photo.half)),
             (16, Res::TextureView(&photo.half)),
         ];
-        self.pass(encoder, &self.stages.geometry, &entries, size);
+        self.pass_over(encoder, &self.stages.geometry, &entries, Region::whole(size));
         if !settings.spots.is_empty() {
-            self.pass(encoder, &self.stages.repairs, &entries, size);
+            self.pass_over(encoder, &self.stages.repairs, &entries, Region::whole(size));
         }
+    }
+
+    /// Runs a stage for some of the pixels. Returns how many.
+    fn pass_over(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+        entries: &[(u32, Res<'_>)],
+        region: Region,
+    ) -> u64 {
+        let size = region.size();
+        if size.0 == 0 || size.1 == 0 {
+            return 0;
+        }
+        let pixels = self.gpu.uniform(&region);
+        let mut entries = entries.to_vec();
+        entries.push((30, pixels.as_entire_binding()));
+        self.pass(encoder, pipeline, &entries, size);
+        area(size)
     }
 
     /// Records whatever drawing is needed to show a scene in `target`.
@@ -429,6 +626,179 @@ impl Develop {
         encoder: &mut wgpu::CommandEncoder,
         drawing: &mut View,
         scene: &Scene<'_>,
+        target: &wgpu::Texture,
+    ) {
+        drawing.drawn = 0;
+        self.draw(encoder, drawing, scene, What::Everything, target);
+        drawing.shown = (scene.show != Show::Probe).then(|| Shown::of(scene));
+    }
+
+    /// The same for a part of the scene: `target` shows what begins `offset`
+    /// pixels into it. It comes out exactly as it does in the whole, but for a
+    /// band along its edges that is as wide as [`Self::reach`] says.
+    pub fn render_part(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        offset: [i32; 2],
+        target: &wgpu::Texture,
+    ) {
+        let extent = (target.width(), target.height());
+        drawing.drawn = 0;
+        self.draw(encoder, drawing, scene, What::Part { offset, extent, aside: false }, target);
+        drawing.shown = None;
+    }
+
+    /// How many pixels away something can be and still change what a pixel of
+    /// this scene looks like: as far as noise reduction and sharpening look.
+    pub fn reach(&self, scene: &Scene<'_>) -> u32 {
+        reach_of(scene, &Shape::new(scene))
+    }
+
+    /// Like [`Self::render`], for a `target` that still holds what this view drew
+    /// into it last. Only what looks different is drawn again, and what has moved
+    /// is moved.
+    ///
+    /// The result is that of `render`, except after moving: then a band as wide
+    /// as [`Self::reach`], along the edges that the picture moved towards, still
+    /// shows what was worked out with more of the picture around it, until
+    /// `render` is called.
+    pub fn render_changes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        target: &wgpu::Texture,
+    ) {
+        let size = (target.width(), target.height());
+        let fits = drawing.size == size && drawing.layers.is_some();
+        let settled = drawing.is_settled();
+        drawing.drawn = 0;
+        let done = match drawing.shown.as_ref().filter(|_| fits).map(|s| difference(s, scene)) {
+            Some(Difference::Nothing) => return,
+            Some(Difference::Moved(by)) => self.shift(encoder, drawing, scene, by, target),
+            // The stages hold everything but what has changed.
+            Some(Difference::Places(places)) if settled => {
+                let pixels = pixels_showing(&Shape::new(scene), &places, size);
+                let changed = What::Changed(pixels.unwrap_or([0; 4]));
+                self.draw(encoder, drawing, scene, changed, target);
+                drawing.shown = Some(Shown::of(scene));
+                return;
+            }
+            Some(Difference::Places(places)) => {
+                self.redraw_places(encoder, drawing, scene, &places, target)
+            }
+            Some(Difference::Everything) | None => false,
+        };
+        if done {
+            drawing.shown = Some(Shown { settled: false, ..Shown::of(scene) });
+        } else {
+            self.render(encoder, drawing, scene, target);
+        }
+    }
+
+    /// Moves the picture, and draws what has come into view. False if drawing
+    /// everything is no slower.
+    fn shift(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        [dx, dy]: [i32; 2],
+        target: &wgpu::Texture,
+    ) -> bool {
+        let (width, height) = drawing.size;
+        let reach = reach_of(scene, &Shape::new(scene));
+        let (across, down) = (dx.unsigned_abs(), dy.unsigned_abs());
+        if across >= width || down >= height {
+            return false;
+        }
+        // What was drawn close to an edge took the edge for its surroundings.
+        // Further in, that is not right any more, so it is drawn again as well.
+        let wide = if across > 0 { (across + reach).min(width) } else { 0 };
+        let tall = if down > 0 { (down + reach).min(height) } else { 0 };
+        let (left, right) = if dx > 0 { (wide, width) } else { (0, width - wide) };
+        let mut strips: Vec<Rect> = Vec::new();
+        if dx > 0 {
+            strips.push([0, 0, wide, height]);
+        } else if dx < 0 {
+            strips.push([width - wide, 0, width, height]);
+        }
+        if dy > 0 && left < right {
+            strips.push([left, 0, right, tall]);
+        } else if dy < 0 && left < right {
+            strips.push([left, height - tall, right, height]);
+        }
+        if !worth_it(&strips, reach, drawing.size) {
+            return false;
+        }
+        let Some(layers) = &drawing.layers else { return false };
+        // What stays in view, by way of a layer: nothing can be copied onto
+        // itself, and the stages hold nothing that is still of use.
+        let from = [(-dx).max(0) as u32, (-dy).max(0) as u32];
+        let to = [dx.max(0) as u32, dy.max(0) as u32];
+        let (kept, through) = ((width - across, height - down), layers.toned.texture().clone());
+        copy(encoder, (target, from), (&through, to), kept);
+        copy(encoder, (&through, to), (target, to), kept);
+        for strip in strips {
+            self.redraw(encoder, drawing, scene, strip, reach, target);
+        }
+        true
+    }
+
+    /// Draws again where some parts of the photo are shown, without anything in
+    /// the stages to go by. False if drawing everything is no slower.
+    fn redraw_places(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        places: &[Area],
+        target: &wgpu::Texture,
+    ) -> bool {
+        let shape = Shape::new(scene);
+        let Some(changed) = pixels_showing(&shape, places, drawing.size) else { return true };
+        // Sharpening and noise reduction carry a change this much further.
+        let reach = reach_of(scene, &shape);
+        let rect = grown(changed, reach, drawing.size);
+        if !worth_it(&[rect], reach, drawing.size) {
+            return false;
+        }
+        self.redraw(encoder, drawing, scene, rect, reach, target);
+        true
+    }
+
+    /// Draws the pixels in `rect` again, in a corner of the stages, and puts them
+    /// into `target`.
+    fn redraw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        rect: Rect,
+        reach: u32,
+        target: &wgpu::Texture,
+    ) {
+        let ([left, top, ..], extent) = with_surroundings(rect, reach, drawing.size);
+        let part = What::Part { offset: [left as i32, top as i32], extent, aside: true };
+        self.draw(encoder, drawing, scene, part, target);
+        let Some(layers) = &drawing.layers else { return };
+        let within = [rect[0] - left, rect[1] - top];
+        let size = (rect[2] - rect[0], rect[3] - rect[1]);
+        copy(encoder, (layers.base.texture(), within), (target, [rect[0], rect[1]]), size);
+        // Whatever the stages held, it is gone.
+        drawing.made_from = Default::default();
+        drawing.covers_from.clear();
+    }
+
+    /// Records the drawing of a scene, or of some of it.
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        drawing: &mut View,
+        scene: &Scene<'_>,
+        what: What,
         target: &wgpu::Texture,
     ) {
         let size = (target.width(), target.height());
@@ -443,15 +813,31 @@ impl Develop {
             };
             drawing.layers = Some(Layers::new(&self.gpu, size));
         }
-        let View { layers: Some(layers), made_from, covers_from, maps, repairs, blur, .. } =
-            drawing
+        let View {
+            layers: Some(layers), made_from, covers_from, maps, repairs, blur, drawn, ..
+        } = drawing
         else {
             return;
+        };
+        let (offset, extent, aside) = match what {
+            What::Part { offset, extent, aside } => (offset, extent, aside),
+            What::Everything | What::Changed(_) => ([0; 2], size, false),
+        };
+        // Where the photo, the masks or both look different. Every stage adds
+        // how far it carries that.
+        let all = [0, 0, extent.0, extent.1];
+        let mut touched = match what {
+            What::Changed(rect) => rect,
+            What::Everything | What::Part { .. } => all,
         };
         let (gpu, stages) = (&self.gpu, &self.stages);
         let Scene { photo, settings, .. } = *scene;
 
         let mut shape = Shape::new(scene);
+        shape.params.offset = offset;
+        shape.params.extent = [extent.0, extent.1];
+        let anchor = shape.params.anchor;
+        let phase = [0, 1].map(|i| (anchor[i] + offset[i]).rem_euclid(2) as u32);
         let lens = shape.lens();
         let stored = photo.detail.as_ref().filter(|_| shape.detail).map(view);
         let version = repairs.update(self, encoder, photo, settings, &shape.params, &lens);
@@ -486,9 +872,9 @@ impl Develop {
                 (15, Res::TextureView(blur.made.as_ref().map_or(&photo.half, |m| &m[0]))),
                 (16, Res::TextureView(blur.made.as_ref().map_or(&photo.half, |m| &m[1]))),
             ];
-            self.pass(encoder, &stages.geometry, &entries, size);
+            *drawn += self.pass_over(encoder, &stages.geometry, &entries, Region::of(touched));
             if !settings.spots.is_empty() {
-                self.pass(encoder, &stages.repairs, &entries, size);
+                *drawn += self.pass_over(encoder, &stages.repairs, &entries, Region::of(touched));
             }
         }
 
@@ -504,10 +890,12 @@ impl Develop {
         plan.params.map = [maps.size.0.max(2) as f32, maps.size.1.max(2) as f32];
         plan.params.map_words = maps.words();
         let count = plan.layers.len();
-        let fits = |c: &wgpu::TextureView| c.texture().depth_or_array_layers() as usize == count;
-        if !layers.covers.as_ref().is_some_and(fits) {
+        let held = layers.covers.as_ref().map_or(0, |c| c.texture().depth_or_array_layers());
+        if held as usize != count {
             layers.covers = (count > 0).then(|| covers(gpu, size, count as u32));
             covers_from.clear();
+            // New ones hold nothing yet.
+            touched = all;
         }
         covers_from.resize(count, Vec::new());
         let mut new_covers = false;
@@ -522,21 +910,35 @@ impl Develop {
             if changed(&mut covers_from[i], &parts) || again {
                 let found = photo.maps.as_ref().map_or(&stages.nothing_found, |m| &m.texture);
                 let maps = (&*maps, found);
-                self.cover(encoder, layers, maps, &plan.params, layer, [&params, &lens], size);
+                // A mask that goes by colour looks two pixels around.
+                let region = Region::of(grown(touched, 2, extent));
+                let buffers = [&params, &lens];
+                *drawn += self.cover(encoder, layers, maps, &plan.params, layer, buffers, region);
                 new_covers = true;
             }
         }
         let locals = gpu.uniform(&plan.locals);
 
-        let noise = noise_layers(photo, settings, &plan.locals, shape.scale, size);
+        let noise = noise_layers(photo, settings, &plan.locals, shape.scale, (extent, phase));
         // Most masks do nothing here, and then moving one is no reason to start
         // from here again. Texture is only added in the tone stage.
         let less_noise = plan.locals.noise();
         let steps: Vec<_> = noise.iter().map(NoiseParams::without_texture).collect();
         let parts = [cast_slice(&steps), cast_slice(&less_noise)];
-        again |= changed(&mut made_from[1], &parts) || (new_covers && !less_noise.is_empty());
+        let different = changed(&mut made_from[1], &parts);
+        // What it reads has changed, or what it does. The latter is never only
+        // true of a few pixels.
+        let read = if different { all } else { grown(touched, 2, extent) };
+        again |= different || (new_covers && !less_noise.is_empty());
+        // Where the picture differs once the colours are worked out, and where
+        // that has to be done again: also where noise reduction used the layer.
+        let mut differs = if again || new_covers { read } else { [0; 4] };
+        let mut used = differs;
         if again && !noise.is_empty() {
-            self.reduce_noise(encoder, layers, &noise, &locals, size);
+            let (pixels, [more, also]) =
+                self.reduce_noise(encoder, layers, &noise, &locals, (size, read));
+            (differs, used) = (around(differs, more), around(used, also));
+            *drawn += pixels;
         }
 
         let kelvin = settings.white_balance.unwrap_or_else(|| photo.as_shot()).kelvin;
@@ -548,11 +950,14 @@ impl Develop {
         let parts =
             [bytes_of(&tone), cast_slice(&curves), bytes_of(&plan.locals), detail, name.as_bytes()];
         let covers = layers.covers.as_ref().unwrap_or(&stages.no_covers);
-        if changed(&mut made_from[2], &parts) || again || new_covers {
+        if changed(&mut made_from[2], &parts) {
+            (differs, used) = (all, all);
+        }
+        if !is_empty(around(used, differs)) {
             let (params, curves) = (gpu.uniform(&tone), gpu.storage(&curves));
             let detail = noise.last().map(|last| gpu.uniform(last));
             let changes = layers.smooth.as_ref().map(|s| &s.changes);
-            self.pass(
+            *drawn += self.pass_over(
                 encoder,
                 &stages.tone,
                 &[
@@ -571,7 +976,7 @@ impl Develop {
                     (20, locals.as_entire_binding()),
                     (21, Res::TextureView(covers)),
                 ],
-                size,
+                Region::of(around(used, differs)),
             );
         }
         if scene.show == Show::Probe {
@@ -583,13 +988,21 @@ impl Develop {
             return;
         }
 
-        let effects = effects_params(photo, scene, &plan, shape.scale, size.0);
+        let mut effects = effects_params(photo, scene, &plan, shape.scale, extent.0);
+        (effects.offset, effects.extent) = (offset, [extent.0, extent.1]);
         let params = gpu.uniform(&effects);
         let covers = covers.clone();
         let make = || room(gpu, "blurred", area(size) * 4);
         let blurred = layers.blurred.get_or_insert_with(make);
+        // Everything, unless the stages before this one say that only some of
+        // the picture differs from the one in the target.
+        if !matches!(what, What::Changed(_)) {
+            differs = all;
+        }
+        let far = effects_reach(&effects);
         if effects.flags & (SHARPEN | DUST) != 0 {
-            self.pass(
+            // From side to side here, and from top to bottom in the next step.
+            *drawn += self.pass_over(
                 encoder,
                 &stages.blur,
                 &[
@@ -597,20 +1010,21 @@ impl Develop {
                     (1, Res::TextureView(&layers.toned)),
                     (2, blurred.as_entire_binding()),
                 ],
-                size,
+                Region::of(grown_by(differs, [far, 0], extent)),
             );
         }
-        self.pass(
+        let output = if aside { layers.base.clone() } else { view(target) };
+        *drawn += self.pass_over(
             encoder,
             &stages.effects,
             &[
                 (0, params.as_entire_binding()),
                 (1, Res::TextureView(&layers.toned)),
                 (2, blurred.as_entire_binding()),
-                (3, Res::TextureView(&view(target))),
+                (3, Res::TextureView(&output)),
                 (21, Res::TextureView(&covers)),
             ],
-            size,
+            Region::of(grown(differs, far, extent)),
         );
     }
 
@@ -624,10 +1038,10 @@ impl Develop {
         params: &MaskParams,
         layer: &Layer,
         [geometry, lens]: [&wgpu::Buffer; 2],
-        size: (u32, u32),
-    ) {
+        region: Region,
+    ) -> u64 {
         let (gpu, stages) = (&self.gpu, &self.stages);
-        let Some(output) = &layers.covers else { return };
+        let Some(output) = &layers.covers else { return 0 };
         let params = gpu.uniform(params);
         let masks = gpu.uniform(&layer.masks);
         // A buffer cannot be empty.
@@ -636,7 +1050,7 @@ impl Develop {
         let samples =
             gpu.storage(&[cast_slice(&layer.samples), some(layer.samples.is_empty())].concat());
         let maps = maps.buffer.as_ref().unwrap_or(&stages.no_maps);
-        self.pass(
+        self.pass_over(
             encoder,
             &stages.masks,
             &[
@@ -653,25 +1067,45 @@ impl Develop {
                 (10, Res::TextureView(found)),
                 (11, Res::Sampler(&stages.clamped)),
             ],
-            size,
-        );
+            region,
+        )
     }
 
+    /// Works out what noise reduction and texture do, where what they read has
+    /// changed: in `read`. Returns how many pixels that took, where the result
+    /// differs, and where the layer of the tone stage was used on the way.
     fn reduce_noise(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         layers: &mut Layers,
         noise: &[NoiseParams],
         locals: &wgpu::Buffer,
-        size: (u32, u32),
-    ) {
+        (size, read): ((u32, u32), Rect),
+    ) -> (u64, [Rect; 2]) {
         let (gpu, stages) = (&self.gpu, &self.stages);
-        let half = halved(size);
+        let most = halved(size);
         let smooth = layers.smooth.get_or_insert_with(|| Smooth {
             spare: layer(gpu, size),
-            small: [layer(gpu, half), layer(gpu, half)],
-            changes: room(gpu, "changes", (area(size) + area(half)) * 12),
+            small: [layer(gpu, most), layer(gpu, most)],
+            changes: room(gpu, "changes", (area(size) + area(most)) * 12),
         });
+        let Some(first) = noise.first() else { return (0, [[0; 4]; 2]) };
+        let (extent, half) =
+            ((first.extent[0], first.extent[1]), (first.half_extent[0], first.half_extent[1]));
+        let phase = first.phase;
+        // Each layer carries a change as far as it looks, and has to be worked
+        // out as far around that as the layers after it look.
+        let reach = |half: bool| -> u32 {
+            let steps = noise.iter().filter(|n| (n.start > 0) == half);
+            steps.map(|n| n.spacing as u32).sum()
+        };
+        let kept = grown(read, reach(false), extent);
+        let kept_half = grown(halves_of(kept, phase, half), reach(true), half);
+        let halved = grown(kept_half, reach(true), half);
+        let needed = around(kept, pixels_of(halved, phase, extent));
+        let differs = around(kept, grown(pixels_of(kept_half, phase, extent), 2, extent));
+        let mut after: [u32; 2] = [reach(false), reach(true)];
+
         // The tone stage always runs after this one, so its layer is free here.
         let full = [&layers.toned, &smooth.spare];
         let small = [&smooth.small[0], &smooth.small[1]];
@@ -683,15 +1117,17 @@ impl Develop {
         let covers = (21, Res::TextureView(covers));
         let mut last = &layers.base;
         let mut at_half = false;
+        let (mut pixels, mut used) = (0, [0; 4]);
         for step in noise {
             let is_half = step.start > 0;
+            let params = gpu.uniform(step);
+            let params = (10, params.as_entire_binding());
             if is_half && !at_half {
-                self.pass(encoder, &stages.halve, &[source(last), output(small[0])], half);
+                let entries = [params.clone(), source(last), output(small[0])];
+                pixels += self.pass_over(encoder, &stages.halve, &entries, Region::of(halved));
                 last = small[0];
                 at_half = true;
             }
-            let params = gpu.uniform(step);
-            let params = (10, params.as_entire_binding());
             let pair = if is_half { small } else { full };
             let next = if std::ptr::eq(last, pair[0]) { pair[1] } else { pair[0] };
             let entries = [
@@ -702,10 +1138,247 @@ impl Develop {
                 locals.clone(),
                 covers.clone(),
             ];
-            self.pass(encoder, &stages.layer, &entries, if is_half { half } else { size });
+            let which = usize::from(is_half);
+            after[which] -= step.spacing as u32;
+            let region = if is_half {
+                Region { keep: kept_half, ..Region::of(grown(kept_half, after[1], half)) }
+            } else {
+                Region { keep: kept, ..Region::of(grown(needed, after[0], extent)) }
+            };
+            pixels += self.pass_over(encoder, &stages.layer, &entries, region);
+            if std::ptr::eq(next, &layers.toned) {
+                used =
+                    around(used, [region.start[0], region.start[1], region.end[0], region.end[1]]);
+            }
             last = next;
         }
+        (pixels, [differs, used])
     }
+}
+
+/// What has to happen to the picture that was drawn last for it to show `scene`.
+fn difference(shown: &Shown, scene: &Scene<'_>) -> Difference {
+    let Scene { photo, settings, placement, space, show, headroom } = *scene;
+    let was = shown.placement;
+    let same = shown.photo == parts_of(photo)
+        && shown.space == space
+        && shown.show == show
+        && show != Show::Probe
+        && shown.headroom == headroom
+        && was.canvas == placement.canvas
+        && was.zoom == placement.zoom;
+    if !same {
+        return Difference::Everything;
+    }
+    let by = [0, 1].map(|i| placement.origin[i] - was.origin[i]);
+    if shown.settings == *settings {
+        if by == [0.0; 2] {
+            return Difference::Nothing;
+        }
+        // Only by whole pixels does every pixel show what another showed before.
+        let anchor = |origin: [f32; 2]| origin.map(|v| (v + 0.5).floor());
+        let (before, after) = (anchor(was.origin), anchor(placement.origin));
+        let whole = (0..2).all(|i| by[i].fract() == 0.0 && after[i] - before[i] == by[i]);
+        let near = by.iter().all(|d| d.abs() < 32768.0);
+        return if whole && near {
+            Difference::Moved(by.map(|d| d as i32))
+        } else {
+            Difference::Everything
+        };
+    }
+    if by != [0.0; 2] {
+        return Difference::Everything;
+    }
+    changed_places(&shown.settings, settings, photo, show)
+        .map_or(Difference::Everything, Difference::Places)
+}
+
+/// Where a photo looks different after an edit that only painted with brushes or
+/// changed spots: boxes in centred places. `None` after any other edit.
+fn changed_places(old: &Settings, new: &Settings, photo: &Photo, show: Show) -> Option<Vec<Area>> {
+    if old.masks == new.masks && old.spots == new.spots {
+        return None;
+    }
+    let mut like = old.clone();
+    like.masks.clone_from(&new.masks);
+    like.spots.clone_from(&new.spots);
+    if like != *new {
+        return None;
+    }
+    let mut places = Vec::new();
+    if old.masks.len() != new.masks.len() {
+        return None;
+    }
+    let mut strokes = Vec::new();
+    for (before, after) in old.masks.iter().zip(&new.masks).filter(|(a, b)| a != b) {
+        // The same mask but for what was painted?
+        let mut like = before.clone();
+        if like.parts.len() != after.parts.len() {
+            return None;
+        }
+        for (part, other) in like.parts.iter_mut().zip(&after.parts) {
+            if let (
+                pm_edit::Shape::Brush { strokes: from },
+                pm_edit::Shape::Brush { strokes: to },
+            ) = (&mut part.shape, &other.shape)
+            {
+                strokes.push((std::mem::replace(from, to.clone()), to.as_slice()));
+            }
+        }
+        if like != *after {
+            return None;
+        }
+    }
+    let half = photo.warp(new).half();
+    if !strokes.is_empty() {
+        // A finer brush can ask for finer maps, and then all of them are new.
+        let maps = |settings: &Settings| {
+            let plan = Plan::new(photo, settings, half, show);
+            let brushes: Vec<&[pm_edit::Stroke]> = plan.brushes.iter().map(|b| b.1).collect();
+            (!brushes.is_empty()).then(|| brush::map_size(&brushes, half))
+        };
+        if let (Some(before), Some(after)) = (maps(old), maps(new))
+            && before != after
+        {
+            return None;
+        }
+        places.extend(brush::changed_places(&strokes, half));
+    }
+    if old.spots != new.spots {
+        // What is out of focus spreads a spot much further than it is wide.
+        if new.blur_amount > 0.0 {
+            return None;
+        }
+        places.extend(repair::changed_places(&old.spots, &new.spots, repair::half_of(photo))?);
+    }
+    Some(places)
+}
+
+/// How many pixels away something can be and still change what a pixel looks
+/// like.
+fn reach_of(scene: &Scene<'_>, shape: &Shape) -> u32 {
+    let Scene { photo, settings, .. } = *scene;
+    let plan = Plan::new(photo, settings, shape.half, scene.show);
+    let noise = noise_layers(photo, settings, &plan.locals, shape.scale, ((8, 8), [0; 2]));
+    let effects = effects_params(photo, scene, &plan, shape.scale, 8);
+    // Masks that go by colour look two pixels around.
+    let mut reach = 2;
+    let mut halves = 0;
+    for step in &noise {
+        match step.start > 0 {
+            true => halves += 2 * step.spacing as u32,
+            false => reach += step.spacing as u32,
+        }
+    }
+    // Halving, and blending between the halves afterwards.
+    if halves > 0 {
+        reach += halves + 4;
+    }
+    reach + effects_reach(&effects)
+}
+
+/// How far the last stage looks around each pixel.
+fn effects_reach(effects: &EffectsParams) -> u32 {
+    let mut reach = 1;
+    if effects.flags & (SHARPEN | DUST) != 0 {
+        reach = ((effects.sharpen[1] * 2.5).ceil() as u32).clamp(1, 24);
+    }
+    if effects.flags & DEFRINGE != 0 {
+        reach = reach.max(3);
+    }
+    reach
+}
+
+/// A box of pixels with as many pixels around it as it needs to come out right,
+/// as far as the view goes, and the size of that.
+fn with_surroundings(rect: Rect, reach: u32, size: (u32, u32)) -> (Rect, (u32, u32)) {
+    let all = grown(rect, reach, size);
+    (all, (all[2] - all[0], all[3] - all[1]))
+}
+
+/// Whether drawing these boxes, with what has to be drawn around them, is
+/// quicker than drawing everything.
+fn worth_it(rects: &[Rect], reach: u32, size: (u32, u32)) -> bool {
+    let drawn = |rect: &Rect| area(with_surroundings(*rect, reach, size).1) as f64;
+    rects.iter().map(drawn).sum::<f64>() < WORTH_MOVING * area(size) as f64
+}
+
+/// The pixels of a view that show any of some parts of the photo, which are
+/// boxes in centred places. Nothing if none of them is in view.
+fn pixels_showing(shape: &Shape, places: &[Area], (width, height): (u32, u32)) -> Option<Rect> {
+    const STEP: usize = 16;
+    if places.is_empty() {
+        return None;
+    }
+    let (params, lens) = (&shape.params, shape.lens());
+    let m = params.matrix;
+    // Where the corner of a pixel is in the photo, as `geometry.wgsl` finds it.
+    let place = |x: u32, y: u32| {
+        let (x, y) = (x as f32, y as f32);
+        let h = [0, 1, 2].map(|row| m[0][row] * x + m[1][row] * y + m[2][row]);
+        let mut at = [h[0] / h[2], h[1] / h[2]];
+        if params.lens == 1 {
+            let along = (at[0].hypot(at[1]) / params.reach).min(1.0) * 255.0;
+            let i = (along as usize).min(254);
+            let bend = lens[i][1] + (lens[i + 1][1] - lens[i][1]) * (along - i as f32);
+            at = at.map(|v| v * bend);
+        }
+        (h[2] > 1e-3 && at[0].is_finite() && at[1].is_finite()).then_some(at)
+    };
+    // Red and blue are read a little to the side of green.
+    let apart = |l: &[f32; 4]| (l[0] - l[1]).abs().max((l[2] - l[1]).abs());
+    let fringe =
+        if params.lens == 1 { lens.iter().map(apart).fold(0.0, f32::max) * 1.5 } else { 0.0 };
+    let steps = |length: u32| (0..length).step_by(STEP).chain([length]).collect::<Vec<u32>>();
+    let (columns, rows) = (steps(width), steps(height));
+    let grid: Vec<Vec<Option<[f32; 2]>>> =
+        rows.iter().map(|y| columns.iter().map(|x| place(*x, *y)).collect()).collect();
+    let mut found: Option<Rect> = None;
+    for j in 0..rows.len() - 1 {
+        for i in 0..columns.len() - 1 {
+            let corners = [grid[j][i], grid[j][i + 1], grid[j + 1][i], grid[j + 1][i + 1]];
+            let shows = match corners {
+                [Some(a), Some(b), Some(c), Some(d)] => {
+                    let all = [a, b, c, d];
+                    let low = |k: usize| all.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+                    let high = |k: usize| all.iter().map(|p| p[k]).fold(f32::MIN, f32::max);
+                    // The cell is not quite straight between its corners.
+                    let more = fringe + 0.25 * (high(0) - low(0)).max(high(1) - low(1));
+                    let cell = [low(0) - more, low(1) - more, high(0) + more, high(1) + more];
+                    places.iter().any(|p| repair::overlap(cell, *p))
+                }
+                // Behind the camera: nothing can be said.
+                _ => true,
+            };
+            if shows {
+                let cell = [columns[i], rows[j], columns[i + 1], rows[j + 1]];
+                found = Some(found.map_or(cell, |f| {
+                    [f[0].min(cell[0]), f[1].min(cell[1]), f[2].max(cell[2]), f[3].max(cell[3])]
+                }));
+            }
+        }
+    }
+    found
+}
+
+/// Copies a box of pixels from a place in one picture to a place in another.
+fn copy(
+    encoder: &mut wgpu::CommandEncoder,
+    (from, [x, y]): (&wgpu::Texture, [u32; 2]),
+    (to, [to_x, to_y]): (&wgpu::Texture, [u32; 2]),
+    (width, height): (u32, u32),
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let place = |texture, x, y| wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d { x, y, z: 0 },
+        aspect: wgpu::TextureAspect::All,
+    };
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    encoder.copy_texture_to_texture(place(from, x, y), place(to, to_x, to_y), size);
 }
 
 /// Where each output pixel comes from.
@@ -757,7 +1430,12 @@ impl Shape {
             lens: u32::from(warp.lens.is_some()),
             reach: LENS_REACH,
             blurred: 0,
-            pad: [0; 3],
+            pad: 0,
+            offset: [0; 2],
+            // To the nearest pixel, so that it stays put when the picture all but
+            // fits its place.
+            anchor: placement.origin.map(|v| (v + 0.5).floor() as i32),
+            extent: [0; 2],
         };
         Self { params, scale, detail, half: warp.half(), curve: warp.lens }
     }
@@ -779,7 +1457,7 @@ fn noise_layers(
     settings: &Settings,
     locals: &Locals,
     scale: f32,
-    size: (u32, u32),
+    (size, phase): ((u32, u32), [u32; 2]),
 ) -> Vec<NoiseParams> {
     let [a, b] = photo.measured.noise;
     let zoom = 1.0 / scale;
@@ -815,7 +1493,9 @@ fn noise_layers(
     let (w, h) = photo.size(0);
     let relative = 6000.0 / w.max(h) as f32;
     let colour_reach = 4.0 + 28.0 * unit(settings.noise_colour_smoothness);
-    let (width, half_width, half_start) = (size.0, halved(size).0, size.0 * size.1);
+    let extent = [size.0, size.1];
+    let half_extent = [0, 1].map(|i| (extent[i] + phase[i]).div_ceil(2));
+    let (width, half_width, half_start) = (size.0, half_extent[0], size.0 * size.1);
     let mut layers: Vec<NoiseParams> = Vec::new();
     for i in 0..IN_LAYER_FULL.len() {
         let spacing = ((1 << i) as f32 * zoom.max(1.0)).round().max(1.0);
@@ -864,7 +1544,10 @@ fn noise_layers(
             half_width,
             half_start,
             masked: u32::from(masked[0]) + 2 * u32::from(masked[1]),
-            pad: [0; 3],
+            pad: 0,
+            phase,
+            extent,
+            half_extent,
         });
     }
     layers
@@ -1058,5 +1741,7 @@ fn effects_params(
         limit,
         mask: plan.shown.unwrap_or_default(),
         peak: crate::curve::encode(scene.headroom().exp2()),
+        offset: [0; 2],
+        extent: [0; 2],
     }
 }

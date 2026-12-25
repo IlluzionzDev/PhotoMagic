@@ -22,10 +22,19 @@
 @group(0) @binding(15) var soft: texture_2d<f32>;
 @group(0) @binding(16) var soft_local: texture_2d<f32>;
 
+// The pixels to work out. The others already hold what they should.
+struct Region {
+    start: vec2u,
+    end: vec2u,
+    keep: vec4u,        // only noise reduction has a use for this
+}
+@group(0) @binding(30) var<uniform> region: Region;
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-    if any(id.xy >= textureDimensions(output)) { return; }
-    let h = p.matrix * vec3f(vec2f(id.xy) + 0.5, 1.0);
+    let px = id.xy + region.start;
+    if any(px >= region.end) { return; }
+    let h = p.matrix * vec3f(vec2f(vec2i(px) + p.offset) + 0.5, 1.0);
     let place = h.xy / max(h.z, 1e-3);
 
     var bend = vec4f(1.0);
@@ -88,10 +97,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         bases = mix(bases, textureSampleLevel(soft_local, smooth_sampler, uv, 0.0).xyz, blur.a);
         burnt *= 1.0 - blur.a;
     }
-    textureStore(local, id.xy, vec4f(bases.xy + lift, clamp(bases.z, 0.0, 1.0), 0.0));
+    textureStore(local, px, vec4f(bases.xy + lift, clamp(bases.z, 0.0, 1.0), 0.0));
 
     // A little slack keeps rounding from leaving holes along the edges.
     let slack = 1e-4;
     let outside = h.z <= 0.0 || any(uv < vec2f(-slack)) || any(uv > vec2f(1.0 + slack));
-    textureStore(output, id.xy, vec4f(camera, select(burnt, -1.0, outside)));
+    textureStore(output, px, vec4f(camera, select(burnt, -1.0, outside)));
 }
