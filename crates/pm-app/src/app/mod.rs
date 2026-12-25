@@ -230,6 +230,12 @@ impl App {
         start: &Start,
     ) -> Result<Self> {
         let session = Session::load(&start.data);
+        let began = Instant::now();
+        let lap = |what: &str| {
+            if tracing() {
+                eprintln!("start: {what} at {:.0} ms", began.elapsed().as_secs_f64() * 1000.0);
+            }
+        };
 
         let mut attributes = crate::window::attributes("PhotoMagic")
             .with_inner_size(LogicalSize::new(1280.0, 780.0))
@@ -245,12 +251,14 @@ impl App {
         // Stay hidden until the first frame is ready, to avoid a flash.
         attributes = attributes.with_visible(false);
         let window = Arc::new(event_loop.create_window(attributes)?);
+        lap("window");
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(event_loop.owned_display_handle()),
         ));
         let surface = instance.create_surface(window.clone())?;
         let gpu = Gpu::new(instance, Some(&surface))?;
+        lap("graphics card");
         let capabilities = surface.get_capabilities(&gpu.adapter);
         let (format, color_space, display) =
             choose_surface(&capabilities).context("the window has no usable colour format")?;
@@ -268,21 +276,25 @@ impl App {
             view_formats: Vec::new(),
         };
         surface.configure(&gpu.device, &config);
+        lap("surface");
         if tracing() {
             eprintln!("window: {format:?}, {color_space:?}");
         }
 
         let ui_window = UiWindow::new(window.clone(), &gpu)?;
+        lap("interface window");
         slint::platform::set_platform(Box::new(UiPlatform::new(ui_window.clone())))
             .ok()
             .context("the interface was started twice")?;
         let ui = ui::App::new()?;
         ui.show()?;
+        lap("interface");
 
         let profiles = Arc::new(ProfileLibrary::open(start.data.join("profiles")));
         let presets = PresetLibrary::open(start.data.join("presets"));
         let keymap = Keymap::load(&start.data.join("shortcuts.json"));
         let develop = Arc::new(Develop::new(&gpu, profiles.clone()));
+        lap("profiles, presets, keys, develop");
         let (queue, results): (Sender<Message>, _) = channel();
         let send: Arc<dyn Fn(Message) + Send + Sync> = Arc::new({
             let proxy = proxy.clone();
@@ -296,6 +308,7 @@ impl App {
             move |problem| send(Message::Problem(problem))
         })?;
         let catalog = Rc::new(catalog);
+        lap("catalogue");
         let folder = cache_folder(&start.data);
         let cache = Arc::new(PreviewCache::open(&folder).context("the previews are unusable")?);
         // Not with the caches, which the system or the user may empty: these
@@ -321,6 +334,7 @@ impl App {
             move |written| send(Message::Sidecars(written))
         });
         let reader = catalog.edits()?;
+        lap("previews, loader, helpers");
         let writer = Rc::downgrade(&catalog);
         let read_edit = Box::new(move |id| {
             let found = reader.read(id)?;
@@ -334,6 +348,7 @@ impl App {
             Ok(found)
         });
         let menu = MenuBar::install(proxy, &keymap)?;
+        lap("menu");
         let mut model = Model::new(presets, profiles, keymap, library, read_edit);
         model.chart = start.chart;
         session.restore(&mut model);
@@ -350,6 +365,7 @@ impl App {
 
         let app_panels = Panels::new(&ui);
         shelf::connect(&ui, &model, &app_panels.shelf);
+        lap("model and panels");
         let mut app = Self {
             presenter: Presenter::new(&gpu, format, display),
             ordinary: (format, color_space),
@@ -424,7 +440,9 @@ impl App {
             ui_window,
         };
         app.look_for_models();
+        lap("app");
         app.start(start.path.as_deref(), &session);
+        lap("started");
         let info = app.gpu.adapter.get_info();
         crash::drawn_by(format!("{} with {:?} {}", info.name, info.backend, info.driver_info));
         // Kept until it has been seen, unless there is worse news.
@@ -439,6 +457,7 @@ impl App {
         }
         app.draw()?;
         app.window.set_visible(true);
+        lap("first frame");
         Ok(app)
     }
 }
