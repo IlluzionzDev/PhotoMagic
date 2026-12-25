@@ -4,17 +4,27 @@ A fast, cross-platform RAW photo editor and library, written in Rust with GPU re
 
 **Status: usable as an everyday editor.** You can import and organise RAW photos, JPEGs, PNGs and TIFFs, find and rate them, edit them with every global adjustment you would expect, change only parts of them with masks, remove spots and larger things, take out noise, blur the background, build and import presets, merge exposures and panoramas, and export in eight formats that match the screen. Everything saves itself. See [the plan](docs/PLAN.md) for what comes next.
 
-## Run it
+## Install it
 
-You need [Rust](https://rustup.rs) 1.95 or newer.
+There are no downloads yet. With [Rust](https://rustup.rs) 1.95 or newer, one command makes a package for your system in `target/packages`:
+
+```sh
+cargo run --release -p pm-pack
+```
+
+[INSTALL.md](docs/INSTALL.md) explains how to install, update and uninstall it on macOS, Windows and Linux. To try PhotoMagic without installing it:
 
 ```sh
 cargo run --release -p pm-app
 ```
 
+So far it is well tested on macOS only. See [what was tried where](docs/PHASE7.md#where-it-was-tried).
+
+## First steps
+
 Press Cmd+O to open a folder, or drop one onto the window. Its photos join the library and stay where they are. To copy photos from a card, press Cmd+Shift+I. Next time it reopens where you left off.
 
-Press Cmd+Shift+P to find any command, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
+Press F1 for help, and Cmd+Shift+P to find any command, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
 
 | Key | Action |
 |---|---|
@@ -56,6 +66,9 @@ Press Cmd+Shift+P to find any command, slider, preset or profile by typing part 
 | Cmd+Shift+R | Reset all edits |
 | Tab / Shift+Tab | Hide the side panels / everything but the photo |
 | F | Full screen |
+| F11 | Second window, for another display |
+| Cmd+Option+= / Cmd+Option+- | Larger / smaller interface |
+| F7 | Reach every control with Tab |
 | Cmd+Shift+E | Export |
 | Cmd+Option+Shift+E | Export this photo with the last settings |
 | Cmd+E | Edit in another app |

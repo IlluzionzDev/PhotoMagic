@@ -69,6 +69,6 @@ You need [Rust](https://rustup.rs) 1.95 or newer and a C compiler: Xcode's comma
 cargo run --release -p pm-pack
 ```
 
-This builds the app and puts the package for your system in `target/packages`. To try PhotoMagic without a package, use `cargo run --release -p pm-app`.
+This builds the app and puts the package for your system in `target/packages`. It takes about 5 GB of memory. If the build is stopped for lack of it, set `CARGO_BUILD_JOBS=1`. To try PhotoMagic without a package, use `cargo run --release -p pm-app`.
 
 To let your copy look for new versions on GitHub, set `repository` in `Cargo.toml` to its address first.

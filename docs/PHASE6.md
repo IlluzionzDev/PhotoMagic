@@ -4,7 +4,7 @@ Measured 25 December 2026 on a MacBook with an M1 and 16 GB, while other program
 
 **The goal is met on the Mac:** every AI tool works with the network blocked once its model is there, and works on the processor alone. On Windows and Linux the code has only been checked by the compiler.
 
-**To decide before a release:** the model behind subject masks was trained on pictures that may only be used for research and teaching. See [licences](#models-and-licences).
+**Since Phase 7** the model behind subject masks is another one. See [licences](#models-and-licences).
 
 ## What works
 
