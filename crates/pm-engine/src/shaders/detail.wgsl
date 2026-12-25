@@ -33,6 +33,7 @@ struct Params {
     cfa: vec4u,     // colour at each 2x2 position: 0 red, 1 green, 2 blue
     size: vec4u,
     clean: vec4f,   // how much of the samples without noise to use
+    full: vec4f,    // where each kind of pixel is full, in parts of white
 }
 struct Strip { top: i32, height: i32 }
 
@@ -63,11 +64,11 @@ struct Kind { black: f32, gain: f32, least: f32, most: f32 }
 fn kind_at(c: vec2i) -> Kind {
     let i = (c.y & 1) * 2 + (c.x & 1);
     let balance = p.wb[p.cfa[i]];
-    return Kind(p.black[i], p.scale[i] * balance, -0.05 * balance, balance);
+    return Kind(p.black[i], p.scale[i] * balance, -0.05 * balance, p.full[i] * balance);
 }
 
-/// A white-balanced reading: 0 is black, and the white balance is as much as
-/// the sensor can hold.
+/// A white-balanced reading: 0 is black, and `most` is as much as this kind of
+/// pixel can hold, which the photo itself shows.
 fn light(c: vec2i, kind: Kind) -> f32 {
     let q = mirror(c);
     var value = f32(textureLoad(raw, q, 0).r);
@@ -282,10 +283,14 @@ fn colours(@builtin(global_invocation_id) index: vec3u) {
     let other_rows = max(max(above.zw, below.zw),
         select(vec2f(max(above_next.z, below_next.z), none),
             vec2f(none, max(above_next.w, below_next.w)), on_green));
-    // Red or blue in this row is the pixel's own colour, or the one beside it.
-    let here = select(colour, select(2u, 0u, red_beside), on_green);
-    let saturation = max(max(own_row.x / p.wb[here], other_rows.x / p.wb[2u - here]),
-        max(own_row.y, other_rows.y) / p.wb.g);
+    // The four kinds of pixel: red or blue and green of this row, then of the
+    // rows above and below.
+    let beside = vec2i(1, 0);
+    let coloured = c + select(vec2i(0), beside, on_green);
+    let parts = vec4f(own_row.x / kind_at(coloured).most, own_row.y / kind_at(coloured + beside).most,
+        other_rows.x / kind_at(coloured + vec2i(1, 1)).most,
+        other_rows.y / kind_at(coloured + vec2i(0, 1)).most);
+    let saturation = max(max(parts.x, parts.y), max(parts.z, parts.w));
     textureStore(output, vec2i(index.xy) + vec2i(0, strip.top),
         vec4f(max(rgb, vec3f(-0.05)), smoothstep(0.9, 0.99, saturation)));
 }

@@ -212,11 +212,14 @@ pub fn decode(bytes: &[u8]) -> Result<RawPhoto> {
         most if most > 0 => most as f32,
         _ => levels.maximum as f32,
     };
+    let (black, white) = (std::array::from_fn(black), std::array::from_fn(white));
+    let full = crate::full::measure(&samples, width, black, white);
     let mosaic = Mosaic {
         samples,
         cfa: std::array::from_fn(|i| [0, 1, 2, 1][colour(i)]),
-        black: std::array::from_fn(black),
-        white: std::array::from_fn(white),
+        black,
+        white,
+        full,
     };
 
     let gains = levels.cam_mul;

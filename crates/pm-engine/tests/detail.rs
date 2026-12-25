@@ -2,7 +2,8 @@
 
 mod common;
 
-use common::{SIZE, photo_of, samples, studio};
+use common::{GAINS, SIZE, photo_of, samples, studio};
+use pm_raw::Pixels;
 
 /// Fine detail in every colour, with hard edges.
 fn busy(x: u32, y: u32) -> [f32; 3] {
@@ -74,6 +75,41 @@ fn a_sensor_of_odd_width_is_filled_to_its_edge() {
             for c in 0..3 {
                 let (a, b) = (a[c].to_f32(), b[c].to_f32());
                 assert!((a - b).abs() < 0.12 && b.is_finite(), "{a} and {b} at {x}, {y}");
+            }
+        }
+    }
+}
+
+/// A grey that grows from black on the left to one and a half times white.
+fn ramp(white: f32, full: f32) -> pm_raw::RawPhoto {
+    let mut raw = photo_of(|x, _| GAINS.map(|gain| gain * x as f32 / SIZE.0 as f32), 0);
+    let Pixels::Mosaic(mosaic) = &mut raw.pixels else { unreachable!("it is a mosaic") };
+    (mosaic.white, mosaic.full) = ([512.0 + white * 10000.0; 4], [512.0 + full * 10000.0; 4]);
+    for sample in &mut mosaic.samples {
+        *sample = (*sample).min(mosaic.full[0] as u16);
+    }
+    raw
+}
+
+#[test]
+fn light_is_kept_up_to_where_the_sensor_is_full_and_marked_from_there() {
+    let Some(studio) = studio() else { return };
+    // Full well above what the file calls white, and a little below it.
+    for full in [1.35, 0.8] {
+        let light = studio.stills.develop.light(&ramp(1.0, full)).unwrap();
+        for x in (20..SIZE.0 - 20).step_by(7) {
+            let [r, g, b, marked] = light[(200 * SIZE.0 + x) as usize].map(|v| v.to_f32());
+            // As many times white as the sensor read there.
+            let read = 1.5 * x as f32 / SIZE.0 as f32;
+            let want = read.min(full);
+            for have in [r, g, b] {
+                assert!((have - want).abs() < 0.012, "{have} for {want} at {x}, full at {full}");
+            }
+            // The pixels beside it count too, and they differ by a hair.
+            if read < 0.89 * full {
+                assert_eq!(marked, 0.0, "at {x}, full at {full}");
+            } else if read > full {
+                assert_eq!(marked, 1.0, "at {x}, full at {full}");
             }
         }
     }

@@ -32,6 +32,8 @@ pub(crate) struct DemosaicParams {
     size: [u32; 4],
     /// How much of the samples without noise to use.
     pub clean: [f32; 4],
+    /// Where each kind of pixel is full, in parts of white.
+    full: [f32; 4],
 }
 
 #[repr(C)]
@@ -333,14 +335,16 @@ impl Develop {
         };
         let mut mosaic = None;
         let (format, bytes, params): (_, &[u8], _) = match &raw.pixels {
-            Pixels::Mosaic(Mosaic { samples, cfa, black, white }) => {
+            Pixels::Mosaic(Mosaic { samples, cfa, black, white, full }) => {
+                let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (white[i] - black[i]).max(1.0));
                 let params = mosaic.insert(DemosaicParams {
                     black: *black,
-                    scale: std::array::from_fn(|i| 1.0 / (white[i] - black[i]).max(1.0)),
+                    scale,
                     wb,
                     cfa: *cfa,
                     size,
                     clean: [0.0; 4],
+                    full: std::array::from_fn(|i| ((full[i] - black[i]) * scale[i]).max(0.1)),
                 });
                 (Format::R16Uint, bytemuck::cast_slice(samples), gpu.uniform(params))
             }

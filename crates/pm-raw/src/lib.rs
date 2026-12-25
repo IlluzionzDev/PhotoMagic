@@ -5,11 +5,13 @@
 
 mod cr3;
 mod dng;
+pub mod full;
 #[cfg(feature = "libraw")]
 mod libraw;
 mod picture;
 pub mod sample;
 mod strips;
+pub mod stuck;
 mod tiff;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -67,8 +69,12 @@ pub struct Mosaic {
     pub cfa: [u32; 4],
     /// Black level at each position of the 2×2 tile.
     pub black: [f32; 4],
-    /// Saturation level at each position of the 2×2 tile.
+    /// What the file says the sensor can hold at each position of the 2×2
+    /// tile: the number that white is.
     pub white: [f32; 4],
+    /// Where the pixels at each position stop counting, which the photo itself
+    /// shows: see [`full`]. Often more than `white`, now and then less.
+    pub full: [f32; 4],
 }
 
 /// Encoded like sRGB, with its colours or those of Display P3.
@@ -289,14 +295,23 @@ impl PhotoFile {
         }
     }
 
+    /// The photo, with the stuck pixels of its sensor mended: see [`stuck`].
     pub fn decode(&self) -> Result<RawPhoto> {
-        self.decode_by(true)
+        self.decode_by(true).map(mended)
     }
 
     /// The same, with every sample decoded by rawler. Slower: for checking the
     /// quick decoder against.
     pub fn decode_carefully(&self) -> Result<RawPhoto> {
-        self.decode_by(false)
+        self.decode_by(false).map(mended)
+    }
+
+    /// The pixels that [`Self::decode`] mends, and what it puts there.
+    pub fn stuck_pixels(&self) -> Result<Vec<stuck::Stuck>> {
+        let photo = self.decode_by(true)?;
+        let found =
+            photo.mosaic().map(|mosaic| stuck::find(mosaic, photo.width as usize, photo.wb));
+        Ok(found.unwrap_or_default())
     }
 
     /// Whether the samples of this file are decoded the quick way.
@@ -321,6 +336,14 @@ impl PhotoFile {
             Inside::Other(source, _) => libraw::decode(source.buf()),
         }
     }
+}
+
+fn mended(mut photo: RawPhoto) -> RawPhoto {
+    let (width, wb) = (photo.width as usize, photo.wb);
+    if let Pixels::Mosaic(mosaic) = &mut photo.pixels {
+        stuck::mend(mosaic, width, wb);
+    }
+    photo
 }
 
 fn is_tiff(path: &Path) -> bool {
@@ -640,7 +663,8 @@ fn mosaic(
         let (row, col) = position(i);
         colours.color_at(y + row, x + col).min(2) as u32
     });
-    Ok(Mosaic { samples, cfa, black, white })
+    let full = full::measure(&samples, width, black, white);
+    Ok(Mosaic { samples, cfa, black, white, full })
 }
 
 /// Reads a photo that already has every colour everywhere, such as a merged one.

@@ -1,5 +1,6 @@
 //! PhotoMagic without a window. Run `pm` on its own for the list of commands.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,6 +68,8 @@ pm check decoder <raw>...           confirm that the quick decoder reads what ra
 pm check demosaic <raw>...          how well missing colours are filled in: each photo is made
                                     smaller, laid out as a sensor sees it and filled in again
     --dump <folder>                 also write what was compared, to try other ways with
+pm check pixels <raw>...            which pixels are mended as stuck, and which of them in many
+                                    photos: those are the sensor's own
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed
 pm bench stages <raw>               how long each step of a frame takes on the graphics card
 pm bench detail <raw>               how long each step of filling in full resolution takes
@@ -96,6 +99,7 @@ fn main() -> Result<()> {
         ["assess", _, ..] => assess(&paths(1)),
         ["check", "decoder", _, ..] => check_decoder(&paths(2)),
         ["check", "demosaic", _, ..] => check_demosaic(&args[2..]),
+        ["check", "pixels", _, ..] => check_pixels(&paths(2)),
         ["check", _, ..] => check(&paths(1)),
         ["bench", section @ ("open" | "sliders" | "masks" | "grid" | "export" | "all"), _, ..] => {
             bench(section, &paths(2))
@@ -866,6 +870,52 @@ fn closeness(trial: &Trial, filled: &[[f16; 4]]) -> [f64; 4] {
     colours.sort_by(f32::total_cmp);
     let rare = colours[colours.len() * 99 / 100] as f64 * 255.0;
     [decibels(all), decibels(light), decibels(colour), rare]
+}
+
+/// Which pixels of the sensor are mended as stuck in each photo, and which of
+/// them in many: those are the sensor's, the rest are chance.
+fn check_pixels(files: &[PathBuf]) -> Result<()> {
+    let mut seen: HashMap<(u32, u32), usize> = HashMap::new();
+    let (mut all, mut read) = (0, 0);
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let started = Instant::now();
+        let found = match PhotoFile::open(file).and_then(|photo| photo.stuck_pixels()) {
+            Ok(found) => found,
+            Err(e) => {
+                println!("{name}: {e:#}");
+                continue;
+            }
+        };
+        let took = started.elapsed().as_secs_f64() * 1000.0;
+        println!("{name}: {} mended   (found with decoding in {took:.0} ms)", found.len());
+        if files.len() == 1 {
+            for stuck in &found {
+                println!(
+                    "  {:>5}, {:<5}  {} became {}",
+                    stuck.x, stuck.y, stuck.was, stuck.instead
+                );
+            }
+        }
+        for stuck in &found {
+            *seen.entry((stuck.x, stuck.y)).or_default() += 1;
+        }
+        all += found.len();
+        read += 1;
+    }
+    if read < 2 {
+        return Ok(());
+    }
+    let mut often: Vec<_> = seen.iter().filter(|(_, times)| **times * 10 >= read).collect();
+    often.sort_by_key(|(place, times)| (std::cmp::Reverse(**times), **place));
+    let theirs: usize = often.iter().map(|(_, times)| **times).sum();
+    println!("\n{read} photos, {:.1} pixels mended in each on average", all as f64 / read as f64);
+    println!("{} places in a tenth of the photos or more:", often.len());
+    for ((x, y), times) in often.iter().take(40) {
+        println!("  {x:>5}, {y:<5}  in {times}");
+    }
+    println!("{:.1} in each photo are at other places", (all - theirs) as f64 / read as f64);
+    Ok(())
 }
 
 fn check_demosaic(args: &[String]) -> Result<()> {

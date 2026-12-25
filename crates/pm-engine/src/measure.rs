@@ -408,7 +408,7 @@ mod tests {
             let samples = (0..width * height).map(|_| roll()).collect();
             let (black, white) =
                 ([510.0, 512.0, 513.5, 511.0], [16383.0, 16000.0, 16383.0, 15800.0]);
-            photo.pixels = Pixels::Mosaic(Mosaic { samples, cfa, black, white });
+            photo.pixels = Pixels::Mosaic(Mosaic { samples, cfa, black, white, full: white });
             let mosaic = photo.mosaic().expect("it was put there just now");
             let block = (width.max(height).div_ceil(SMALL)).next_multiple_of(2).max(2);
             let (plain, quick) =
@@ -445,6 +445,7 @@ mod tests {
                 cfa: [0, 1, 1, 2],
                 black: [512.0; 4],
                 white: [15512.0; 4],
+                full: [15512.0; 4],
             }),
             wb: [1.0; 3],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],

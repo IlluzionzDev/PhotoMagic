@@ -54,6 +54,14 @@ struct Header {
     /// Set for photos that are not a mosaic, which take a single JPEG in colour.
     #[serde(default)]
     colour: Option<Colour>,
+    /// How many times what the file calls white each kind of pixel holds when
+    /// it is full. The planes are stored as parts of that.
+    #[serde(default = "as_white")]
+    full: [f32; 4],
+}
+
+fn as_white() -> [f32; 4] {
+    [1.0; 4]
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -236,8 +244,8 @@ fn pack(raw: &RawPhoto) -> Result<Vec<u8>> {
         let (row, column) = (position / 2, position % 2);
         let (across, down) =
             (weights(from_width, width, column), weights(from_height, height, row));
-        let (black, white) = (mosaic.black[position], mosaic.white[position]);
-        let level = 1.0 / (white - black).max(1.0);
+        let (black, full) = (mosaic.black[position], mosaic.full[position]);
+        let level = 1.0 / (full - black).max(1.0);
         let mut narrow = vec![0f32; width * from_height];
         narrow.par_chunks_exact_mut(width).enumerate().for_each(|(y, out)| {
             let line = &mosaic.samples[(y * 2 + row) * stride..][..stride];
@@ -273,6 +281,9 @@ fn pack(raw: &RawPhoto) -> Result<Vec<u8>> {
         width: width as u32 * 2,
         height: height as u32 * 2,
         cfa: mosaic.cfa,
+        full: std::array::from_fn(|i| {
+            (mosaic.full[i] - mosaic.black[i]) / (mosaic.white[i] - mosaic.black[i]).max(1.0)
+        }),
         reduced: raw.reduced * raw.width as f32 / (width * 2) as f32,
         planes: std::array::from_fn(|i| planes[i].len()),
         ..Header::of(raw)
@@ -302,6 +313,7 @@ impl Header {
             model: info.capture.model,
             planes: [0; 4],
             colour: None,
+            full: as_white(),
         }
     }
 }
@@ -354,8 +366,9 @@ fn unpack(bytes: &[u8]) -> Result<RawPhoto> {
             *out = levels[usize::from(code)];
         }
     });
-    let (black, white) = ([BLACK; 4], [BLACK + SCALE; 4]);
-    let pixels = Pixels::Mosaic(Mosaic { samples, cfa: header.cfa, black, white });
+    let white = header.full.map(|full| BLACK + SCALE / full.clamp(0.25, 8.0));
+    let (black, full) = ([BLACK; 4], [BLACK + SCALE; 4]);
+    let pixels = Pixels::Mosaic(Mosaic { samples, cfa: header.cfa, black, white, full });
     Ok(header.photo(pixels))
 }
 
@@ -405,12 +418,39 @@ mod tests {
                 cfa: [0, 1, 1, 2],
                 black: [512.0; 4],
                 white: [15_512.0; 4],
+                full: [15_512.0; 4],
             }),
             wb: [2.0, 1.0, 1.5],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             quarter_turns: 1,
             reduced: 1.0,
             info: PhotoInfo { iso: Some(400), ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn a_smaller_copy_keeps_light_beyond_white() {
+        // The sensor holds a third more than the file calls white.
+        let mut raw = photo(1600, 1200);
+        let Pixels::Mosaic(mosaic) = &mut raw.pixels else { unreachable!("it is a mosaic") };
+        mosaic.white = [11_762.0; 4];
+        let copy = smart_copy(&raw).unwrap();
+        let small = copy.mosaic().unwrap();
+        let (width, part) = (copy.width as usize, |m: &Mosaic, i: usize| {
+            (m.full[i] - m.black[i]) / (m.white[i] - m.black[i])
+        });
+        for position in 0..4 {
+            assert!((part(small, position) - 15_000.0 / 11_250.0).abs() < 1e-3);
+            for x in [100usize, 800, 1400, 1500] {
+                let (x, y) = (x + position % 2, 600 + position / 2);
+                let read = |m: &Mosaic, at: usize, i: usize| {
+                    (f32::from(m.samples[at]) - m.black[i]) / (m.white[i] - m.black[i])
+                };
+                let have = read(small, y * width + x, position);
+                let colour = [1.0, 0.8, 0.8, 0.5][position];
+                let want = (x as f32 + 0.5) / 1600.0 * colour * 15_000.0 / 11_250.0;
+                assert!((have - want).abs() < 0.016, "{position} at {x}: {have} not {want}");
+            }
         }
     }
 

@@ -10,6 +10,7 @@ struct Params {
     cfa: vec4u,     // colour at each 2x2 position: 0 red, 1 green, 2 blue
     size: vec4u,
     clean: vec4f,   // how much of the samples without noise to use
+    full: vec4f,    // where each kind of pixel is full, in parts of white
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -28,6 +29,8 @@ fn tile(c: vec2i) -> u32 {
     return u32((c.y & 1) * 2 + (c.x & 1));
 }
 
+// A reading, where 1 is white. A sensor often measures beyond that: as far as
+// the photo itself shows that it does.
 fn level(c: vec2i) -> f32 {
     let q = mirror(c);
     let i = tile(q);
@@ -35,7 +38,7 @@ fn level(c: vec2i) -> f32 {
     if p.clean.x > 0.0 {
         value = mix(value, f32(textureLoad(clean, q, 0).r), p.clean.x);
     }
-    return clamp((value - p.black[i]) * p.scale[i], -0.05, 1.0);
+    return clamp((value - p.black[i]) * p.scale[i], -0.05, p.full[i]);
 }
 
 // Alpha records how close the sensor came to saturating, because a clipped
@@ -52,7 +55,7 @@ fn half(@builtin(global_invocation_id) id: vec3u) {
     var saturation = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let value = level(vec2i(id.xy * 2u + vec2u(i & 1u, i >> 1u)));
-        saturation = max(saturation, value);
+        saturation = max(saturation, value / p.full[i]);
         sum[p.cfa[i]] += value;
         count[p.cfa[i]] += 1.0;
     }

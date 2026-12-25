@@ -35,7 +35,13 @@ pub fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> Raw
     RawPhoto {
         width: SIZE.0,
         height: SIZE.1,
-        pixels: Pixels::Mosaic(Mosaic { samples, cfa, black: [512.0; 4], white: [15512.0; 4] }),
+        pixels: Pixels::Mosaic(Mosaic {
+            samples,
+            cfa,
+            black: [512.0; 4],
+            white: [15512.0; 4],
+            full: [15512.0; 4],
+        }),
         wb: GAINS,
         xyz_to_cam: [
             [0.8532, -0.0701, -0.1167],
