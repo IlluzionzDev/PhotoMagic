@@ -245,13 +245,25 @@ fn plain(bits: &mut Bits, bytes: &[u8], last: bool) {
     }
 }
 
+/// Deflate, with all of the window, made the quickest way.
+const HEAD: [u8; 2] = [0x78, 0x01];
+
+/// Never more than the bytes as they are, with what goes around them.
+fn at_most(bytes: &[u8]) -> usize {
+    bytes.len() + bytes.len().div_ceil(PLAIN).max(1) * 5 + 64
+}
+
+/// The sum that a zlib stream ends on.
+fn sum_of(bytes: &[u8]) -> u32 {
+    let mut sum = simd_adler32::Adler32::new();
+    sum.write(bytes);
+    sum.finish()
+}
+
 /// A zlib stream that every reader unpacks to these bytes.
 pub(super) fn zlib(bytes: &[u8]) -> Vec<u8> {
-    // Never more than the bytes as they are, with what goes around them.
-    let most = bytes.len() + bytes.len().div_ceil(PLAIN).max(1) * 5 + 64;
-    let mut bits = Bits { out: vec![0; most], at: 2, held: 0, count: 0 };
-    // Deflate, with all of the window, made the quickest way.
-    bits.out[..2].copy_from_slice(&[0x78, 0x01]);
+    let mut bits = Bits { out: vec![0; at_most(bytes)], at: 2, held: 0, count: 0 };
+    bits.out[..2].copy_from_slice(&HEAD);
     let blocks = bytes.chunks(BLOCK);
     let count = blocks.len();
     for (i, piece) in blocks.enumerate() {
@@ -262,12 +274,58 @@ pub(super) fn zlib(bytes: &[u8]) -> Vec<u8> {
     }
     bits.fill_byte();
     bits.room(4);
-    let mut sum = simd_adler32::Adler32::new();
-    sum.write(bytes);
     let at = bits.at;
-    bits.out[at..at + 4].copy_from_slice(&sum.finish().to_be_bytes());
+    bits.out[at..at + 4].copy_from_slice(&sum_of(bytes).to_be_bytes());
     bits.out.truncate(at + 4);
     bits.out
+}
+
+/// A stretch of bytes, packed to go into a stream with others. Each can be made
+/// on a processor core of its own.
+pub(super) struct Part {
+    packed: Vec<u8>,
+    sum: u32,
+    length: usize,
+}
+
+pub(super) fn part(bytes: &[u8]) -> Part {
+    let mut bits = Bits { out: vec![0; at_most(bytes) + 5], at: 0, held: 0, count: 0 };
+    for piece in bytes.chunks(BLOCK) {
+        block(&mut bits, piece, false);
+    }
+    // A stretch of nothing fills up the last byte, so that the next part can
+    // follow as it is.
+    plain(&mut bits, &[], false);
+    bits.out.truncate(bits.at);
+    Part { packed: bits.out, sum: sum_of(bytes), length: bytes.len() }
+}
+
+/// The sum of two stretches of bytes in a row, from the sum of each.
+fn joined(first: u32, second: u32, length: usize) -> u32 {
+    const BASE: u64 = 65521;
+    let halves = |sum: u32| (u64::from(sum & 0xffff), u64::from(sum >> 16));
+    let ((a, b), (a_next, b_next)) = (halves(first), halves(second));
+    // The second began at one, and at the first's end it would have begun there.
+    let carried = (a + BASE - 1) % BASE;
+    let low = (carried + a_next) % BASE;
+    let high = (b + b_next + length as u64 % BASE * carried) % BASE;
+    (high << 16 | low) as u32
+}
+
+/// A zlib stream that every reader unpacks to the bytes of all parts in a row.
+pub(super) fn stream(parts: &[Part]) -> Vec<u8> {
+    let size: usize = parts.iter().map(|p| p.packed.len()).sum();
+    let mut out = Vec::with_capacity(size + 11);
+    out.extend(HEAD);
+    let mut sum = 1;
+    for part in parts {
+        out.extend(&part.packed);
+        sum = joined(sum, part.sum, part.length);
+    }
+    // The last stretch of all, also of nothing.
+    out.extend([1, 0, 0, 0xff, 0xff]);
+    out.extend(sum.to_be_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -333,6 +391,35 @@ mod tests {
             assert!(reader.is_done() && read == packed.len() && written == bytes.len(), "case {i}");
             assert!(out == *bytes, "case {i}");
         }
+    }
+
+    #[test]
+    fn parts_join_into_one_stream() {
+        let mut next = noise(11);
+        let random: Vec<u8> = (0..150_000).map(|_| next() as u8).collect();
+        let pieces: Vec<Vec<u8>> = vec![
+            steps(100_000, 50, 1),
+            Vec::new(),
+            vec![3],
+            random,
+            steps(BLOCK, 400, 2),
+            vec![255; 70_000],
+        ];
+        for count in 0..=pieces.len() {
+            let parts: Vec<Part> = pieces[..count].iter().map(|p| part(p)).collect();
+            let packed = stream(&parts);
+            let whole = pieces[..count].concat();
+            assert!(unpacked(&packed) == whole, "{count}");
+            // The sum at the end is that of all the bytes together.
+            assert_eq!(packed[packed.len() - 4..], sum_of(&whole).to_be_bytes(), "{count}");
+        }
+        assert_eq!(joined(sum_of(b"left "), sum_of(b"and right"), 9), sum_of(b"left and right"));
+        let long = vec![250u8; 1 << 20];
+        assert_eq!(joined(sum_of(&long), sum_of(&long[..70_000]), 70_000), {
+            let mut both = long.clone();
+            both.extend(&long[..70_000]);
+            sum_of(&both)
+        });
     }
 
     #[test]
