@@ -1,0 +1,85 @@
+# Makes the packages for every system when a version is tagged, and puts them in a draft
+# of a release. Nobody sees the draft until someone has tried the packages and
+# publishes it by hand. Started by hand, it only makes the packages.
+#
+# Nothing is signed: see docs/INSTALL.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos-arm64
+          - os: windows-latest
+            name: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --release --locked --workspace
+      - run: cargo run --release --locked -p pm-pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/packages/PhotoMagic-*
+          if-no-files-found: error
+
+  # In a container, so that the packages also run on the oldest system they are for.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux-x64
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t photomagic-linux packaging/linux
+      - run: |
+          mkdir build
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/build":/build photomagic-linux \
+            sh -c 'cargo test --release --locked --workspace && cargo run --release --locked -p pm-pack'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            build/target/packages/*.deb
+            build/target/packages/*.tar.xz
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag and the app name the same version
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - name: The app knows where to look for new versions
+        run: grep -qx "repository = \"https://github.com/$GITHUB_REPOSITORY\"" Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - run: cd packages && sha256sum * > SHA256SUMS.txt
+      - run: gh release create "$TAG" --draft --verify-tag --generate-notes packages/*
