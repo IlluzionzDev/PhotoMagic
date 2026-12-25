@@ -285,12 +285,39 @@ impl Models {
         report(1.0)
     }
 
-    /// Deletes what earlier versions have downloaded and this one has no use for.
+    /// The folder for what a graphics chip makes of a model, for inputs of these
+    /// sizes. Another version of the model gets another one, as the chip itself
+    /// cannot tell them apart.
+    pub(crate) fn prepared(&self, skill: Skill, file: &str, sizes: &[(&str, i64)]) -> PathBuf {
+        let version = skill.model().files.iter().find(|f| f.name == file).map(prepared);
+        let sizes: String = sizes.iter().map(|(_, size)| format!("-{size}")).collect();
+        let version = version.unwrap_or_else(|| "prepared-unknown".into());
+        self.path(skill, &format!("{version}{sizes}"))
+    }
+
+    /// The folders that a graphics chip has filled for a model, also those of
+    /// versions that are gone.
+    fn all_prepared(&self, skill: Skill) -> impl Iterator<Item = (PathBuf, String)> {
+        let folders = std::fs::read_dir(self.folder.join(skill.folder())).into_iter().flatten();
+        let named = folders.flatten().map(|f| (f.path(), f.file_name().to_string_lossy().into()));
+        named.filter(|(_, name): &(_, String)| name == "prepared" || name.starts_with("prepared-"))
+    }
+
+    /// Deletes what earlier versions have downloaded or made and this one has no
+    /// use for.
     pub fn tidy(&self) {
         let folder = self.folder.join("subject");
         let _ = std::fs::remove_file(folder.join("isnet.onnx"));
         // Only if there is nothing else in it.
         let _ = std::fs::remove_dir(folder);
+        for model in ALL.iter() {
+            let current: Vec<String> = model.files.iter().map(prepared).collect();
+            for (path, name) in self.all_prepared(model.skill) {
+                if !current.iter().any(|c| name.starts_with(&format!("{c}-"))) {
+                    let _ = std::fs::remove_dir_all(path);
+                }
+            }
+        }
     }
 
     pub fn delete(&self, skill: Skill) -> Result<()> {
@@ -305,8 +332,16 @@ impl Models {
                 }
             }
         }
+        for (path, _) in self.all_prepared(skill) {
+            let _ = std::fs::remove_dir_all(path);
+        }
         Ok(())
     }
+}
+
+/// How the folders begin that hold what a graphics chip made of this file.
+fn prepared(file: &File) -> String {
+    format!("prepared-{}", &file.sha256[..12])
 }
 
 #[cfg(test)]
@@ -327,6 +362,35 @@ mod tests {
             assert_eq!(model.skill.model().title, model.title);
             assert_eq!(Skill::named(model.skill.folder()), Some(model.skill));
         }
+    }
+
+    #[test]
+    fn what_a_chip_made_of_a_model_goes_with_it() {
+        let scratch = crate::scratch::Folder::new("prepared");
+        let models = Models::new(scratch.0.clone());
+        let wide = models.prepared(Skill::Cull, "faces.onnx", &[("height", 864), ("width", 1280)]);
+        let tall = models.prepared(Skill::Cull, "faces.onnx", &[("height", 1280), ("width", 864)]);
+        // Each size has a folder of its own, as has each model.
+        assert_ne!(wide, tall);
+        assert_ne!(
+            wide,
+            models.prepared(Skill::Cull, "eyes.onnx", &[("height", 864), ("width", 1280)])
+        );
+        let folder = scratch.0.join("cull");
+        assert_eq!(wide.parent(), Some(&*folder));
+        // Of an earlier version of the app, of a model that has changed since,
+        // and something that is none of our business.
+        let (old, older) = (folder.join("prepared"), folder.join("prepared-0123456789ab-864-1280"));
+        let other = folder.join("prepared by me");
+        for path in [&wide, &tall, &old, &older, &other] {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join("model"), "compiled").unwrap();
+        }
+        models.tidy();
+        assert!(wide.exists() && tall.exists() && other.exists());
+        assert!(!old.exists() && !older.exists());
+        models.delete(Skill::Cull).unwrap();
+        assert!(!wide.exists() && !tall.exists() && other.exists());
     }
 
     #[test]

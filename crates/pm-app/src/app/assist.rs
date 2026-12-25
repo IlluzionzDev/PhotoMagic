@@ -27,6 +27,8 @@ pub(super) struct Assist {
     asked: [Option<Asked>; 2],
     /// The photo whose missing models were mentioned last, and which ones.
     told: Option<(PhotoId, Vec<Skill>)>,
+    /// What was got ready last, for the tool in hand.
+    ready: Option<(Skill, FileId)>,
     /// How far the photo is that is being exported.
     pub export: f32,
     /// The list of models is open.
@@ -140,7 +142,14 @@ impl App {
         let current = in_view.first().map(|(id, _)| *id);
         let is_asking = model.dialog.is_some();
         let changed = model.ai.missing != missing;
+        let at_hand = model.skill_at_hand().zip(in_view.first().map(|(_, file)| *file));
         drop(model);
+
+        // Not for a photo that is still loading: the next look finds it.
+        if self.assist.ready != at_hand {
+            let ready = at_hand.filter(|(skill, file)| self.get_ready(*skill, *file).is_some());
+            self.assist.ready = ready.or(self.assist.ready.filter(|_| at_hand.is_some()));
+        }
 
         for (side, wanted) in wanted.into_iter().enumerate() {
             let same = match (&self.assist.asked[side], &wanted) {
@@ -174,6 +183,14 @@ impl App {
                 (status.offer, status.until) = (Some(Offer::GetModel), None);
             }
         }
+    }
+
+    /// Has a helper prepare what a tool is about to need of a photo.
+    fn get_ready(&self, skill: Skill, file: FileId) -> Option<()> {
+        let content = self.model.borrow().library.file(file)?.facts.content;
+        let photo = self.entries.get(&file)?.photo.as_ref()?.share();
+        self.helpers.get_ready(skill, content, photo);
+        Some(())
     }
 
     fn ask(&self, file: FileId, need: Need) -> Option<Asked> {

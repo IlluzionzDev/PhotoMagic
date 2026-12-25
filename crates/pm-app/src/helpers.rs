@@ -102,8 +102,45 @@ impl Slot {
     }
 }
 
+/// What to get ready for the tool in hand. Something newer takes its place.
+#[derive(Default)]
+struct Ahead {
+    next: Mutex<Option<(Skill, ContentId, Photo)>>,
+    changed: Condvar,
+}
+
+impl Ahead {
+    /// Waits for the next thing to get ready. If nothing comes for as long as
+    /// what was got ready last is kept waiting, `idle` is called once.
+    fn next(&self, idle: impl Fn()) -> (Skill, ContentId, Photo) {
+        let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rested = false;
+        loop {
+            if let Some(job) = next.take() {
+                return job;
+            }
+            next = if rested {
+                self.changed.wait(next).unwrap_or_else(PoisonError::into_inner)
+            } else {
+                let patience = Assistant::PATIENCE + Duration::from_secs(1);
+                let (next, late) = self
+                    .changed
+                    .wait_timeout(next, patience)
+                    .unwrap_or_else(PoisonError::into_inner);
+                rested = late.timed_out() && next.is_none();
+                drop(next);
+                if rested {
+                    idle();
+                }
+                self.next.lock().unwrap_or_else(PoisonError::into_inner)
+            };
+        }
+    }
+}
+
 pub struct Helpers {
     pub assistant: Arc<Assistant>,
+    ahead: Arc<Ahead>,
     slots: [Arc<Slot>; 2],
     downloads: Vec<(Skill, Arc<AtomicBool>)>,
     send: Send,
@@ -140,7 +177,29 @@ impl Helpers {
             let thread = std::thread::Builder::new().name(name.into());
             thread.spawn(work).expect("a thread could not be started");
         }
-        Self { assistant, slots, downloads: Vec::new(), send }
+        let ahead = Arc::new(Ahead::default());
+        let (waiting, helper, develop) = (ahead.clone(), assistant.clone(), develop.clone());
+        let work = move || {
+            loop {
+                // If nobody came for what was got ready, its memory is given back.
+                let (skill, content, photo) = waiting.next(|| helper.tidy());
+                let ready = || helper.get_ready(&develop, &content.0, &photo, skill);
+                // Nobody hears of it if this does not work: the tool itself
+                // tries again and says why.
+                let _ = crate::crash::guard(ready);
+            }
+        };
+        let thread = std::thread::Builder::new().name("getting ready".into());
+        thread.spawn(work).expect("a thread could not be started");
+        Self { assistant, ahead, slots, downloads: Vec::new(), send }
+    }
+
+    /// Prepares what a tool is about to need of a photo, so that the first use
+    /// of the tool does not have to wait for it.
+    pub fn get_ready(&self, skill: Skill, content: ContentId, photo: Photo) {
+        let mut next = self.ahead.next.lock().unwrap_or_else(PoisonError::into_inner);
+        *next = Some((skill, content, photo));
+        self.ahead.changed.notify_all();
     }
 
     /// Replaces whatever the same thread is at. Returns the number of the request.

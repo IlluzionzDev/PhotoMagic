@@ -538,7 +538,7 @@ impl Model {
         self.commit_mask(if inside { "more of the object" } else { "less of the object" });
     }
 
-    fn is_object(&self) -> bool {
+    pub(super) fn is_object(&self) -> bool {
         matches!(self.selected_part().map(|p| &p.shape), Some(Shape::Object { .. }))
     }
 

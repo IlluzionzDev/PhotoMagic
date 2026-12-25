@@ -1560,6 +1560,38 @@ fn objects_are_clicked_or_boxed() {
 }
 
 #[test]
+fn the_tool_in_hand_tells_which_model_to_get_ready() {
+    let mut m = model();
+    assert_eq!(m.skill_at_hand(), None);
+    // Marking an object, for as long as the next press would do that.
+    press(&mut m, "Shift+C");
+    assert_eq!(m.skill_at_hand(), None, "its model is not here");
+    m.close_dialog();
+    m.ai.ready.push(Skill::Objects);
+    press(&mut m, "Shift+C");
+    assert_eq!(m.skill_at_hand(), Some(Skill::Objects));
+    press(&mut m, "Shift+C");
+    assert_eq!(m.skill_at_hand(), None, "called off");
+    // And while an object is selected, as more clicks add to it.
+    press(&mut m, "Shift+C");
+    lay_out(&mut m);
+    m.pressed(500.0, 400.0);
+    m.let_go();
+    assert_eq!(m.skill_at_hand(), Some(Skill::Objects));
+    m.toggle_masks();
+    assert_eq!(m.skill_at_hand(), None);
+
+    // Removing things, but not healing them.
+    m.ai.ready.push(Skill::Remove);
+    m.toggle_heal();
+    assert_eq!(m.skill_at_hand(), None);
+    m.set_heal_kind(SpotKind::Remove);
+    assert_eq!(m.skill_at_hand(), Some(Skill::Remove));
+    m.toggle_heal();
+    assert_eq!(m.skill_at_hand(), None);
+}
+
+#[test]
 fn things_are_removed_with_a_model() {
     let mut m = model();
     m.toggle_heal();

@@ -13,6 +13,7 @@ use rayon::prelude::*;
 use crate::net::{Net, Place, Tensor};
 use crate::{Report, Runtime, Skill};
 
+const FILE: &str = "treenet.onnx";
 /// The side of the pieces the photo is cut into.
 const TILE: usize = 512;
 /// How far neighbouring pieces overlap. They fade into each other, as the model
@@ -43,40 +44,58 @@ pub fn denoise(runtime: &Runtime, raw: &RawPhoto, report: Report<'_>) -> Result<
 
     // For drivers that fail in ways that cannot be noticed here.
     let may_use_chip = std::env::var_os("PHOTOMAGIC_NO_CHIP").is_none();
-    let open = || runtime.open(Skill::Denoise, "treenet.onnx", Place::Chip(SIZES)).ok();
-    let chip = may_use_chip.then(open).flatten();
-    let mut trusted = false;
+    // Drivers can be wrong. The processor has the last word, which it says with
+    // the first piece of the first photo.
+    let tried = runtime.chip_is_right(Skill::Denoise, FILE, Place::Chip(SIZES));
+    let open = || runtime.open(Skill::Denoise, FILE, Place::Chip(SIZES)).ok();
+    let chip = (may_use_chip && tried != Some(false)).then(open).flatten();
+    let mut trusted = tried == Some(true) || chip.is_none();
     let mut net = match chip {
         Some(net) => net,
-        None => runtime.open(Skill::Denoise, "treenet.onnx", Place::Processor)?,
+        None => runtime.open(Skill::Denoise, FILE, Place::Processor)?,
     };
     let places: Vec<[usize; 2]> =
         starts(height).flat_map(|top| starts(width).map(move |left| [left, top])).collect();
     let mut sum = vec![[0.0f32; 2]; width * height];
-    for (i, at) in places.iter().enumerate() {
-        report(i as f32 / places.len() as f32)?;
-        let input = job.piece(*at);
-        let mut output = run(&net, &input, iso);
-        if !trusted {
-            // Drivers can be wrong. The processor has the last word.
-            let slow = runtime.open(Skill::Denoise, "treenet.onnx", Place::Processor)?;
-            let right = run(&slow, &input, iso)?;
-            if !output.as_ref().is_ok_and(|output| alike(output, &right)) {
-                net = slow;
-                output = Ok(right);
+    let mut done = 0;
+    // While the model is at work on one piece, the next is cut out and the last
+    // is added to the photo.
+    std::thread::scope(|scope| -> Result<()> {
+        let (to_model, pieces) = std::sync::mpsc::sync_channel(1);
+        let (to_sum, answers) = std::sync::mpsc::sync_channel::<([usize; 2], Vec<f32>)>(1);
+        let (job, places, sum) = (&job, &places, &mut sum);
+        // Both end when nobody listens or speaks to them any more.
+        scope.spawn(move || places.iter().all(|at| to_model.send(job.piece(*at)).is_ok()));
+        scope.spawn(move || answers.iter().for_each(|(at, answer)| job.add(at, &answer, sum)));
+        for (at, input) in places.iter().zip(pieces) {
+            report(done as f32 / places.len() as f32)?;
+            let again = (!trusted).then(|| input.clone());
+            let mut output = run(&net, input, iso);
+            if let Some(input) = again {
+                let slow = runtime.open(Skill::Denoise, FILE, Place::Processor)?;
+                let right = run(&slow, input, iso)?;
+                let same = output.as_ref().is_ok_and(|output| alike(output, &right));
+                runtime.chip_was_tried(Skill::Denoise, FILE, Place::Chip(SIZES), same);
+                if !same {
+                    net = slow;
+                    output = Ok(right);
+                }
+                trusted = true;
             }
-            trusted = true;
+            to_sum.send((*at, output?)).ok().context("a piece could not be added")?;
+            done += 1;
         }
-        job.add(*at, &output?, &mut sum);
-    }
+        Ok(())
+    })?;
+    ensure!(done == places.len(), "not all of the photo was seen to");
     report(1.0)?;
     Ok(job.finish(&sum))
 }
 
-fn run(net: &std::sync::Mutex<Net>, input: &[f16], iso: f32) -> Result<Vec<f32>> {
+fn run(net: &std::sync::Mutex<Net>, input: Vec<f16>, iso: f32) -> Result<Vec<f32>> {
     let side = TILE as i64;
     let inputs = vec![
-        ("input", Tensor::half(&[1, 3, side, side], input.to_vec())),
+        ("input", Tensor::half(&[1, 3, side, side], input)),
         ("cond", Tensor::half(&[1, 1], vec![f16::from_f32(iso)])),
     ];
     let mut net = net.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

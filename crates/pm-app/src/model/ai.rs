@@ -63,6 +63,21 @@ impl Ai {
 }
 
 impl Model {
+    /// The model that the tool in hand is about to need, if it is here. There is
+    /// time to get it ready while somebody is still pointing at the photo.
+    pub fn skill_at_hand(&self) -> Option<Skill> {
+        let skill = match &self.tool {
+            Tool::Heal(_) if self.heal_kind() == SpotKind::Remove => Skill::Remove,
+            Tool::Mask(tool) if tool.making.is_some_and(|m| m.kind == ShapeKind::Object) => {
+                Skill::Objects
+            }
+            // More clicks add to the object or take away from it.
+            Tool::Mask(_) if self.is_object() => Skill::Objects,
+            _ => return None,
+        };
+        self.ai.has(skill).then_some(skill)
+    }
+
     /// Whether a model is there. If not, the user is asked for it, and `then` is
     /// done as soon as it has arrived.
     pub(super) fn has_or_ask(&mut self, skill: Skill, then: Then) -> bool {

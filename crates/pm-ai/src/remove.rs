@@ -13,6 +13,7 @@ use crate::net::{Runtime, Tensor};
 use crate::picture::{ALL, Area, scaled, scaled_plane};
 use crate::{Report, Skill};
 
+pub(crate) const FILE: &str = "lama.onnx";
 const COUNT: usize = FILL_SIDE * FILL_SIDE;
 /// How far beyond the painted edge the model may change things, in radii. Paint
 /// rarely covers all of a thing's soft edge.
@@ -66,7 +67,7 @@ pub(crate) fn fill(
         ("image", Tensor::float(&[1, 3, side, side], planes)),
         ("mask", Tensor::float(&[1, 1, side, side], mask)),
     ];
-    let answer = runtime.run(Skill::Remove, "lama.onnx", inputs, &["output"])?;
+    let answer = runtime.run(Skill::Remove, FILE, inputs, &["output"])?;
     let answer = answer.into_iter().next().context("the model gave no answer")?;
     ensure!(answer.values.len() == 3 * COUNT, "the model gave an answer of another size");
     report(0.8)?;

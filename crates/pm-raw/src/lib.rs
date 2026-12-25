@@ -168,6 +168,32 @@ impl From<DynamicImage> for Preview {
     }
 }
 
+/// The largest picture inside a file, in sRGB. It keeps the three numbers for
+/// each pixel that it was stored with: a fourth for 24 million of them takes a
+/// while to add, and whoever looks at it makes it smaller first.
+pub struct Large {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+impl From<DynamicImage> for Large {
+    fn from(image: DynamicImage) -> Self {
+        let rgb = image.into_rgb8();
+        Self { width: rgb.width(), height: rgb.height(), rgb: rgb.into_raw() }
+    }
+}
+
+impl From<Preview> for Large {
+    fn from(Preview { width, height, rgba }: Preview) -> Self {
+        use rayon::prelude::*;
+        let mut rgb = vec![0; rgba.len() / 4 * 3];
+        let pixels = rgb.par_chunks_exact_mut(3).zip(rgba.par_chunks_exact(4));
+        pixels.for_each(|(to, from)| to.copy_from_slice(&from[..3]));
+        Self { width, height, rgb }
+    }
+}
+
 /// An opened photo. Opening is cheap; decoding happens on request.
 pub struct PhotoFile(Inside);
 
@@ -224,12 +250,12 @@ impl PhotoFile {
 
     /// The largest picture inside, which shows how sharp the photo is. It takes
     /// several times longer than the preview.
-    pub fn largest_preview(&self) -> Result<Option<Preview>> {
+    pub fn largest_preview(&self) -> Result<Option<Large>> {
         match &self.0 {
             Inside::Raw(file) => file.largest_preview(),
-            Inside::Picture(picture) => guard(|| picture.preview(true)).map(Some),
+            Inside::Picture(picture) => guard(|| picture.large()).map(Some),
             #[cfg(feature = "libraw")]
-            Inside::Other(source, _) => libraw::preview(source.buf()),
+            Inside::Other(source, _) => Ok(libraw::preview(source.buf())?.map(Large::from)),
         }
     }
 
@@ -314,7 +340,7 @@ impl RawFile {
         Ok(image.map(Preview::from))
     }
 
-    fn largest_preview(&self) -> Result<Option<Preview>> {
+    fn largest_preview(&self) -> Result<Option<Large>> {
         let params = RawDecodeParams::default();
         let size = |i: &DynamicImage| i.width().max(i.height());
         // Which of them is the large one differs between makers.
@@ -328,7 +354,7 @@ impl RawFile {
                 return Ok(Some(full.into()));
             }
         }
-        Ok(preview?.map(Preview::from))
+        Ok(preview?.map(Large::from))
     }
 
     /// Clockwise quarter turns needed to show the preview upright.

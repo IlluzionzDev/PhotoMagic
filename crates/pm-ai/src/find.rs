@@ -1,6 +1,7 @@
 //! Finds things in a photo: how much of each place they cover, from 0 to 1.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use pm_edit::{Body, Find, Pick};
@@ -36,16 +37,59 @@ pub fn skills(find: &Find) -> &'static [Skill] {
 /// How much is covered at each place, in rows, and the size.
 type Found = (Vec<f32>, (usize, usize));
 
-/// What the model for objects made of the last photo. That takes a second or two,
-/// and after it each click is quick.
+/// What the model for objects made of a photo, and when.
+struct Study {
+    of: Content,
+    known: Arc<Vec<Answer>>,
+    made: Instant,
+}
+
+/// The last photo that the model for objects has studied. That takes a second or
+/// two, and after it each click is quick.
 #[derive(Default)]
-pub(crate) struct Studied(Mutex<Option<(Content, Arc<Vec<Answer>>)>>);
+pub(crate) struct Studied(Mutex<Option<Study>>);
 
 impl Studied {
-    pub fn forget(&self) {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    pub fn knows(&self, content: &Content) -> bool {
+        let last = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        last.as_ref().is_some_and(|study| study.of == *content)
+    }
+
+    /// Lets go of it, unless it was made so recently that somebody is likely
+    /// still about to click.
+    pub fn forget(&self, but_since: Duration) {
+        let mut last = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.as_ref().is_some_and(|study| study.made.elapsed() >= but_since) {
+            *last = None;
+        }
     }
 }
+
+/// What the model for objects makes of a photo, which the last one is kept of.
+pub(crate) fn study(
+    runtime: &Runtime,
+    studied: &Studied,
+    content: &Content,
+    picture: &Picture,
+) -> Result<Arc<Vec<Answer>>> {
+    // Whoever asks about the same photo meanwhile waits for this answer.
+    let mut last = studied.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(study) = last.as_ref().filter(|study| study.of == *content) {
+        return Ok(study.known.clone());
+    }
+    let side = OBJECT_SIDE as usize;
+    let input = picture.planes(ALL, (side, side), USUAL)?;
+    let input = Tensor::float(&[1, 3, side as i64, side as i64], input);
+    let inputs = vec![("pixel_values", input)];
+    let known = runtime.run(Skill::Objects, "vision_encoder.onnx", inputs, &OBJECT_LAYERS)?;
+    let known = Arc::new(known);
+    *last = Some(Study { of: *content, known: known.clone(), made: Instant::now() });
+    Ok(known)
+}
+
+/// The side of the picture that the model for objects looks at.
+const OBJECT_SIDE: f32 = 1024.0;
+const OBJECT_LAYERS: [&str; 3] = ["image_embeddings.0", "image_embeddings.1", "image_embeddings.2"];
 
 pub(crate) fn find(
     runtime: &Runtime,
@@ -495,23 +539,9 @@ fn pieces(
     area: Option<Area>,
     picks: &[Pick],
 ) -> Result<Vec<(f32, Found)>> {
-    const SIDE: f32 = 1024.0;
-    const LAYERS: [&str; 3] = ["image_embeddings.0", "image_embeddings.1", "image_embeddings.2"];
-    let mut last = studied.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let known = last.as_ref().filter(|(of, _)| of == content).map(|(_, known)| known.clone());
-    let known = match known {
-        Some(known) => known,
-        None => {
-            let input = picture.planes(ALL, (SIDE as usize, SIDE as usize), USUAL)?;
-            let input = Tensor::float(&[1, 3, SIDE as i64, SIDE as i64], input);
-            let inputs = vec![("pixel_values", input)];
-            let known = runtime.run(Skill::Objects, "vision_encoder.onnx", inputs, &LAYERS)?;
-            let known = Arc::new(known);
-            *last = Some((*content, known.clone()));
-            known
-        }
-    };
-    drop(last);
+    const SIDE: f32 = OBJECT_SIDE;
+    const LAYERS: [&str; 3] = OBJECT_LAYERS;
+    let known = study(runtime, studied, content, picture)?;
 
     // An area is given as its upper left and lower right corner.
     let corners = area.map(|[l, t, r, b]| [([l, t], 2), ([r, b], 3)]);
@@ -566,6 +596,21 @@ fn depth(runtime: &Runtime, picture: &Picture) -> Result<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_studied_is_kept_for_a_while() {
+        let studied = Studied::default();
+        let (this, other) = ([1; 16], [2; 16]);
+        assert!(!studied.knows(&this));
+        let made = Instant::now() - Duration::from_secs(10);
+        *studied.0.lock().unwrap() = Some(Study { of: this, known: Arc::default(), made });
+        assert!(studied.knows(&this) && !studied.knows(&other));
+        // Somebody may still be about to click.
+        studied.forget(Duration::from_secs(45));
+        assert!(studied.knows(&this));
+        studied.forget(Duration::from_secs(5));
+        assert!(!studied.knows(&this));
+    }
 
     #[test]
     fn only_people_count_as_people() {

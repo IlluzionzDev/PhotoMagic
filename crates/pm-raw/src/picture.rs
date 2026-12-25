@@ -182,6 +182,25 @@ impl Picture {
         Ok(Preview { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() })
     }
 
+    /// All of it in sRGB, with three numbers for each pixel.
+    pub fn large(&self) -> Result<crate::Large> {
+        let (image, profile) = self.read()?;
+        let mut rgb = over_white(image).into_rgb8();
+        if let Some(profile) = profile.filter(|p| known(p) != Some(Known::Srgb)) {
+            let transform = profile.create_transform_8bit(
+                Layout::Rgb,
+                &ColorProfile::new_srgb(),
+                Layout::Rgb,
+                TransformOptions::default(),
+            );
+            if let Ok(transform) = transform {
+                let from = rgb.clone();
+                transform.transform(&from, &mut rgb)?;
+            }
+        }
+        Ok(crate::Large { width: rgb.width(), height: rgb.height(), rgb: rgb.into_raw() })
+    }
+
     pub fn decode(&self) -> Result<RawPhoto> {
         let (image, profile) = self.read()?;
         let (width, height) = (image.width(), image.height());

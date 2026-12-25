@@ -119,6 +119,12 @@ fn removing(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().set_heal_kind(SpotKind::Remove);
     app.model.borrow_mut().row_type(Row::SpotSize.id(), "12");
     screenshot(app, folder, "104-something-to-remove")?;
+    // Nobody paints the moment the tool is in hand. The model is loaded while
+    // they aim.
+    let aiming = Instant::now();
+    while aiming.elapsed() < Duration::from_secs(5) {
+        settle(app)?;
+    }
     drag_over(app, (0.498, 0.46), (0.498, 0.60))?;
     // The next one can be painted while the first is being filled.
     drag_over(app, (0.2, 0.8), (0.3, 0.8))?;

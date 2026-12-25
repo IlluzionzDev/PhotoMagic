@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use pm_edit::Find;
 
@@ -11,6 +12,7 @@ use pm_engine::{Develop, Fill, Map, Photo, Removal};
 use pm_raw::RawPhoto;
 
 use crate::find::{self, Studied, find};
+use crate::net::IDLE;
 use crate::picture::{self, Picture};
 use crate::saved::{name, pack, pack_bytes, unpack, unpack_bytes};
 use crate::{Models, Report, Runtime, Saved, Skill, denoise, remove};
@@ -87,10 +89,46 @@ impl Assistant {
         Ok(samples)
     }
 
-    /// Lets go of all memory that is not needed right now.
+    /// Lets go of all memory that is not needed right now, or about to be.
     pub fn rest(&self) {
         self.runtime.clear();
-        self.studied.forget();
+        self.studied.forget(IDLE);
+    }
+
+    /// Lets go of what nobody has used for a while.
+    pub fn tidy(&self) {
+        self.runtime.tidy();
+        self.studied.forget(IDLE);
+    }
+
+    /// How long something that was got ready waits for whoever needs it.
+    pub const PATIENCE: Duration = IDLE;
+
+    /// Gets ready what a tool is about to need, while somebody is still pointing
+    /// at the photo with it: after that there is little left to wait for. Call
+    /// [`Self::tidy`] once [`Self::PATIENCE`] is over, in case nobody came.
+    pub fn get_ready(
+        &self,
+        develop: &Develop,
+        content: &Content,
+        photo: &Photo,
+        skill: Skill,
+    ) -> Result<()> {
+        if !self.runtime.models().has(skill) {
+            return Ok(());
+        }
+        match skill {
+            // Loading this model takes longer than using it.
+            Skill::Remove => self.runtime.get_ready(Skill::Remove, remove::FILE),
+            // The photo is studied once, and then every click is quick.
+            Skill::Objects if self.studied.knows(content) => Ok(()),
+            Skill::Objects => {
+                let small = develop.small(photo, picture::LONG_SIDE as u32)?;
+                find::study(&self.runtime, &self.studied, content, &Picture::new(&small)?)?;
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn map_name(content: &Content, what: &Find) -> String {

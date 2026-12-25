@@ -66,6 +66,9 @@ pm check <raw>...                   confirm that exports match the screen
 pm check decoder <raw>...           confirm that the quick decoder reads what rawler reads
 pm bench <open|sliders|masks|grid|export|all> <raw>...   measure speed
 pm bench stages <raw>               how long each step of a frame takes on the graphics card
+pm bench amount <raw>               how long a frame takes while the amount of noise removal changes
+pm bench denoise <raw> [file]       how long removing noise takes. The clean samples go to the
+                                    file, to compare two versions of PhotoMagic
 pm bench regions <raw>              check that parts of a picture drawn on their own fit together
 pm snapshot <raw> <folder>          draw a photo in many ways, to compare two versions of PhotoMagic
 pm snapshot compare <folder> <folder>   tell how far two such sets of pictures are apart";
@@ -93,6 +96,9 @@ fn main() -> Result<()> {
             bench(section, &paths(2))
         }
         ["bench", "stages", file] => bench_stages(Path::new(file)),
+        ["bench", "amount", file] => bench_amount(Path::new(file)),
+        ["bench", "denoise", file] => bench_denoise(Path::new(file), None),
+        ["bench", "denoise", file, out] => bench_denoise(Path::new(file), Some(Path::new(out))),
         ["snapshot", "compare", a, b] => compare_snapshots(Path::new(a), Path::new(b)),
         ["bench", "regions", file] => region_error(Path::new(file)),
         ["snapshot", file, folder] => snapshot(Path::new(file), Path::new(folder)),
@@ -153,6 +159,77 @@ fn change_models(what: &str, names: &[String]) -> Result<()> {
         };
         models.fetch(skill, &report).with_context(|| format!("cannot download {title}"))?;
         println!("{title} is here");
+    }
+    Ok(())
+}
+
+/// Every frame changes how much of the noise is gone, as its slider does. The
+/// photo's own samples stand in for clean ones: no model is needed for this.
+fn bench_amount(file: &Path) -> Result<()> {
+    let gpu = Gpu::headless()?;
+    let develop = engine(&gpu)?;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let megapixels = f64::from(raw.width * raw.height) / 1e6;
+    let samples = &raw.mosaic().context("only RAW photos have noise to remove")?.samples;
+    let mut photo = develop.load(&raw);
+    let clean = develop.upload_clean(&photo, samples, true)?;
+    gpu.wait();
+    let target = gpu.photo_target(SCREEN);
+    let histogram = HistogramReader::new(&gpu);
+    let settings = Settings { exposure: 0.3, contrast: 30.0, ..Settings::default() };
+    let mut drawing = View::default();
+    for (zoom, name) in [(None, "fit"), (Some(1.0), "100%")] {
+        let mut frame = |photo: &Photo| {
+            let canvas = photo.canvas(&settings);
+            let placement = match zoom {
+                Some(zoom) => Placement::zoomed(canvas, area(SCREEN), zoom, [0.5, 0.5]),
+                None => Placement::fitted(canvas, area(SCREEN), 0.0),
+            };
+            let scene = Scene {
+                photo,
+                settings: &settings,
+                placement,
+                space: DisplaySpace::DisplayP3,
+                show: Show::Picture,
+                headroom: 0.0,
+            };
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
+            let view = target.create_view(&Default::default());
+            histogram.record(&mut encoder, &view, SCREEN);
+            gpu.queue.submit([encoder.finish()]);
+            gpu.wait();
+        };
+        Timings::collect(100, |i| {
+            photo = develop.denoised(&photo, &clean, 0.5 + 0.5 * (i as f32 * 0.05).sin(), false);
+            gpu.wait();
+        })
+        .report(&format!("amount of noise removal alone: {megapixels:.0} MP at {name}"), 16.0);
+        Timings::collect(100, |i| {
+            photo = develop.denoised(&photo, &clean, 0.5 + 0.5 * (i as f32 * 0.05).sin(), false);
+            frame(&photo);
+        })
+        .report(
+            &format!("amount of noise removal, with the frame: {megapixels:.0} MP at {name}"),
+            16.0,
+        );
+    }
+    Ok(())
+}
+
+/// Takes the noise out of a photo twice: the first time, models are loaded.
+fn bench_denoise(file: &Path, out: Option<&Path>) -> Result<()> {
+    let assistant = assistant()?;
+    let raw = PhotoFile::open(file)?.decode()?;
+    let mut clean = Vec::new();
+    for turn in ["first", "again"] {
+        let start = Instant::now();
+        clean = pm_ai::denoise(&assistant.runtime, &raw, &|_| Ok(()))?;
+        println!("removing noise, {turn}: {:.2} s", start.elapsed().as_secs_f64());
+    }
+    if let Some(out) = out {
+        let bytes: Vec<u8> = clean.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(out, bytes)?;
     }
     Ok(())
 }

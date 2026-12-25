@@ -105,9 +105,16 @@ impl App {
             // The rest of the processor is for whoever keeps on editing. Each
             // photo needs about 200 MB for a moment.
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+            // Several photos at a time are spread over the cores already. Each of
+            // them spread over all the cores once more would only be in the way
+            // of the others, so here its work stays on one.
+            let alone = || match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
+                Ok(one) => one.install(one_after_the_other),
+                Err(_) => one_after_the_other(),
+            };
             std::thread::scope(|scope| {
                 for _ in 0..(cores / 2).clamp(1, 6) {
-                    scope.spawn(one_after_the_other);
+                    scope.spawn(alone);
                 }
             });
             pm_engine::release_freed_memory();

@@ -3,7 +3,8 @@
 
 use anyhow::{Result, anyhow, ensure};
 use fast_image_resize as resize;
-use pm_raw::Preview;
+use pm_raw::Large;
+use rayon::prelude::*;
 use resize::{PixelType, images::Image};
 
 use crate::net::{Runtime, Tensor};
@@ -58,12 +59,22 @@ struct Seen {
 }
 
 impl Seen {
-    fn new(picture: &Preview, quarter_turns: u32) -> Result<Self> {
+    fn new(picture: &Large, quarter_turns: u32) -> Result<Self> {
         let from = (picture.width as usize, picture.height as usize);
         let to = fitted(from, LONG_SIDE);
-        let whole = Self { width: from.0, height: from.1, pixels: Vec::new() };
-        let small = whole.cut_from(&picture.rgba, [0.0, 0.0, from.0 as f64, from.1 as f64], to)?;
-        Ok(small.turned(quarter_turns))
+        let failed = |e: &dyn std::fmt::Display| anyhow!("the picture could not be resized: {e}");
+        let (w, h) = (picture.width, picture.height);
+        let source = resize::images::ImageRef::new(w, h, &picture.rgb, PixelType::U8x3);
+        let source = source.map_err(|e| failed(&e))?;
+        let mut target = Image::new(to.0 as u32, to.1 as u32, PixelType::U8x3);
+        let options = resize::ResizeOptions::new()
+            .resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Bilinear));
+        resize::Resizer::new().resize(&source, &mut target, &options).map_err(|e| failed(&e))?;
+        // The fourth number for each pixel only now, where there are far fewer.
+        let mut pixels = vec![255; to.0 * to.1 * 4];
+        let both = pixels.par_chunks_exact_mut(4).zip(target.buffer().par_chunks_exact(3));
+        both.for_each(|(to, from)| to[..3].copy_from_slice(from));
+        Ok(Self { width: to.0, height: to.1, pixels }.turned(quarter_turns))
     }
 
     /// Part of it in another size: left, top, width and height in pixels.
@@ -157,7 +168,7 @@ impl Seen {
 /// `long_side` is that of the photo itself.
 pub fn assess(
     runtime: &Runtime,
-    picture: &Preview,
+    picture: &Large,
     quarter_turns: u32,
     long_side: u32,
     report: Report<'_>,
@@ -312,7 +323,15 @@ fn faces(runtime: &Runtime, seen: &Seen, detail: Option<&Detail>) -> Result<Vec<
         "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
         "kps_8", "kps_16", "kps_32",
     ];
-    let answers = runtime.run(Skill::Cull, "faces.onnx", vec![("input", input)], &wanted)?;
+    // Photos come by the hundred, and nearly all of them in one of two shapes.
+    const WIDE: &[(&str, i64)] = &[("height", 864), ("width", FACES as i64)];
+    const TALL: &[(&str, i64)] = &[("height", FACES as i64), ("width", 864)];
+    let inputs = vec![("input", input)];
+    let shape = [WIDE, TALL].into_iter().find(|s| (s[0].1, s[1].1) == (h as i64, w as i64));
+    let answers = match shape {
+        Some(sizes) => runtime.run_on_chip(Skill::Cull, "faces.onnx", sizes, inputs, &wanted)?,
+        None => runtime.run(Skill::Cull, "faces.onnx", inputs, &wanted)?,
+    };
     let mut found = Vec::new();
     for (i, stride) in [8usize, 16, 32].into_iter().enumerate() {
         let [kinds, things, boxes, points] = [0, 3, 6, 9].map(|k| &answers[k + i].values);
@@ -521,13 +540,39 @@ mod tests {
     }
 
     /// Coloured by place, so that turning and cutting can be checked.
-    fn scene(width: u32, height: u32, shift: u32) -> Preview {
+    fn scene(width: u32, height: u32, shift: u32) -> Large {
         let pixel = |i: u32| {
             let (x, y) = (i % width + shift, i / width);
             let block = if (x / 60 + y / 50).is_multiple_of(3) { 90 } else { 0 };
-            [(x * 160 / width) as u8 + block, (y * 160 / height) as u8 + block, 60, 255]
+            [(x * 160 / width) as u8 + block, (y * 160 / height) as u8 + block, 60]
         };
-        Preview { width, height, rgba: (0..width * height).flat_map(pixel).collect() }
+        Large { width, height, rgb: (0..width * height).flat_map(pixel).collect() }
+    }
+
+    /// A fourth number for each pixel makes no difference to the other three,
+    /// whether it is added before the picture is made smaller or after.
+    #[test]
+    fn a_picture_is_made_smaller_as_it_would_be_with_four_numbers() {
+        let mut state = 7u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        for (width, height) in [(4000u32, 2600u32), (3100, 4100), (700, 500)] {
+            let smooth = scene(width, height, 3);
+            let rgb: Vec<u8> = smooth.rgb.iter().map(|v| v / 2 + noise() / 2).collect();
+            let rgba = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]);
+            let rgba: Vec<u8> = rgba.collect();
+            let (from, to) = (
+                (width as usize, height as usize),
+                fitted((width as usize, height as usize), LONG_SIDE),
+            );
+            let whole = Seen { width: from.0, height: from.1, pixels: Vec::new() };
+            let four = whole.cut_from(&rgba, [0.0, 0.0, from.0 as f64, from.1 as f64], to).unwrap();
+            let three = Seen::new(&Large { width, height, rgb }, 0).unwrap();
+            assert_eq!((three.width, three.height), (four.width, four.height));
+            assert!(three.pixels == four.pixels, "{width} × {height}");
+        }
     }
 
     #[test]
@@ -566,7 +611,7 @@ mod tests {
 
     #[test]
     fn photos_of_one_scene_look_alike() {
-        let look = |scene: &Preview, turns| look(&Seen::new(scene, turns).unwrap()).unwrap();
+        let look = |scene: &Large, turns| look(&Seen::new(scene, turns).unwrap()).unwrap();
         let first = look(&scene(600, 400, 0), 0);
         assert!(likeness(&first, &first) > 0.999);
         let next = likeness(&first, &look(&scene(600, 400, 25), 0));
@@ -576,9 +621,9 @@ mod tests {
         assert_eq!(likeness(&first, &[]), 0.0);
     }
 
-    fn squares_as_photo() -> Preview {
+    fn squares_as_photo() -> Large {
         let light = squares(1, 1);
-        let rgba = light.iter().flat_map(|v| [(v * 255.0) as u8; 4]).collect();
-        Preview { width: SIZE.0 as u32, height: SIZE.1 as u32, rgba }
+        let rgb = light.iter().flat_map(|v| [(v * 255.0) as u8; 3]).collect();
+        Large { width: SIZE.0 as u32, height: SIZE.1 as u32, rgb }
     }
 }
