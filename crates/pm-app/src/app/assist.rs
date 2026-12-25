@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pm_ai::{Skill, needed, skill};
+use pm_ai::{Skill, needed, skills};
 use pm_catalog::{FileId, PhotoId};
 use pm_edit::Find;
 use pm_engine::{Removal, needs_detail};
@@ -61,7 +61,7 @@ fn doing(need: &Need) -> &'static str {
 
 fn not_found(find: &Find) -> &'static str {
     match find {
-        Find::Subject => "Nothing stands out as the subject of this photo.",
+        Find::Subject => "Nothing stands out as the subject. Try Object, and click what you mean.",
         Find::Sky => "There seems to be no sky in this photo.",
         Find::People(parts) if parts.is_empty() => "Nobody was found in this photo.",
         Find::People(_) => "Nothing of that was found in this photo.",
@@ -107,7 +107,8 @@ impl App {
                 }
             }
             let mut finds = settings.finds();
-            finds.retain(|f| model.ai.has(skill(f)) && !entry.refused.finds.contains(f));
+            let has = |f: &pm_edit::Find| skills(f).iter().all(|s| model.ai.has(*s));
+            finds.retain(|f| has(f) && !entry.refused.finds.contains(f));
             if wanted[0].is_none() && finds.iter().any(|f| !photo.has_map(f)) {
                 wanted[0] = Some((*file, Need::Maps(finds)));
             }

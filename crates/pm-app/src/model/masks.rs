@@ -45,16 +45,16 @@ impl ShapeKind {
         Self::Depth,
     ];
 
-    /// The model that it needs.
-    fn skill(self) -> Option<Skill> {
-        Some(match self {
-            Self::Subject | Self::Background => Skill::Subject,
-            Self::Sky => Skill::Sky,
-            Self::People => Skill::People,
-            Self::Object => Skill::Objects,
-            Self::Depth => Skill::Depth,
-            _ => return None,
-        })
+    /// The models that it needs.
+    fn skills(self) -> &'static [Skill] {
+        match self {
+            Self::Subject | Self::Background => &[Skill::People, Skill::Objects],
+            Self::Sky => &[Skill::Sky],
+            Self::People => &[Skill::People],
+            Self::Object => &[Skill::Objects],
+            Self::Depth => &[Skill::Depth],
+            _ => &[],
+        }
     }
 
     /// What needs no drawing or picking.
@@ -322,9 +322,9 @@ impl Model {
         if self.mask_tool().is_none() && !self.open_tool(Tool::Mask(MaskTool::default())) {
             return;
         }
-        if let Some(skill) = kind.skill()
-            && !self.has_or_ask(skill, Then::Shape(kind, how))
-        {
+        // One after the other, if there are several.
+        if let Some(missing) = kind.skills().iter().find(|s| !self.ai.has(**s)) {
+            self.has_or_ask(*missing, Then::Shape(kind, how));
             return;
         }
         let how = how.filter(|_| self.selected_mask().is_some());

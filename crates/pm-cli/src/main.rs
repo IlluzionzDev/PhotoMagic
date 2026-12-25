@@ -111,9 +111,6 @@ fn list_models(assistant: &Assistant) {
         let size = model.bytes() as f64 / 1e6;
         println!("{:<9} {size:>4.0} MB  {here:<9} {}", model.skill.folder(), model.about);
         println!("{:29}{} ({}), {}", "", model.by, model.licence, model.home);
-        if let Some(caution) = model.caution {
-            println!("{:29}{caution}", "");
-        }
     }
     println!("\nthey are kept in {}", models.folder().display());
 }

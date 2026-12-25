@@ -33,9 +33,9 @@ pub fn needed(settings: &Settings) -> Vec<Skill> {
     if settings.denoise > 0.0 {
         skills.push(Skill::Denoise);
     }
-    for skill in settings.finds().iter().map(find::skill) {
-        if !skills.contains(&skill) {
-            skills.push(skill);
+    for skill in settings.finds().iter().flat_map(find::skills) {
+        if !skills.contains(skill) {
+            skills.push(*skill);
         }
     }
     if settings.spots.iter().any(|s| s.kind == SpotKind::Remove) {
@@ -58,6 +58,7 @@ impl Assistant {
     pub fn open(data: &Path, cache: &Path) -> Self {
         let elsewhere = std::env::var_os("PHOTOMAGIC_MODELS").map(PathBuf::from);
         let models = Models::new(elsewhere.unwrap_or_else(|| data.join("Models")));
+        models.tidy();
         Self::new(Runtime::new(models), Saved::new(cache.join("AI"), ROOM))
     }
 
@@ -93,7 +94,7 @@ impl Assistant {
     }
 
     fn map_name(content: &Content, what: &Find) -> String {
-        let version = find::skill(what).model().version();
+        let version: String = find::skills(what).iter().map(|s| s.model().version()).collect();
         name(&[content, b"find 3", version.as_bytes(), format!("{what:?}").as_bytes()])
     }
 

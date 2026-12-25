@@ -21,7 +21,7 @@ mod scratch;
 pub use assess::{ASSESSMENT, Assessment, Face, assess, likeness};
 pub use assistant::{Assistant, Content, needed};
 pub use denoise::denoise;
-pub use find::skill;
+pub use find::skills;
 pub use models::{Model, Models, Skill};
 pub use net::Runtime;
 pub use saved::Saved;

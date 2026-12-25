@@ -11,7 +11,6 @@ use crate::download::fetch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Skill {
     Denoise,
-    Subject,
     Sky,
     People,
     Objects,
@@ -39,10 +38,6 @@ pub struct Model {
     /// The models inside and who made them.
     pub by: &'static str,
     pub licence: &'static str,
-    /// What the licence does not tell, if it matters to those who use the model. The
-    /// one of IS-Net is only for its code. Nothing is said about the trained model,
-    /// and the pictures it learned from are for research and teaching.
-    pub caution: Option<&'static str>,
     /// Where to read more.
     pub home: &'static str,
     pub(crate) files: &'static [File],
@@ -79,14 +74,13 @@ macro_rules! sam {
 }
 
 /// Only models that anyone may use and pass on, whatever for: MIT or Apache-2.0.
-static ALL: [Model; 8] = [
+static ALL: [Model; 7] = [
     Model {
         skill: Skill::Denoise,
         title: "Denoise",
         about: "removes noise from RAW photos and keeps the detail",
         by: "TreeNet Denoise by rymuelle (RawForge)",
         licence: "MIT",
-        caution: None,
         home: "https://github.com/rymuelle/RawForge",
         files: &[file!(
             "treenet.onnx",
@@ -97,28 +91,11 @@ static ALL: [Model; 8] = [
         )],
     },
     Model {
-        skill: Skill::Subject,
-        title: "Subject",
-        about: "finds what a photo is about, and its background",
-        by: "IS-Net by Xuebin Qin and others",
-        licence: "Apache-2.0",
-        caution: Some("Trained on pictures that are not for commercial use"),
-        home: "https://github.com/xuebinqin/DIS",
-        files: &[file!(
-            "isnet.onnx",
-            178_648_008,
-            "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
-            "https://github.com/danielgatis/rembg/releases/download/",
-            "v0.0.0/isnet-general-use.onnx"
-        )],
-    },
-    Model {
         skill: Skill::Sky,
         title: "Sky",
         about: "finds the sky",
         by: "Sky segmentation by xiongzhu666, a U²-Net",
         licence: "MIT",
-        caution: None,
         home: "https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing",
         files: &[file!(
             "sky.onnx",
@@ -131,10 +108,9 @@ static ALL: [Model; 8] = [
     Model {
         skill: Skill::People,
         title: "People",
-        about: "finds people, and their skin, hair and clothes",
+        about: "finds people, and their skin, hair and clothes. Subject masks need it too",
         by: "D-FINE by Yansong Peng and others, and MediaPipe by Google",
         licence: "Apache-2.0",
-        caution: None,
         home: "https://github.com/Peterande/D-FINE",
         files: &[
             file!(
@@ -156,10 +132,9 @@ static ALL: [Model; 8] = [
     Model {
         skill: Skill::Objects,
         title: "Objects",
-        about: "selects whatever you point at",
+        about: "selects whatever you point at. Subject masks need it too",
         by: "Segment Anything 2.1 (tiny) by Meta",
         licence: "Apache-2.0",
-        caution: None,
         home: "https://github.com/facebookresearch/sam2",
         files: &[
             sam!(
@@ -190,7 +165,6 @@ static ALL: [Model; 8] = [
         about: "tells near from far, for depth masks and lens blur",
         by: "Depth Anything V2 (small) by Lihe Yang and others",
         licence: "Apache-2.0",
-        caution: None,
         home: "https://github.com/DepthAnything/Depth-Anything-V2",
         files: &[file!(
             "depth.onnx",
@@ -206,7 +180,6 @@ static ALL: [Model; 8] = [
         about: "fills the place of things you brush away",
         by: "LaMa by Roman Suvorov and others (Samsung AI)",
         licence: "Apache-2.0",
-        caution: None,
         home: "https://github.com/advimman/lama",
         files: &[file!(
             "lama.onnx",
@@ -222,7 +195,6 @@ static ALL: [Model; 8] = [
         about: "finds faces, and whether their eyes are open",
         by: "YuNet by Shiqi Yu, and OCEC by Katsuya Hyodo",
         licence: "MIT",
-        caution: None,
         home: "https://github.com/PINTO0309/OCEC",
         files: &[
             file!(
@@ -256,7 +228,6 @@ impl Skill {
     pub fn folder(self) -> &'static str {
         match self {
             Self::Denoise => "denoise",
-            Self::Subject => "subject",
             Self::Sky => "sky",
             Self::People => "people",
             Self::Objects => "objects",
@@ -314,6 +285,14 @@ impl Models {
         report(1.0)
     }
 
+    /// Deletes what earlier versions have downloaded and this one has no use for.
+    pub fn tidy(&self) {
+        let folder = self.folder.join("subject");
+        let _ = std::fs::remove_file(folder.join("isnet.onnx"));
+        // Only if there is nothing else in it.
+        let _ = std::fs::remove_dir(folder);
+    }
+
     pub fn delete(&self, skill: Skill) -> Result<()> {
         for file in skill.model().files {
             let path = self.path(skill, file.name);
@@ -338,8 +317,6 @@ mod tests {
     fn every_model_is_complete_and_free_to_use() {
         for model in Models::all() {
             assert!(["MIT", "Apache-2.0"].contains(&model.licence), "{}", model.title);
-            // A new one needs a decision, and a line in `docs/PHASE6.md`.
-            assert_eq!(model.caution.is_some(), model.skill == Skill::Subject, "{}", model.title);
             assert!(!model.files.is_empty());
             for file in model.files {
                 assert!(file.url.starts_with("https://"), "{}", file.name);
@@ -350,5 +327,20 @@ mod tests {
             assert_eq!(model.skill.model().title, model.title);
             assert_eq!(Skill::named(model.skill.folder()), Some(model.skill));
         }
+    }
+
+    #[test]
+    fn a_model_that_is_no_longer_used_goes() {
+        let scratch = crate::scratch::Folder::new("tidy");
+        let folder = scratch.0.join("subject");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("isnet.onnx"), "old").unwrap();
+        let models = Models::new(scratch.0.clone());
+        std::fs::write(folder.join("mine.txt"), "not from here").unwrap();
+        models.tidy();
+        assert!(!folder.join("isnet.onnx").exists() && folder.join("mine.txt").exists());
+        std::fs::remove_file(folder.join("mine.txt")).unwrap();
+        models.tidy();
+        assert!(!folder.exists());
     }
 }

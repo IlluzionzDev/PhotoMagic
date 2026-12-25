@@ -1470,6 +1470,21 @@ fn a_tool_without_its_model_asks_for_it_first() {
 }
 
 #[test]
+fn a_subject_needs_two_models() {
+    let mut m = model();
+    m.ai.ready = vec![Skill::Sky];
+    press(&mut m, "Shift+S");
+    for skill in [Skill::People, Skill::Objects] {
+        assert_eq!(m.dialog, Some(Dialog::GetModel(skill)));
+        assert!(m.masks().is_empty());
+        m.get_model(skill);
+        m.ai.ready.push(skill);
+        m.model_arrived(skill, None);
+    }
+    assert_eq!((m.masks().len(), &m.dialog), (1, &None));
+}
+
+#[test]
 fn masks_that_models_find_need_no_drawing() {
     let mut m = model();
     m.ai.ready = pm_ai::Models::all().iter().map(|known| known.skill).collect();

@@ -23,7 +23,6 @@ fn row(model: &Model, known: &pm_ai::Model) -> ui::AiRow {
         size: size(known.bytes()).into(),
         by: known.by.into(),
         licence: known.licence.into(),
-        caution: known.caution.unwrap_or_default().into(),
         is_ready: model.ai.has(known.skill),
         is_coming: coming.share.is_some(),
         share: coming.share.unwrap_or(0.0),

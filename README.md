@@ -95,7 +95,7 @@ Some tools need a trained model. The first time you use one, PhotoMagic asks bef
 | Tool | Where | Download |
 |---|---|---|
 | Denoise, for RAW photos | Detail > Noise | 10 MB |
-| Masks for the subject or the background | Masks | 179 MB |
+| Masks for the subject or the background | Masks | the two below for people and objects |
 | Masks for the sky | Masks | 176 MB |
 | Masks for people, or only their skin, hair or clothes | Masks | 32 MB |
 | Masks for any object: click it or draw a box around it | Masks | 156 MB |
