@@ -105,16 +105,24 @@ pub fn everything_rests(app: &mut App) -> Result<()> {
     settle(app)
 }
 
-/// Waits until nothing was drawn for a while, or for too long.
+/// Waits until nothing was drawn for a while, or for too long. What never rests asks
+/// to be drawn every single time, while a blinking cursor leaves pauses, even where
+/// drawing is slow.
 fn rests(app: &mut App) -> Result<bool> {
     let start = Instant::now();
-    let mut quiet = 0;
+    let (mut quiet, mut longest, mut drawn) = (0, 0, 0);
     while quiet < 25 {
         if start.elapsed() > Duration::from_secs(6) {
-            return Ok(false);
+            println!("in 6 s it was drawn {drawn} times, and at most {longest} times it was not");
+            return Ok(longest >= 5);
         }
         app.idle()?;
-        quiet = if app.is_waiting_to_draw() { 0 } else { quiet + 1 };
+        if app.is_waiting_to_draw() {
+            (quiet, drawn) = (0, drawn + 1);
+        } else {
+            quiet += 1;
+            longest = longest.max(quiet);
+        }
         app.draw()?;
         std::thread::sleep(Duration::from_millis(5));
     }
