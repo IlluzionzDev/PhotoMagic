@@ -61,6 +61,10 @@ use crate::{Start, Wake, colours, crash, exporting, pen, selftest, shelf, tracin
 
 /// The least room the interface needs, at its usual size.
 const SMALLEST: [f32; 2] = [900.0, 600.0];
+/// How long a picture has to stay where it is, after it was moved, before all
+/// of it is drawn: longer than the pause between two movements of a hand, and
+/// short enough to be over before the next slider is reached.
+const SETTLES_AFTER: Duration = Duration::from_millis(150);
 
 pub enum Next {
     Wait(ControlFlow),
@@ -146,6 +150,12 @@ pub struct App {
     pub ui_window: Rc<UiWindow>,
     ui_texture: wgpu::Texture,
     photo_target: wgpu::Texture,
+    /// Whether that still holds the photo as it was drawn last, on its own.
+    photo_kept: bool,
+    /// When to draw all of a picture that was moved.
+    settle_at: Option<Instant>,
+    /// Set when that time has come.
+    settle: bool,
     pub model: Rc<RefCell<Model>>,
     panels: Panels,
     entries: HashMap<FileId, Entry>,
@@ -355,6 +365,9 @@ impl App {
             strip_due: false,
             ui_texture: ui_texture(&gpu, (config.width, config.height)),
             photo_target: gpu.photo_target((1, 1)),
+            photo_kept: false,
+            settle_at: None,
+            settle: false,
             entries: HashMap::new(),
             left_photo: None,
             spare_detail: None,
@@ -863,6 +876,7 @@ impl App {
             model.area = (size.0 as f32, size.1 as f32);
             if (self.photo_target.width(), self.photo_target.height()) != size {
                 self.photo_target = self.gpu.photo_target(size);
+                self.photo_kept = false;
                 model.dirty = true;
             }
             model.warnings()
@@ -933,6 +947,11 @@ impl App {
         if !dirty {
             return false;
         }
+        // Whatever is drawn below takes the place of the photo, unless it is
+        // the photo again.
+        let kept = std::mem::take(&mut self.photo_kept);
+        let whole = std::mem::take(&mut self.settle);
+        self.settle_at = None;
         let model = &mut *model;
         if model.browse.is_none() && self.ui.global::<ui::Stage>().get_tiles().row_count() > 0 {
             Panels::show_tiles(&self.ui, model, Vec::new());
@@ -957,8 +976,9 @@ impl App {
         let entry = self.open_file(model).and_then(|f| self.entries.get(&f));
         let photo = entry.and_then(|e| e.photo.as_deref());
         let noisy = entry.and_then(|e| e.noisy.as_deref());
-        let (develop, target) = (&self.develop, &self.photo_target);
+        let develop = &self.develop;
         if model.browse.is_some() {
+            let target = &self.photo_target;
             let (labels, missing) =
                 self.pictures.draw_tiles(encoder, develop, model, photo, target);
             Panels::show_tiles(&self.ui, model, labels);
@@ -976,22 +996,39 @@ impl App {
                     }
                     _ => Some((noisy.unwrap_or(photo), model.before())),
                 };
-                self.pictures.draw_pair(encoder, develop, model, photo, placement, other, target)
+                let target = &self.photo_target;
+                let pictures = &mut self.pictures;
+                pictures.draw_pair(encoder, develop, model, photo, placement, other, target, whole)
             } else {
                 let photo = noisy.filter(|_| model.compare == Compare::Before).unwrap_or(photo);
-                self.pictures.draw(encoder, develop, model, photo, placement, target);
-                target
+                let target = &self.photo_target;
+                self.pictures.draw(
+                    encoder,
+                    develop,
+                    model,
+                    photo,
+                    placement,
+                    target,
+                    kept && !whole,
+                );
+                self.photo_kept = true;
+                &self.photo_target
             };
+            let size = (measured.width(), measured.height());
+            let view = measured.create_view(&Default::default());
+            // Stages that were passed over catch up once nothing moves any more.
+            if !self.pictures.is_settled() {
+                self.settle_at = Some(Instant::now() + SETTLES_AFTER);
+            }
             // Only the picture itself is worth measuring.
             if !matches!(model.show_as(), Show::Picture | Show::WholePhoto) {
                 return false;
             }
-            let size = (measured.width(), measured.height());
-            let view = measured.create_view(&Default::default());
             let recorded = self.histogram.record(encoder, &view, size);
             self.histogram_due = !recorded;
             return recorded;
         }
+        let target = &self.photo_target;
         match entry.and_then(|e| e.preview.as_ref()) {
             Some((preview, None)) if !model.is_split() => {
                 let settings = model.settings();
@@ -1094,6 +1131,7 @@ impl App {
         let photo_due = self.let_photo_go();
         let sidecars_due = self.write_sidecars();
         let screen_due = self.follow_screen();
+        let settle_due = self.settle_due();
         if let Some(histogram) = self.histogram.poll() {
             if self.model.borrow().screen.shows_photo() {
                 self.show_histogram(&histogram);
@@ -1130,6 +1168,7 @@ impl App {
             photo_due,
             sidecars_due,
             screen_due,
+            settle_due,
             more.then_some(Duration::ZERO),
             self.list_due(),
             status_ends.map(|t| t.saturating_duration_since(Instant::now())),
@@ -1140,6 +1179,20 @@ impl App {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,
         }))
+    }
+
+    /// While a picture is moved, only what comes into view is drawn. Once that
+    /// stops, everything is drawn once, so that the next change of another kind
+    /// starts from stages that are up to date. Returns how long until then.
+    fn settle_due(&mut self) -> Option<Duration> {
+        let left = self.settle_at?.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        self.settle_at = None;
+        self.settle = true;
+        self.model.borrow_mut().dirty = true;
+        None
     }
 
     /// Blocks until the last frame is finished, ignoring background uploads.

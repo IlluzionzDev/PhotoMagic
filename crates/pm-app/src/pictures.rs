@@ -70,7 +70,15 @@ impl Pictures {
         views.sum::<u64>() + others.sum::<u64>()
     }
 
-    /// The photo on its own.
+    /// Whether drawing everything once more would change nothing: not after
+    /// only a part of a picture was drawn, or after it was moved.
+    pub fn is_settled(&self) -> bool {
+        self.views.iter().all(View::is_settled)
+    }
+
+    /// The photo on its own. If `target` still holds what this drew last, `kept`
+    /// says so, and then only what has changed since is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -79,6 +87,7 @@ impl Pictures {
         photo: &Photo,
         placement: Placement,
         target: &wgpu::Texture,
+        kept: bool,
     ) {
         self.panes = None;
         self.views[1] = View::default();
@@ -86,11 +95,16 @@ impl Pictures {
         let settings = &model.shown();
         let headroom = model.headroom;
         let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
-        develop.render(encoder, &mut self.views[0], &scene, target);
+        if kept {
+            develop.render_changes(encoder, &mut self.views[0], &scene, target);
+        } else {
+            develop.render(encoder, &mut self.views[0], &scene, target);
+        }
     }
 
     /// The photo on the right, and what it is compared with on the left. Returns
-    /// the right-hand picture, for measuring.
+    /// the right-hand picture, for measuring. Only what has changed is drawn,
+    /// unless `whole` asks for everything.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_pair(
         &mut self,
@@ -101,31 +115,45 @@ impl Pictures {
         placement: Placement,
         other: Option<(&Photo, Settings)>,
         target: &wgpu::Texture,
+        whole: bool,
     ) -> &wgpu::Texture {
         let pane = model.pane().map(|v| v.max(1.0) as u32);
         let size = (pane[0], pane[1]);
         if self.panes.as_ref().is_none_or(|p| size_of(&p[0]) != size) {
             self.panes = None;
         }
+        // New ones hold nothing that could be kept.
+        let whole = whole || self.panes.is_none();
         let gpu = &self.gpu;
-        let panes =
+        let [right, left] =
             self.panes.get_or_insert_with(|| [gpu.photo_target(size), gpu.photo_target(size)]);
-        clear(encoder, target);
+        let (right, left) = (&*right, &*left);
+        let [ours, theirs] = &mut self.views;
+        let mut draw = |view: &mut View, scene: &Scene<'_>, pane: &wgpu::Texture| {
+            if whole {
+                develop.render(encoder, view, scene, pane);
+            } else {
+                develop.render_changes(encoder, view, scene, pane);
+            }
+        };
         let settings = &model.shown();
         let headroom = model.headroom;
         let show = model.show_as();
         let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
-        develop.render(encoder, &mut self.views[0], &scene, &panes[0]);
-        copy(encoder, &panes[0], target, [target.width() as i32 - size.0 as i32, 0]);
-        if let Some((photo, settings)) = other {
-            let settings = &settings;
-            let placement = model.place(photo.canvas(settings));
+        draw(ours, &scene, right);
+        let other = other.map(|(photo, settings)| {
+            let placement = model.place(photo.canvas(&settings));
             let show = Show::Picture;
+            let settings = &settings;
             let scene = Scene { photo, settings, placement, space: self.space, show, headroom };
-            develop.render(encoder, &mut self.views[1], &scene, &panes[1]);
-            copy(encoder, &panes[1], target, [0, 0]);
+            draw(theirs, &scene, left);
+        });
+        clear(encoder, target);
+        copy(encoder, right, target, [target.width() as i32 - size.0 as i32, 0]);
+        if other.is_some() {
+            copy(encoder, left, target, [0, 0]);
         }
-        &panes[0]
+        right
     }
 
     /// The photo with each of the choices. Returns the names to show, and
