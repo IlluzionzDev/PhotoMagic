@@ -7,6 +7,7 @@ struct Params {
     across: u32,        // cells from side to side
     width: u32,         // of the whole map, in texels; always even
     start: u32,         // where this map begins, in words
+    height: u32,        // of the whole map, in texels
 }
 
 // A straight piece of a stroke.
@@ -60,6 +61,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let place = within / CELL;
     let cell = cells[place.y * p.across + place.x];
     let texel = p.origin + within;
+    // The last groups reach past the map, into the next row or the next map.
+    if texel.x >= p.width || texel.y >= p.height { return; }
     let at = vec2f(texel) + 0.5;
     let pair = vec2f(painted(at, cell), painted(at + vec2f(1.0, 0.0), cell));
     map[p.start + (texel.y * p.width + texel.x) / 2u] = pack2x16unorm(pair);

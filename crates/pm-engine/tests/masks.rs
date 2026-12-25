@@ -407,6 +407,56 @@ fn strokes_build_up_erase_and_keep_to_their_density() {
     near(middle(vec![press(0.4)]), 40);
 }
 
+/// The sides of a map are no whole number of the groups a graphics card works
+/// in. What is left over must not land in the next row, or in the next map.
+#[test]
+fn painting_at_an_edge_stays_out_of_the_other_edge_and_the_other_brush() {
+    let Some(studio) = studio() else { return };
+    for turns in 0..4 {
+        let photo = studio.load(&photo_of(gradient, turns));
+        let middle = stroke(&[[0.4, 0.5], [0.6, 0.5]], 0.03);
+        let edges = [
+            stroke(&[[0.0, 1.0], [1.0, 1.0]], 0.03),
+            stroke(&[[1.0, 0.0], [1.0, 1.0]], 0.03),
+        ];
+        // Not alike, so that each brush keeps its own map.
+        let other = stroke(&[[0.5, 0.4], [0.5, 0.6]], 0.02);
+        // Both do something, or only the one that is shown would have a map.
+        let lighter = |strokes: Vec<Stroke>| Mask {
+            adjust: Local { exposure: 0.5, ..Local::default() },
+            ..mask(vec![brush(strokes).into()])
+        };
+        let mut settings = Settings::default();
+        settings.masks = vec![lighter(vec![middle.clone()]), lighter(vec![other])];
+        let mut view = View::default();
+        let canvas = photo.canvas(&settings);
+        let (w, h) = (canvas.width as usize, canvas.height as usize);
+        let mut shown = |settings: &Settings, mask: usize| {
+            let show = Show::Mask(mask, Overlay::WhiteOnBlack);
+            showing(&studio, &mut view, &photo, settings, 0, show)
+        };
+        shown(&settings, 0);
+        // Only the first brush is painted again, along the bottom and the right.
+        settings.masks[0].parts = vec![brush(vec![middle.clone(), edges[0].clone()]).into()];
+        shown(&settings, 0);
+        settings.masks[0].parts = vec![brush([vec![middle], edges.to_vec()].concat()).into()];
+        let first = shown(&settings, 0);
+        let second = shown(&settings, 1);
+        for y in 0..h * 8 / 10 {
+            assert_eq!(first[y * w][0], 0, "at the left of row {y}, turned {turns} times");
+        }
+        for x in 0..w * 8 / 10 {
+            assert_eq!(first[x][0], 0, "at the top of column {x}, turned {turns} times");
+            assert_eq!(second[x][0], 0, "the other brush in column {x}, turned {turns} times");
+            assert_eq!(second[(h - 1) * w + x][0], 0, "the other brush, below column {x}");
+        }
+        for y in 0..h {
+            assert_eq!(second[y * w][0], 0, "the other brush in row {y}, turned {turns} times");
+            assert_eq!(second[y * w + w - 1][0], 0, "the other brush, right of row {y}");
+        }
+    }
+}
+
 /// Everything that decides what a mask looks like, changed one after the other in
 /// one view, must look the same as starting afresh.
 #[test]

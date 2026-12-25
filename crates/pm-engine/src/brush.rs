@@ -17,7 +17,8 @@ struct Params {
     across: u32,
     width: u32,
     start: u32,
-    pad: [u32; 3],
+    height: u32,
+    pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -201,7 +202,8 @@ impl BrushMaps {
             across: right - left,
             width: self.size.0,
             start: place as u32 * self.words(),
-            pad: [0; 3],
+            height: self.size.1,
+            pad: [0; 2],
         });
         let (pieces, cells, items) =
             (gpu.storage(&pieces), gpu.storage(&cells), gpu.storage(&items));
