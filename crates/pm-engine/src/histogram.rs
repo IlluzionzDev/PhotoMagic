@@ -60,8 +60,7 @@ impl HistogramReader {
             &self.pipeline.get_bind_group_layout(0),
             &[(0, Res::TextureView(photo)), (1, self.bins.as_entire_binding())],
         );
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
+        let mut pass = self.gpu.begin(encoder, &self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
         drop(pass);

@@ -162,8 +162,7 @@ impl Develop {
         (width, height): (u32, u32),
     ) {
         let group = self.gpu.bind(&pipeline.get_bind_group_layout(0), entries);
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(pipeline);
+        let mut pass = self.gpu.begin(encoder, pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
     }

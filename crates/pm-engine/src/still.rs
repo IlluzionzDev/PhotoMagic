@@ -198,8 +198,7 @@ impl StillRenderer {
                 (slot, Res::TextureView(&output.create_view(&Default::default()))),
             ],
         );
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(pipeline);
+        let mut pass = self.gpu.begin(&mut encoder, pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
         drop(pass);

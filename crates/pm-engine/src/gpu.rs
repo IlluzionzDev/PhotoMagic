@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use wgpu::util::DeviceExt;
 
+use crate::profile::Timer;
+
 /// The GPU device shared by the engine and the interface.
 #[derive(Clone)]
 pub struct Gpu {
@@ -12,7 +14,12 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Only benchmarks have one.
+    pub(crate) timer: Option<Arc<Timer>>,
 }
+
+/// What a graphics card needs to be able to do for [`Gpu::headless_timed`].
+const TIMES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
 
 /// Whether the graphics card has got to some point.
 #[derive(Clone, Default)]
@@ -36,6 +43,14 @@ pub(crate) struct Room {
 
 impl Gpu {
     pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'static>>) -> Result<Self> {
+        Self::with(instance, surface, false)
+    }
+
+    fn with(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'static>>,
+        timed: bool,
+    ) -> Result<Self> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -46,16 +61,56 @@ impl Gpu {
             label: Some("photomagic"),
             // Photos are larger than the conservative default limits allow.
             required_limits: adapter.limits(),
+            required_features: if timed && adapter.features().contains(TIMES) {
+                TIMES
+            } else {
+                wgpu::Features::empty()
+            },
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
         .context("the graphics device could not be opened")?;
-        Ok(Self { instance, adapter, device, queue })
+        let timer =
+            device.features().contains(TIMES).then(|| Arc::new(Timer::new(&device, &queue)));
+        Ok(Self { instance, adapter, device, queue, timer })
     }
 
     pub fn headless() -> Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::new(instance, None)
+    }
+
+    /// The same, and it measures how long each step of a frame takes, where the
+    /// graphics card can tell. For benchmarks.
+    pub fn headless_timed() -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::with(instance, None, true)
+    }
+
+    /// Ends a frame that is to be measured. Call before submitting it.
+    pub fn end_timed_frame(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(timer) = &self.timer {
+            timer.finish(encoder);
+        }
+    }
+
+    /// The steps of the frame that has just been drawn, and the milliseconds
+    /// each took. Waits for the graphics card.
+    pub fn times(&self) -> Vec<(String, f64)> {
+        self.timer.as_ref().map_or_else(Vec::new, |timer| timer.read(&self.device))
+    }
+
+    /// A step that is measured if there is anything to measure with.
+    pub(crate) fn begin<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
+    ) -> wgpu::ComputePass<'a> {
+        let timestamp_writes = self.timer.as_ref().and_then(|timer| timer.next(pipeline));
+        let mut pass = encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
+        pass.set_pipeline(pipeline);
+        pass
     }
 
     /// Blocks until the GPU has finished everything submitted so far.
@@ -95,10 +150,14 @@ impl Gpu {
     }
 
     pub(crate) fn shader(&self, name: &str, source: &str) -> wgpu::ShaderModule {
-        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(name),
             source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
+        });
+        if let Some(timer) = &self.timer {
+            timer.name_shader(&shader, name);
+        }
+        shader
     }
 
     pub(crate) fn compute(
@@ -106,14 +165,18 @@ impl Gpu {
         module: &wgpu::ShaderModule,
         entry: &str,
     ) -> wgpu::ComputePipeline {
-        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
             layout: None,
             module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
             cache: None,
-        })
+        });
+        if let Some(timer) = &self.timer {
+            timer.name_step(module, &pipeline, entry);
+        }
+        pipeline
     }
 
     pub(crate) fn uniform<T: bytemuck::Pod>(&self, value: &T) -> wgpu::Buffer {

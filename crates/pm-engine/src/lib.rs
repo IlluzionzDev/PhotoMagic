@@ -17,6 +17,7 @@ mod memory;
 mod output;
 mod photo;
 mod present;
+mod profile;
 mod repair;
 mod spill;
 mod still;
