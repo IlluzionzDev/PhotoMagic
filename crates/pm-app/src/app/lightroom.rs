@@ -6,6 +6,7 @@ use anyhow::Result;
 use pm_catalog::Lightroom;
 
 use super::{App, Message};
+use crate::crash::guard;
 use crate::folders;
 use crate::model::{Dialog, TakeOver};
 
@@ -30,11 +31,10 @@ impl App {
         self.say(format!("Reading {}…", folders::name(&catalog)), false);
         let send = self.send.clone();
         std::thread::spawn(move || {
-            let found = Lightroom::open(&catalog).map(|all| TakeOver {
-                overview: all.overview(),
-                roots: all.roots.iter().filter(|r| r.photos > 0).cloned().collect(),
-                catalog,
-                without_edits: false,
+            let found = guard(|| {
+                let all = Lightroom::open(&catalog)?;
+                let roots = all.roots.iter().filter(|r| r.photos > 0).cloned().collect();
+                Ok(TakeOver { overview: all.overview(), roots, catalog, without_edits: false })
             });
             send(Message::Lightroom(Box::new(found)));
         });

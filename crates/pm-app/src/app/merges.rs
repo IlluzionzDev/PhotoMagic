@@ -13,6 +13,7 @@ use pm_merge::{Kind, Merged, Panorama, Photos, Projection, merge_hdr};
 use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
 
 use super::{App, Message};
+use crate::crash;
 use crate::model::{Dialog, MergeOptions};
 use crate::ui;
 
@@ -178,7 +179,8 @@ impl App {
         let stopped = stop.clone();
         std::thread::spawn(move || {
             let report = |event| send(Message::Merge(number, event));
-            let result = Photos::open(&gpu, develop, files).and_then(|photos| {
+            let result = crash::guard(|| {
+                let photos = Photos::open(&gpu, develop, files)?;
                 let (stop, report) = (&*stopped, &report);
                 Worker { photos, kind, stop, report }.work(options, &waiting)
             });

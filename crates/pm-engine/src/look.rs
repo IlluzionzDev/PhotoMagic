@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use half::f16;
 use pm_edit::{LENS_STEPS, Profile};
@@ -66,14 +66,14 @@ impl LookCache {
 
     /// Forgets everything, after profiles have been added or replaced.
     pub fn clear(&self) {
-        self.ready.lock().expect("look lock").clear();
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
     pub fn get(&self, profile: Option<&Profile>, kelvin: f32) -> Arc<GpuLook> {
         let Some(profile) = profile else { return self.none.clone() };
         // Camera profiles change gradually with the light. LUTs do not.
         let step = (1e6 / kelvin.max(1000.0) / 2.0).round() as u32;
-        let mut ready = self.ready.lock().expect("look lock");
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         for key in [(profile.name.clone(), 0), (profile.name.clone(), step)] {
             if let Some(found) = ready.get(&key) {
                 return found.clone().unwrap_or_else(|| self.none.clone());

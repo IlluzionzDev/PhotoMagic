@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use pm_edit::{HistoryRecord, Settings};
 use pm_preset::{Frame, read_edit};
-use pm_raw::PhotoFile;
+use pm_raw::{PhotoFile, guard};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -329,17 +329,26 @@ const BATCH: usize = 48;
 
 impl Work {
     fn run(mut self, data: &Path) {
-        if let Some(from) = self.plan.lightroom.clone() {
-            if let Err(e) = self.take_over(&from) {
-                self.problems.push((from.catalog, format!("{e:#}")));
+        let plan = self.plan.clone();
+        let handled = guard(|| {
+            if let Some(from) = &plan.lightroom {
+                if let Err(e) = self.take_over(from) {
+                    self.problems.push((from.catalog.clone(), format!("{e:#}")));
+                }
+            } else if plan.handling == Handling::Add {
+                self.add();
+            } else {
+                self.copy();
             }
-        } else if self.plan.handling == Handling::Add {
-            self.add();
-        } else {
-            self.copy();
+            Ok(())
+        });
+        if let Err(e) = &handled {
+            let place = plan.from.clone().or(plan.files.first().cloned()).unwrap_or_default();
+            self.problems.push((place, format!("the import stopped half way: {e:#}")));
         }
-        // The plan goes only after everything it led to has been written.
-        if !self.plan.quiet && self.deliver(Vec::new(), true) {
+        // The plan goes only after everything it led to has been written. An import that
+        // stopped half way carries on the next time.
+        if handled.is_ok() && !self.plan.quiet && self.deliver(Vec::new(), true) {
             forget_unfinished(data, &self.plan);
         }
         let cancelled = self.stop.load(Ordering::Relaxed);
@@ -380,7 +389,8 @@ impl Work {
             let new: Vec<&PathBuf> =
                 files.iter().filter(|f| !self.known.paths.contains(*f)).collect();
             self.skipped += files.len() - new.len();
-            let read: Vec<_> = new.par_iter().map(|f| (*f, self.reader.arrival(f))).collect();
+            let read: Vec<_> =
+                new.par_iter().map(|f| (*f, guard(|| self.reader.arrival(f)))).collect();
             let mut arrivals = Vec::with_capacity(read.len());
             for (file, result) in read {
                 match result {
@@ -436,7 +446,7 @@ impl Work {
             }
             let read = |found: Found| {
                 let path = found.path.clone();
-                (path, self.reader.known_photo(found, !from.without_edits))
+                (path, guard(|| self.reader.known_photo(found, !from.without_edits)))
             };
             let read: Vec<_> = photos.into_par_iter().map(read).collect();
             let mut arrivals = Vec::with_capacity(read.len());
@@ -490,7 +500,7 @@ impl Work {
                 self.skipped += 1;
                 continue;
             }
-            match self.copy_one(&plan, i, file) {
+            match guard(|| self.copy_one(&plan, i, file)) {
                 Ok(Some((arrival, original))) => {
                     self.known.contents.insert(arrival.facts.content);
                     arrivals.push(arrival);

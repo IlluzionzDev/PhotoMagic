@@ -11,6 +11,7 @@ use pm_catalog::{ContentId, FileId, Looked};
 use pm_raw::PhotoFile;
 
 use super::{App, Message};
+use crate::crash;
 use crate::model::{Dialog, Offer};
 
 /// Photos that are being looked at.
@@ -84,7 +85,10 @@ impl App {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let looked = path.is_file().then(|| look_at(&assistant, path)).transpose();
+                    let look = || path.is_file().then(|| look_at(&assistant, path)).transpose();
+                    // A crash costs one photo, and an error, such as a model that is
+                    // missing, would be the same for all.
+                    let looked = crash::guard(|| Ok(look())).unwrap_or(Ok(None));
                     match looked {
                         Ok(looked) => {
                             let event = CullEvent::Photo(*id, *content, looked);

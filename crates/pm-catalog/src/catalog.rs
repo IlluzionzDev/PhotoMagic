@@ -1,12 +1,14 @@
 //! Opening the catalog, writing to it in the background, and keeping backups.
 
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::Connection;
 
 use crate::library::{Library, Write};
@@ -16,12 +18,19 @@ use crate::{db, time};
 /// Enough changes for one go. The rest follow right after.
 const MOST_AT_ONCE: usize = 20_000;
 
+/// How often to say that nothing can be saved, for as long as that is so.
+const REMIND: Duration = Duration::from_secs(60);
+
+/// Why nothing can be saved at the moment.
+type Trouble = Arc<Mutex<Option<String>>>;
+
 /// Writes changes on its own thread, so a slow disk never holds up the
 /// interface. Dropping it waits until everything has been written.
 pub struct Catalog {
     path: PathBuf,
     changes: Option<Sender<Vec<Write>>>,
     thread: Option<JoinHandle<()>>,
+    trouble: Trouble,
     /// Keeps a second copy of the app from changing the same catalog.
     _lock: fs::File,
 }
@@ -69,10 +78,13 @@ impl Catalog {
             other => other?,
         };
         let (changes, incoming) = channel();
+        let trouble = Trouble::default();
+        let writer = Writer { connection, trouble: trouble.clone(), failed: Box::new(failed) };
         let thread = std::thread::Builder::new()
             .name("catalog".into())
-            .spawn(move || run(connection, &incoming, &failed))?;
-        let catalog = Self { path, changes: Some(changes), thread: Some(thread), _lock: lock };
+            .spawn(move || writer.run(&incoming))?;
+        let (changes, thread) = (Some(changes), Some(thread));
+        let catalog = Self { path, changes, thread, trouble, _lock: lock };
         Ok(Opened { catalog, library, notice })
     }
 
@@ -82,11 +94,14 @@ impl Catalog {
         }
     }
 
-    /// Returns once everything so far is on disk, or if that failed.
-    pub fn wait(&self) {
+    /// Returns once everything so far is on disk, or says why it is not.
+    pub fn wait(&self) -> Result<()> {
         let (done, saved) = channel();
         self.write(vec![Write::Sync(done)]);
-        let _ = saved.recv_timeout(Duration::from_secs(5));
+        saved.recv_timeout(Duration::from_secs(5)).map_err(|_| {
+            let trouble = self.trouble.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            anyhow!(trouble.unwrap_or_else(|| "the disk does not answer".into()))
+        })
     }
 
     pub fn edits(&self) -> Result<db::EditReader> {
@@ -108,58 +123,128 @@ impl Drop for Catalog {
     }
 }
 
-fn run(mut connection: Connection, incoming: &Receiver<Vec<Write>>, failed: &impl Fn(String)) {
-    let mut waiting: Vec<Write> = Vec::new();
-    let mut closing = false;
-    let mut told = false;
-    loop {
-        if waiting.is_empty() {
-            match incoming.recv() {
-                Ok(changes) => waiting = changes,
-                Err(_) => break,
-            }
-        } else if !closing {
-            // Something went wrong last time. Try again before long.
-            match incoming.recv_timeout(Duration::from_secs(2)) {
-                Ok(changes) => waiting.extend(changes),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => closing = true,
-            }
-        }
-        while waiting.len() < MOST_AT_ONCE
-            && let Ok(changes) = incoming.try_recv()
-        {
-            waiting.extend(changes);
-        }
-        match db::write(&mut connection, &waiting) {
-            Ok(()) => {
-                for write in waiting.drain(..) {
-                    if let Write::Sync(done) = write {
-                        let _ = done.send(());
-                    }
+/// What the thread that writes needs.
+struct Writer {
+    connection: Connection,
+    trouble: Trouble,
+    failed: Box<dyn Fn(String) + Send>,
+}
+
+impl Writer {
+    fn run(mut self, incoming: &Receiver<Vec<Write>>) {
+        let mut waiting: Vec<Write> = Vec::new();
+        let mut closing = false;
+        let mut told: Option<Instant> = None;
+        loop {
+            if waiting.is_empty() {
+                match incoming.recv() {
+                    Ok(changes) => waiting = changes,
+                    Err(_) => break,
                 }
-                told = false;
-            }
-            Err(e) => {
-                if !std::mem::replace(&mut told, true) {
-                    failed(format!("Your changes cannot be saved right now: {e:#}"));
-                }
-                if closing {
-                    break;
+            } else if !closing {
+                // Something went wrong last time. Try again before long.
+                match incoming.recv_timeout(Duration::from_secs(2)) {
+                    Ok(changes) => waiting.extend(changes),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => closing = true,
                 }
             }
+            while waiting.len() < MOST_AT_ONCE
+                && let Ok(changes) = incoming.try_recv()
+            {
+                waiting.extend(changes);
+            }
+            let result = self.write(&mut waiting);
+            let trouble = result.err().map(|e| format!("{e:#}"));
+            self.trouble.lock().unwrap_or_else(PoisonError::into_inner).clone_from(&trouble);
+            let Some(trouble) = trouble else {
+                told = None;
+                continue;
+            };
+            if told.is_none_or(|at| at.elapsed() > REMIND) {
+                told = Some(Instant::now());
+                (self.failed)(format!("Your changes cannot be saved right now: {trouble}"));
+            }
+            if closing {
+                break;
+            }
         }
+        // Folds the log into the catalog, so that it is a single file again.
+        let tidy = "PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;";
+        let _ = self.connection.execute_batch(tidy);
     }
-    // Folds the log into the catalog, so that it is a single file again.
-    let _ = connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
+
+    /// Writes changes, and leaves those that have to be tried again.
+    fn write(&mut self, waiting: &mut Vec<Write>) -> Result<()> {
+        match self.attempt(waiting) {
+            Ok(()) => {
+                waiting.drain(..).for_each(tell);
+                return Ok(());
+            }
+            Err(e) if !is_its_own_fault(&e) => return Err(e),
+            Err(_) => {}
+        }
+        // One of them can never be written. That must not hold up the others.
+        let mut lost: Option<(anyhow::Error, usize)> = None;
+        let mut all = std::mem::take(waiting).into_iter();
+        let mut result = Ok(());
+        while let Some(write) = all.next() {
+            match self.attempt(std::slice::from_ref(&write)) {
+                // Whoever waits for it deletes originals once they are sure.
+                Ok(()) if lost.is_none() => tell(write),
+                Ok(()) => {}
+                Err(e) if is_its_own_fault(&e) => lost.get_or_insert((e, 0)).1 += 1,
+                Err(e) => {
+                    waiting.push(write);
+                    waiting.extend(all.by_ref());
+                    result = Err(e);
+                }
+            }
+        }
+        if let Some((e, count)) = lost {
+            let what = if count == 1 { "1 change" } else { "Some changes" };
+            (self.failed)(format!("{what} could not be saved: {e:#}"));
+        }
+        result
+    }
+
+    /// If this thread ended, everything from then on would be lost without a word.
+    fn attempt(&mut self, writes: &[Write]) -> Result<()> {
+        catch_unwind(AssertUnwindSafe(|| db::write(&mut self.connection, writes)))
+            .unwrap_or_else(|_| Err(anyhow!("PhotoMagic made a mistake")))
+    }
+}
+
+fn tell(write: Write) {
+    if let Write::Sync(done) = write {
+        let _ = done.send(());
+    }
+}
+
+fn code(error: &anyhow::Error) -> Option<rusqlite::ErrorCode> {
+    let code = |e: &rusqlite::Error| e.sqlite_error_code();
+    error.chain().find_map(|e| e.downcast_ref::<rusqlite::Error>().and_then(code))
+}
+
+/// Whether a change itself is wrong, so that trying again is of no use. Anything about
+/// the disk or another program may well pass.
+fn is_its_own_fault(error: &anyhow::Error) -> bool {
+    use rusqlite::ErrorCode as Code;
+    let is_wrong = |code| {
+        matches!(
+            code,
+            Code::ConstraintViolation
+                | Code::TypeMismatch
+                | Code::TooBig
+                | Code::ParameterOutOfRange
+        )
+    };
+    code(error).is_none_or(is_wrong)
 }
 
 fn is_damaged(error: &anyhow::Error) -> bool {
     use rusqlite::ErrorCode as Code;
-    error.chain().any(|e| {
-        let code = e.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code);
-        matches!(code, Some(Code::DatabaseCorrupt | Code::NotADatabase))
-    })
+    matches!(code(error), Some(Code::DatabaseCorrupt | Code::NotADatabase))
 }
 
 fn backup_folder(folder: &Path) -> PathBuf {

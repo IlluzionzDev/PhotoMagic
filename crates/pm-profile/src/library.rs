@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context, Result, ensure};
 
@@ -62,7 +62,7 @@ impl ProfileLibrary {
     /// Finds a profile by name. The result is remembered, so this is quick the
     /// second time. `None` if there is no such profile or it cannot be read.
     pub fn get(&self, name: &str) -> Option<Arc<Look>> {
-        let mut ready = self.ready.lock().expect("profile lock");
+        let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         ready
             .entry(name.to_owned())
             .or_insert_with(|| {
@@ -124,7 +124,7 @@ impl ProfileLibrary {
             .with_context(|| format!("cannot create {}", folder.display()))?;
         let to = folder.join(format!("{name}.{kind}"));
         std::fs::write(&to, bytes).with_context(|| format!("cannot write {}", to.display()))?;
-        self.ready.lock().expect("profile lock").remove(name);
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
         Ok(())
     }
 }

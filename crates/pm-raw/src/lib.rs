@@ -379,13 +379,15 @@ impl RawFile {
             if ends { anyhow!("the file ends before the image is complete") } else { e }
         })?;
         // The decoder leaves `raw.orientation` unset, so take it from the metadata.
-        convert(raw, self.brighter(), self.info().unwrap_or_default(), self.quarter_turns())
+        guard(|| {
+            convert(raw, self.brighter(), self.info().unwrap_or_default(), self.quarter_turns())
+        })
     }
 }
 
 /// RAW files are untrusted input. A decoder panic becomes an ordinary error so
 /// one damaged file cannot take the application down.
-fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub fn guard<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|_| Err(anyhow!("the decoder failed on this file; it may be damaged")))
 }

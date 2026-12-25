@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pm_edit::{Canvas, LensCurve, Settings, Warp, WhiteBalance};
 use pm_profile::{Lens, LensDatabase, Shot};
@@ -91,7 +91,7 @@ impl Optics {
 
     fn curve(&self, chosen: Option<&str>) -> Option<Arc<LensCurve>> {
         let Some(name) = chosen else { return self.found.as_ref().map(|f| f.1.clone()) };
-        let mut last = self.chosen.lock().expect("lens lock");
+        let mut last = self.chosen.lock().unwrap_or_else(PoisonError::into_inner);
         if last.as_ref().is_none_or(|(n, _)| n != name) {
             let lens = LensDatabase::bundled().named(name);
             let curve = lens.zip(self.shot).map(|(lens, shot)| Arc::new(lens.curve(shot)));

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Result, anyhow};
 use pm_edit::Settings;
@@ -60,7 +60,7 @@ struct Shared {
 
 impl Shared {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
-        self.waiting.lock().expect("export lock")
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The next photo, once there is one and nobody has asked to wait.
@@ -75,7 +75,7 @@ impl Shared {
             {
                 return Some(job);
             }
-            waiting = self.changed.wait(waiting).expect("export lock");
+            waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }

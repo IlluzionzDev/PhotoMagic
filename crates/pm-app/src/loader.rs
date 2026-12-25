@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -134,7 +134,7 @@ struct Shared {
 
 impl Shared {
     fn work(&self) -> MutexGuard<'_, Work> {
-        self.work.lock().expect("queue lock")
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn next<T>(&self, take: impl Fn(&mut Work) -> Option<T>) -> T {
@@ -143,7 +143,7 @@ impl Shared {
             if let Some(job) = take(&mut work) {
                 return job;
             }
-            work = self.changed.wait(work).expect("queue lock");
+            work = self.changed.wait(work).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }

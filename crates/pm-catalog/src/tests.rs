@@ -723,3 +723,107 @@ fn photos_are_found_by_what_is_wrong_with_them() {
     assert_eq!(found(rule(Field::Sharpness, Test::AtLeast, "80")), photos[1..3]);
     assert_eq!(found(rule(Field::ClosedEyes, Test::Is, "Yes")), photos[1..2]);
 }
+
+#[test]
+fn a_change_that_cannot_be_written_does_not_hold_up_the_others() {
+    let scratch = Scratch::new("at-fault");
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let heard = messages.clone();
+    let opened = Catalog::open(&scratch.0, move |m| heard.lock().unwrap().push(m)).unwrap();
+    let other = rusqlite::Connection::open(opened.catalog.path()).unwrap();
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON settings WHEN NEW.key = 'bad'
+        BEGIN SELECT RAISE(ABORT, 'not this one'); END";
+    other.execute_batch(refuse).unwrap();
+    let setting = |name: &str| Write::Setting(name.into(), "1".into());
+    let (done, saved) = channel();
+    let writes = vec![setting("before"), setting("bad"), setting("after"), Write::Sync(done)];
+    opened.catalog.write(writes);
+    assert!(saved.recv().is_err(), "not everything before it is on disk");
+    opened.catalog.wait().unwrap();
+    assert_eq!(messages.lock().unwrap().len(), 1);
+    assert!(messages.lock().unwrap()[0].contains("not this one"));
+    drop(opened);
+    let library = open(&scratch.0).library;
+    let found = ["before", "bad", "after"].map(|n| library.setting(n).is_some());
+    assert_eq!(found, [true, false, true]);
+}
+
+/// Not a test of its own: the process that the next one kills.
+#[test]
+#[ignore = "runs until it is killed"]
+fn writes_until_it_is_killed() {
+    let Some(folder) = std::env::var_os("PHOTOMAGIC_KILLED") else { return };
+    let opened = open(folder.as_ref());
+    for number in 0..usize::MAX {
+        let last = Write::Setting("last".into(), number.to_string());
+        opened.catalog.write(vec![last, Write::Setting(format!("n{number}"), "x".repeat(900))]);
+        opened.catalog.wait().unwrap();
+        println!("saved {number}");
+    }
+}
+
+#[test]
+fn what_was_saved_survives_being_killed() {
+    use std::io::{BufRead, BufReader};
+    let scratch = Scratch::new("killed");
+    for round in 1..=3 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::writes_until_it_is_killed", "--ignored", "--nocapture"])
+            .env("PHOTOMAGIC_KILLED", &scratch.0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut saved = lines.filter_map(|l| {
+            l.unwrap().split_once("saved ").map(|(_, n)| n.parse::<usize>().unwrap())
+        });
+        let last = saved.nth(40 * round).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let opened = open(&scratch.0);
+        assert!(opened.notice.is_none(), "nothing was damaged");
+        let found = opened.library.setting("last").unwrap().parse::<usize>().unwrap();
+        assert!(found >= last, "{last} was saved, but only {found} is there");
+        assert!((0..=last).all(|n| opened.library.setting(&format!("n{n}")).is_some()));
+    }
+}
+
+/// Needs a small disk of its own, such as a disk image or a `tmpfs` of 8 MB.
+#[test]
+#[ignore = "needs a small disk, in PHOTOMAGIC_SMALL_DISK"]
+fn a_full_disk_loses_nothing() {
+    let disk = std::env::var_os("PHOTOMAGIC_SMALL_DISK").expect("a small disk to fill");
+    let folder = Path::new(&disk).join("full");
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let heard = messages.clone();
+    let opened = Catalog::open(&folder, move |m| heard.lock().unwrap().push(m)).unwrap();
+    let (mut library, _) = busy();
+    opened.catalog.write(std::mem::take(&mut library.writes));
+    opened.catalog.wait().unwrap();
+
+    let filler = folder.join("filler");
+    let mut file = std::fs::File::create(&filler).unwrap();
+    for size in [100_000, 1000, 1] {
+        while std::io::Write::write_all(&mut file, &vec![7; size]).is_ok() {}
+    }
+    for n in 0..20 {
+        library.set_setting(&format!("s{n}"), "x".repeat(20_000));
+        opened.catalog.write(std::mem::take(&mut library.writes));
+    }
+    let why = opened.catalog.wait().unwrap_err().to_string();
+    assert!(why.contains("full"), "{why}");
+    assert_eq!(messages.lock().unwrap().len(), 1);
+    // What was there before can still be read.
+    assert!(opened.catalog.edits().is_ok());
+
+    drop(file);
+    std::fs::remove_file(&filler).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    opened.catalog.wait().unwrap();
+    drop(opened);
+    let again = open(&folder);
+    assert!(again.notice.is_none());
+    assert_eq!(everything(&again.library), everything(&library));
+    drop(again);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

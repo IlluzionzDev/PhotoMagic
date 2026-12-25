@@ -318,7 +318,7 @@ impl App {
                 && let Some(catalog) = writer.upgrade()
             {
                 // It may still be on its way to the disk.
-                catalog.wait();
+                let _ = catalog.wait();
                 return reader.read(id);
             }
             Ok(found)
@@ -467,7 +467,7 @@ impl App {
     /// Reads an edit back from disk, once everything has been written.
     pub fn saved_edit(&self, photo: PhotoId) -> Result<Option<Settings>> {
         let catalog = self.catalog.as_ref().context("there is no catalog")?;
-        catalog.wait();
+        catalog.wait()?;
         Ok(catalog.edits()?.read(photo)?.map(|(edit, _)| edit.settings))
     }
 
@@ -541,27 +541,48 @@ impl App {
         }
     }
 
-    /// Asks first if photos are still being exported. An import that is cut short
-    /// carries on the next time.
-    pub fn may_quit(&self) -> bool {
-        if !self.is_exporting() {
-            return true;
+    /// Asks first if photos are still being exported, or if something would be lost. An
+    /// import that is cut short carries on the next time.
+    pub fn may_quit(&mut self) -> bool {
+        let ask = |title: &str, text: String| {
+            let answer = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title(title)
+                .set_description(text)
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show();
+            answer == rfd::MessageDialogResult::Yes
+        };
+        if self.is_exporting() {
+            let left = self.exports.total - self.exports.done;
+            let left = left + self.model.borrow().exports_pending();
+            let text = format!("{left} still to go. Quit anyway?");
+            if !ask("Photos are still being exported", text) {
+                return false;
+            }
         }
-        let left = self.exports.total - self.exports.done + self.model.borrow().exports_pending();
-        let answer = rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Warning)
-            .set_title("Photos are still being exported")
-            .set_description(format!("{left} still to go. Quit anyway?"))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show();
-        answer == rfd::MessageDialogResult::Yes
+        self.finish_changes();
+        self.flush(true);
+        let Some(Err(why)) = self.catalog.as_ref().map(|catalog| catalog.wait()) else {
+            return true;
+        };
+        let text = format!(
+            "PhotoMagic cannot write to its library: {why:#}. If the disk is full, make some \
+             room and wait a moment. Quit anyway, and lose those changes?"
+        );
+        ask("Your last changes are not saved", text)
+    }
+
+    /// Everything that was begun is done, as far as the library goes.
+    fn finish_changes(&mut self) {
+        self.model.borrow_mut().let_go();
+        self.model.borrow_mut().finish_pending();
+        let _ = self.act();
     }
 
     /// Finishes and saves everything. Safe to call more than once.
     pub fn close(&mut self) {
-        self.model.borrow_mut().let_go();
-        self.model.borrow_mut().finish_pending();
-        let _ = self.act();
+        self.finish_changes();
         self.save_session();
         if self.sidecars_due.is_some() {
             self.sidecars_due = Some(Instant::now());

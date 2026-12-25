@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
@@ -74,7 +74,7 @@ struct Slot {
 
 impl Slot {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
-        self.waiting.lock().expect("queue lock")
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn next(&self, idle: impl Fn()) -> (u64, HelpJob) {
@@ -85,9 +85,12 @@ impl Slot {
                 return (waiting.latest, job);
             }
             waiting = if rested {
-                self.changed.wait(waiting).expect("queue lock")
+                self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner)
             } else {
-                let (waiting, late) = self.changed.wait_timeout(waiting, REST).expect("queue lock");
+                let (waiting, late) = self
+                    .changed
+                    .wait_timeout(waiting, REST)
+                    .unwrap_or_else(PoisonError::into_inner);
                 rested = late.timed_out() && waiting.job.is_none();
                 drop(waiting);
                 if rested {

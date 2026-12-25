@@ -36,7 +36,7 @@ impl Sidecars {
             for Batch { photos, tell } in batches {
                 let mut written = Written { count: 0, problem: None, tell };
                 for (photo, notes) in photos {
-                    match write(&photo, &notes) {
+                    match crate::crash::guard(|| write(&photo, &notes)) {
                         Ok(()) => written.count += 1,
                         Err(e) => {
                             let name = crate::folders::name(&photo);

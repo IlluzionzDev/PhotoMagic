@@ -8,6 +8,7 @@ use pm_edit::HistoryRecord;
 use pm_export::{Afterwards, ColourSpace, Existing, ExportOptions, Format};
 
 use super::{App, Message};
+use crate::crash::guard;
 use crate::folders;
 use crate::model::{Action, ExportFile, ExportScope};
 
@@ -139,7 +140,7 @@ impl App {
         let send = self.send.clone();
         std::thread::spawn(move || {
             // A file that is only half written is read next time.
-            let read = files.into_iter().filter_map(|p| Some((facts_of(&p).ok()?, p)));
+            let read = files.into_iter().filter_map(|p| Some((guard(|| facts_of(&p)).ok()?, p)));
             send(Message::Changed(read.map(|(facts, path)| (path, facts)).collect()));
         });
     }
