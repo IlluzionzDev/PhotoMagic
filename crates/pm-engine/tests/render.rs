@@ -167,10 +167,14 @@ fn colours_too_vivid_for_the_screen_keep_their_shading() {
     let photo = studio.load(&ever_more_vivid([0.0, 1.0, 0.0]));
     let still = studio.still(&photo, &Settings::default());
     let wide = studio.stills.render(&photo, &Settings::default(), DisplaySpace::DisplayP3).unwrap();
-    let red = |still: &pm_engine::Still, x: u32| pixel(&still.rgb, SIZE.0, x, 200)[0];
+    // Over a column, as single pixels are rounded up or down by the noise
+    // that keeps the light of an area what it is.
+    let red = |still: &pm_engine::Still, x: u32| {
+        (150..250).map(|y| pixel(&still.rgb, SIZE.0, x, y)[0] as f32).sum::<f32>() / 100.0
+    };
     // Halfway there it is outside sRGB already, and still not at the edge.
-    assert!(red(&wide, 330) > 30 && red(&still, 330) >= 5, "{}", red(&still, 330));
-    let mut before = 255;
+    assert!(red(&wide, 330) > 30.0 && red(&still, 330) >= 5.0, "{}", red(&still, 330));
+    let mut before = 255.0;
     for x in (30..420).step_by(30) {
         let now = red(&still, x);
         assert!(now < before, "{now} after {before} at {x}");
@@ -178,7 +182,7 @@ fn colours_too_vivid_for_the_screen_keep_their_shading() {
     }
     // Nothing gets more of a channel on the way to having none of it.
     for x in (420..600).step_by(30) {
-        assert!(red(&still, x) <= before, "at {x}");
+        assert!(red(&still, x) <= before + 0.15, "{} after {before} at {x}", red(&still, x));
         before = red(&still, x);
     }
 }
@@ -222,6 +226,36 @@ fn colours_that_the_screen_can_show_are_left_alone() {
         }
     }
     assert!(vivid >= 10 && pale >= 5, "{vivid} vivid colours and {pale} pale ones");
+}
+
+/// A sky gets lighter by less than one of the 256 steps of a file from one
+/// pixel to the next. Rounding must not turn that into bands.
+#[test]
+fn areas_keep_their_light_when_a_picture_is_rounded_for_a_file() {
+    let Some(studio) = studio() else { return };
+    let sky = |x: u32, _: u32| [0.10 + 0.02 * x as f32 / SIZE.0 as f32; 3];
+    let photo = studio.load(&photo_of(sky, 0));
+    let settings = Settings::default();
+    let rounded = studio.still(&photo, &settings);
+    let exact = studio.stills.render_deep(&photo, &settings, DisplaySpace::Srgb).unwrap();
+    let (mut worst, mut far) = (0.0f32, 0);
+    for part in 0..24u32 {
+        let (mut sums, mut count) = ([0.0f32; 2], 0.0);
+        for y in 40..SIZE.1 - 40 {
+            for x in 60 + part * 20..80 + part * 20 {
+                let at = ((y * SIZE.0 + x) * 3 + 1) as usize;
+                let (have, want) = (f32::from(rounded.rgb[at]), f32::from(exact.rgb[at]) / 257.0);
+                // The picture of 16 bits is rounded too, by a 257th of a step.
+                far += usize::from((have - want).abs() >= 1.0 + 1.0 / 257.0);
+                sums = [sums[0] + have, sums[1] + want];
+                count += 1.0;
+            }
+        }
+        worst = worst.max((sums[0] - sums[1]).abs() / count);
+    }
+    // No pixel goes further than to the step above or below, and over an area
+    // of 6400 pixels the steps come as often as the light asks for.
+    assert!(far == 0 && worst < 0.02, "{far} pixels far off, areas off by {worst}");
 }
 
 #[test]

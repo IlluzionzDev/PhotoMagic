@@ -313,8 +313,8 @@ pub(crate) fn rounded(picture: &Picture) -> Still {
                 let value = f32::from(from[c]) / 257.0;
                 // Pure black and white stay pure.
                 let pure = value <= 0.0 || value >= 254.4;
-                let n = (noise[c] & 0xFFFF) as f32 / 65535.0 - (noise[c] >> 16) as f32 / 65535.0;
-                let n = if pure { 0.0 } else { n * 0.5 };
+                // Half a step either way, so areas keep the light they had.
+                let n = if pure { 0.0 } else { (noise[c] >> 8) as f32 / 16_777_216.0 - 0.5 };
                 out[c] = (value + n).round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -399,8 +399,11 @@ mod tests {
         let level = (100.3 * 257.0) as u16;
         let still = |v: u16| rounded(&Picture { width: 100, height: 100, rgb: vec![v; 30_000] });
         let sum: u32 = still(level).rgb.iter().map(|v| u32::from(*v)).sum();
-        // Full noise would hit the average exactly, but could be seen.
-        assert!((sum as f32 / 30_000.0 - 100.3).abs() < 0.15);
+        assert!((sum as f32 / 30_000.0 - 100.3).abs() < 0.02);
+        // Nothing is rounded further than to the step above or below.
+        assert!(still(level).rgb.iter().all(|v| (100..=101).contains(v)));
+        // And what is on a step stays there.
+        assert!(still(100 * 257).rgb.iter().all(|v| *v == 100));
         assert!(still(0).rgb.iter().all(|v| *v == 0) && still(65535).rgb.iter().all(|v| *v == 255));
     }
 }

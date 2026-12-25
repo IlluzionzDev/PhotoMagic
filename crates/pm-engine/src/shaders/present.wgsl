@@ -7,7 +7,7 @@ struct Params {
     warnings: vec4f,         // mark clipped highlights, mark clipped shadows, only show 1 or 2
     strip_rect: vec4f,       // the row of small pictures, or nothing
     proof: vec4f,            // steps of the table or 0, mark what does not fit
-    light: vec4f,            // the number for white, if the window takes light
+    light: vec4f,            // the number for white, if the window takes light; the window's step
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -30,6 +30,29 @@ fn encode(x: vec3f) -> vec3f {
     return select(high, x * 12.92, x <= vec3f(0.0031308));
 }
 
+// PCG hash (Jarzynski and Olano, 2020).
+fn hash(v: vec3u) -> vec3u {
+    var x = v * 1664525u + 1013904223u;
+    x.x += x.y * x.z; x.y += x.z * x.x; x.z += x.x * x.y;
+    x ^= x >> vec3u(16u);
+    x.x += x.y * x.z; x.y += x.z * x.x; x.z += x.x * x.y;
+    return x;
+}
+
+// A window counts in steps: 256 or 1024 from black to white. A photo that gets
+// lighter more slowly than that would show a band for each step. Noise of half
+// a step either way makes each pixel round up exactly as often as the light it
+// should show lies above the step below it, so the eye sees what lies between,
+// and no pixel is ever more than one step off. Light that is exactly one of the
+// window's numbers is shown as that number. The noise stays where it is on the
+// screen from one frame to the next.
+fn stepped(colour: vec3f, at: vec2u) -> vec3f {
+    let noise = vec3f(hash(vec3u(at, 1u))) / 4294967295.0 - 0.5;
+    // Pure black and white stay pure, also where white is a rounding short of 1.
+    let pure = (colour <= vec3f(0.0)) | (colour >= vec3f(1.0 - 0.64 * p.light.y));
+    return colour + select(noise * p.light.y, vec3f(0.0), pure);
+}
+
 // The photo as it will look in a file or on paper.
 fn proofed(rgb: vec3f) -> vec3f {
     if p.proof.x == 0.0 { return rgb; }
@@ -47,6 +70,7 @@ fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
     if all(local >= vec2f(0.0)) && all(local < p.photo_rect.zw) {
         let c = textureLoad(photo, vec2u(local), 0);
         colour = mix(colour, proofed(c.rgb), c.a);
+        if c.a > 0.0 && p.light.y > 0.0 { colour = stepped(colour, vec2u(at.xy)); }
         if c.a > 0.0 && p.warnings.z == 1.0 {
             colour = select(vec3f(0.0), vec3f(1.0), c.rgb >= vec3f(0.999));
         } else if c.a > 0.0 && p.warnings.z == 2.0 {

@@ -1,5 +1,7 @@
-// Rounds a finished tile for a file. With 8 bits, a little noise the size of the
-// rounding step stops smooth skies from showing bands.
+// Rounds a finished tile for a file. With 8 bits, noise of half a rounding step
+// either way stops smooth skies from showing bands: each pixel is rounded up
+// exactly as often as its light lies above the step below it, so areas keep the
+// light they had, and what is exactly on a step stays there.
 
 struct Params {
     offset: vec4u,      // where this tile sits in the picture, and its margin
@@ -25,11 +27,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if any(id.xy >= textureDimensions(output)) { return; }
     let colour = textureLoad(source, id.xy + p.offset.z, 0).rgb;
     let at = id.xy + p.offset.xy;
-    let a = vec3f(hash(vec3u(at, 1u))) / 4294967295.0;
-    let b = vec3f(hash(vec3u(at, 2u))) / 4294967295.0;
+    let even = vec3f(hash(vec3u(at, 1u))) / 4294967295.0;
     // Pure black and white stay pure, give or take rounding.
     let pure = (colour <= vec3f(0.0)) | (colour >= vec3f(0.9975));
-    let noise = select((a - b) * 0.5, vec3f(0.0), pure);
+    let noise = select(even - 0.5, vec3f(0.0), pure);
     textureStore(output, id.xy, vec4f(colour + noise / 255.0, 1.0));
 }
 

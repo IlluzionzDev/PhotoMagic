@@ -110,7 +110,8 @@ struct Params {
     /// Steps along each side of the proof's table, or 0 without one, and whether
     /// to mark what does not fit.
     proof: [f32; 4],
-    /// The number for white if the window takes light, or 0.
+    /// The number for white if the window takes light, or 0. Then the size of
+    /// one of the steps in which the window counts, or 0 if it does not.
     light: [f32; 4],
 }
 
@@ -185,6 +186,17 @@ fn pipeline(
     })
 }
 
+/// How far apart two neighbouring numbers of a window are, where white is 1.
+/// Windows that take light have steps too small to matter.
+fn step_of(format: wgpu::TextureFormat) -> f32 {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Rgb10a2Unorm => 1.0 / 1023.0,
+        F::Bgra8Unorm | F::Rgba8Unorm => 1.0 / 255.0,
+        _ => 0.0,
+    }
+}
+
 impl Presenter {
     pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, display: DisplaySpace) -> Self {
         let shader = gpu.shader("present", include_str!("shaders/present.wgsl"));
@@ -251,7 +263,7 @@ impl Presenter {
                     Some(_) => [output::STEPS as f32, self.mark_changes.into(), 0.0, 0.0],
                     None => [0.0; 4],
                 },
-                light: [self.light.unwrap_or(0.0), 0.0, 0.0, 0.0],
+                light: [self.light.unwrap_or(0.0), step_of(self.format), 0.0, 0.0],
             }),
         );
         let strip = strip.map_or(&self.nothing, |s| s.texture).create_view(&Default::default());
@@ -282,5 +294,100 @@ impl Presenter {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sky that gets lighter by a single step of the window from one side to
+    /// the other is two flat halves without help. With it, the pixels of every
+    /// part come to what the photo holds there.
+    #[test]
+    fn light_between_two_steps_of_the_window_is_shown() {
+        let Ok(gpu) = Gpu::headless() else { return };
+        let (width, height) = (256u32, 64u32);
+        let photo = gpu.photo_target((width, height));
+        // As the photo holds it, which is in fewer digits than are used here.
+        let ramp = |x: u32| {
+            half::f16::from_f32((100.1 + 0.8 * (x as f32 + 0.5) / width as f32) / 255.0).to_f32()
+        };
+        let texels: Vec<half::f16> = (0..width * height)
+            .flat_map(|i| [ramp(i % width), ramp(i % width), ramp(i % width), 1.0])
+            .map(half::f16::from_f32)
+            .collect();
+        gpu.fill_texture(&photo, bytemuck::cast_slice(&texels), width * 8, &mut gpu.pieces(true));
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ui = gpu.texture("no interface", (width, height), 1, format, usage);
+        let window = gpu.texture("a window", (width, height), 1, format, usage);
+        let presenter = Presenter::new(&gpu, format, DisplaySpace::Srgb);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        presenter.render(
+            &mut encoder,
+            &photo.create_view(&Default::default()),
+            [0.0, 0.0, width as f32, height as f32],
+            Warnings::default(),
+            None,
+            &ui.create_view(&Default::default()),
+            &window.create_view(&Default::default()),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let shown = gpu.read_texture(&window).unwrap();
+        // Nothing is further than a step from what it should be.
+        assert!(shown.as_chunks::<4>().0.iter().all(|p| (100..=101).contains(&p[1])));
+        // And every eighth of the width is as light as the photo is there.
+        for part in 0..8u32 {
+            let columns = part * 32..(part + 1) * 32;
+            let mean = |of: &dyn Fn(u32, u32) -> f32| {
+                let all = columns.clone().flat_map(|x| (0..height).map(move |y| (x, y)));
+                all.map(|(x, y)| of(x, y)).sum::<f32>() / (32 * height) as f32
+            };
+            let seen = mean(&|x, y| f32::from(shown[((y * width + x) * 4 + 1) as usize]));
+            let meant = mean(&|x, _| ramp(x) * 255.0);
+            assert!((seen - meant).abs() < 0.03, "part {part}: {seen} for {meant}");
+        }
+        // All three colours have noise of their own, or it would show as grain.
+        let same = shown.as_chunks::<4>().0.iter().filter(|p| p[0] == p[1] && p[1] == p[2]);
+        assert!(same.count() < (width * height) as usize * 2 / 3);
+    }
+
+    #[test]
+    fn black_and_white_stay_what_they_are() {
+        let Ok(gpu) = Gpu::headless() else { return };
+        let (width, height) = (64u32, 64u32);
+        let photo = gpu.photo_target((width, height));
+        let level = |x: u32| if x < width / 2 { 0.0 } else { 1.0 };
+        let texels: Vec<half::f16> = (0..width * height)
+            .flat_map(|i| [level(i % width), level(i % width), level(i % width), 1.0])
+            .map(half::f16::from_f32)
+            .collect();
+        gpu.fill_texture(&photo, bytemuck::cast_slice(&texels), width * 8, &mut gpu.pieces(true));
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let ui = gpu.texture("no interface", (width, height), 1, format, usage);
+        let window = gpu.texture("a window", (width, height), 1, format, usage);
+        let presenter = Presenter::new(&gpu, format, DisplaySpace::Srgb);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        presenter.render(
+            &mut encoder,
+            &photo.create_view(&Default::default()),
+            [0.0, 0.0, width as f32, height as f32],
+            Warnings::default(),
+            None,
+            &ui.create_view(&Default::default()),
+            &window.create_view(&Default::default()),
+        );
+        gpu.queue.submit([encoder.finish()]);
+        let shown = gpu.read_texture(&window).unwrap();
+        for (i, pixel) in shown.as_chunks::<4>().0.iter().enumerate() {
+            let want = if (i as u32 % width) < width / 2 { 0 } else { 255 };
+            assert!(pixel[..3].iter().all(|v| *v == want), "{pixel:?}");
+        }
     }
 }
