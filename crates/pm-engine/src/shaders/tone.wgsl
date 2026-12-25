@@ -41,7 +41,6 @@ struct Params {
 @group(0) @binding(1) var<storage, read> curves: array<vec4f, 256>;
 @group(0) @binding(2) var photo: texture_2d<f32>;
 @group(0) @binding(3) var local: texture_2d<f32>;
-@group(0) @binding(4) var clamped: sampler;
 @group(0) @binding(5) var around: sampler;      // repeats, for hue
 @group(0) @binding(6) var lut: texture_3d<f32>;
 @group(0) @binding(7) var hue_map: texture_3d<f32>;
@@ -255,10 +254,38 @@ fn lut_decode(x: vec3f) -> vec3f {
     return pow(max(x, vec3f(0.0)), vec3f(p.profile.z));
 }
 
+// What the table holds for a colour between its entries. Of the eight entries
+// around the colour, the four are used that lie on the way from the lowest to
+// the highest along the edges, taking first the direction in which the colour
+// is furthest along. A grey is then made of the two greys beside it and nothing
+// else: mixing all eight gives greys between the entries a tint that comes and
+// goes from one entry to the next, in any table that does more than a curve
+// for each of red, green and blue. The graphics card's own mixing also counts
+// in steps of a 256th of the way between two entries, and this does not.
+fn lut_at(colour: vec3f) -> vec3f {
+    // A table has two entries a side or more, so there is always a cell.
+    let cells = vec3i(textureDimensions(lut)) - 1;
+    let at = colour * vec3f(cells);
+    let low = min(vec3i(at), cells - 1);
+    let part = at - vec3f(low);
+    let ahead = step(part.yzx, part.xyz);
+    let behind = 1.0 - ahead;
+    // One step along the direction that is furthest along, and then also along
+    // the one that comes second.
+    let first = vec3i(min(ahead, behind.zxy));
+    let second = vec3i(max(ahead, behind.zxy));
+    let most = max(part.x, max(part.y, part.z));
+    let least = min(part.x, min(part.y, part.z));
+    let middle = part.x + part.y + part.z - most - least;
+    return textureLoad(lut, low, 0).rgb * (1.0 - most)
+        + textureLoad(lut, low + first, 0).rgb * (most - middle)
+        + textureLoad(lut, low + second, 0).rgb * (middle - least)
+        + textureLoad(lut, low + 1, 0).rgb * least;
+}
+
 fn apply_lut(rgb: vec3f) -> vec3f {
     let before_lut = lut_encode(p.look_to_lut * decode(rgb));
-    let size = f32(textureDimensions(lut).x);
-    let to = textureSampleLevel(lut, clamped, (before_lut * (size - 1.0) + 0.5) / size, 0.0).rgb;
+    let to = lut_at(before_lut);
     // Only the change is applied, so colours outside the table's reach survive.
     let before = encode(clamp(p.lut_to_look * lut_decode(before_lut), vec3f(0.0), vec3f(1.0)));
     let after = encode(clamp(p.lut_to_look * lut_decode(to), vec3f(0.0), vec3f(1.0)));

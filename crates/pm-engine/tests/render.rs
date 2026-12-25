@@ -605,6 +605,37 @@ fn profiles_apply_by_their_amount_and_missing_ones_do_nothing() {
     assert!(grey.rgb.as_chunks::<3>().0.iter().all(|p| p[0].abs_diff(p[1]) <= 3));
 }
 
+/// A table can hold greys that are grey among colours that are far from what
+/// went in. Greys that fall between its entries must not pick up any of that.
+#[test]
+fn a_table_whose_greys_are_grey_leaves_no_tint_between_its_entries() {
+    let Some(gpu) = common::gpu() else { return };
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("greys between entries");
+    let _ = std::fs::remove_dir_all(&folder);
+    let library = pm_profile::ProfileLibrary::open(&folder);
+    let lut = pm_profile::Lut::from_fn(9, |[r, g, b]| {
+        let off = (r - g).abs() + (g - b).abs() + (b - r).abs();
+        if off < 1e-6 { [r; 3] } else { [r + 0.25, g, b - 0.15] }
+    });
+    let name = library.add_lut("Tinted beside grey", &lut).unwrap();
+    let develop = pm_engine::Develop::new(&gpu, Arc::new(library));
+    let stills = pm_engine::StillRenderer::new(&gpu, Arc::new(develop));
+    // From black to white, left to right.
+    let photo =
+        common::load(&stills, &photo_of(|x, _| [0.6 * (x as f32 / SIZE.0 as f32).powi(2); 3], 0));
+    let profile = Some(Profile { name, amount: 100.0 });
+    let settings = Settings { profile, ..Default::default() };
+    let still = stills.render(&photo, &settings, pm_engine::DisplaySpace::Srgb).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for x in (4..SIZE.0 - 4).step_by(3) {
+        let [r, g, b] = pixel(&still.rgb, SIZE.0, x, SIZE.1 / 2);
+        assert!((r - g).abs() <= 1 && (b - g).abs() <= 1, "at {x}: {r} {g} {b}");
+        seen.insert(g);
+    }
+    // And it was a ramp over most of the range, so every gap between entries was crossed.
+    assert!(seen.len() > 100 && seen.first().unwrap() < &30 && seen.last().unwrap() > &200);
+}
+
 #[test]
 fn dehaze_clears_haze_and_can_add_it() {
     let Some(studio) = studio() else { return };

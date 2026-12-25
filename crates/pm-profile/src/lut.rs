@@ -74,24 +74,29 @@ impl Lut {
         }
     }
 
+    /// What the table holds for a colour between its entries, as the renderer
+    /// reads it: from the four entries on the way from the lowest of the eight
+    /// around the colour to the highest, along the direction in which the colour
+    /// is furthest along first. A grey is then made of greys alone.
     pub fn sample(&self, colour: [f32; 3]) -> [f32; 3] {
         let last = self.size - 1;
         let at = colour.map(|v| v.clamp(0.0, 1.0) * last as f32);
         let low = at.map(|v| (v as usize).min(last.saturating_sub(1)));
-        let mut out = [0.0; 3];
-        for corner in 0..8usize {
-            let mut weight = 1.0;
-            let mut index = [0; 3];
-            for axis in 0..3 {
-                let up = corner >> axis & 1;
-                let f = at[axis] - low[axis] as f32;
-                weight *= if up == 1 { f } else { 1.0 - f };
-                index[axis] = (low[axis] + up).min(last);
-            }
-            let entry = self.data[(index[2] * self.size + index[1]) * self.size + index[0]];
-            for c in 0..3 {
-                out[c] += entry[c] * weight;
-            }
+        let part: [f32; 3] = std::array::from_fn(|axis| at[axis] - low[axis] as f32);
+        let mut order = [0, 1, 2];
+        order.sort_by(|a, b| part[*b].total_cmp(&part[*a]));
+        let entry = |index: [usize; 3]| {
+            let [r, g, b] = index.map(|i| i.min(last));
+            self.data[(b * self.size + g) * self.size + r]
+        };
+        let mut index = low;
+        let mut share = 1.0 - part[order[0]];
+        let mut out = entry(index).map(|v| v * share);
+        for (step, axis) in order.into_iter().enumerate() {
+            index[axis] += 1;
+            share = part[axis] - order.get(step + 1).map_or(0.0, |next| part[*next]);
+            let colour = entry(index);
+            (0..3).for_each(|c| out[c] += colour[c] * share);
         }
         out
     }
@@ -294,6 +299,45 @@ mod tests {
         let text = "LUT_1D_SIZE 3\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n0 0 0\n0.5 1 0.2\n1 1 1\n";
         let [r, g, b] = Lut::from_cube(text).unwrap().sample([1.0; 3]);
         assert!((r - 0.5).abs() < 1e-5 && (g - 1.0).abs() < 1e-5 && (b - 0.2).abs() < 1e-5);
+    }
+
+    /// A table whose greys are grey, and whose every other entry has a tint.
+    fn tinted_off_grey(size: usize) -> Lut {
+        Lut::from_fn(size, |[r, g, b]| {
+            let off = (r - g).abs() + (g - b).abs() + (b - r).abs();
+            if off < 1e-6 { [r; 3] } else { [r + 0.2, g, b - 0.1] }
+        })
+    }
+
+    #[test]
+    fn greys_between_entries_are_made_of_greys_alone() {
+        let lut = tinted_off_grey(5);
+        for i in 0..=200 {
+            let grey = i as f32 / 200.0;
+            let [r, g, b] = lut.sample([grey; 3]);
+            assert!((r - grey).abs() < 1e-5 && r == g && g == b, "{grey}: {r} {g} {b}");
+        }
+    }
+
+    #[test]
+    fn entries_come_out_as_they_are_and_what_lies_between_runs_evenly() {
+        let lut =
+            Lut::from_fn(9, |[r, g, b]| [0.7 * r + 0.2 * g, 0.5 * g + 0.1, b * 0.9 + 0.1 * r]);
+        let mut seed = 7u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        // What is straight in the table stays straight wherever it is read.
+        for _ in 0..500 {
+            let [r, g, b] = [next(), next(), next()];
+            let got = lut.sample([r, g, b]);
+            let want = [0.7 * r + 0.2 * g, 0.5 * g + 0.1, b * 0.9 + 0.1 * r];
+            assert!((0..3).all(|c| (got[c] - want[c]).abs() < 1e-5), "{got:?} {want:?}");
+        }
+        let lut = tinted_off_grey(3);
+        assert_eq!(lut.sample([0.5, 0.0, 1.0]), [0.7, 0.0, 0.9]);
+        assert_eq!(lut.sample([1.0, 1.0, 1.0]), [1.0; 3]);
     }
 
     #[test]

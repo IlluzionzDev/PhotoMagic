@@ -1043,7 +1043,6 @@ impl Develop {
                     (1, curves.as_entire_binding()),
                     (2, Res::TextureView(&layers.base)),
                     (3, Res::TextureView(&layers.local)),
-                    (4, Res::Sampler(&stages.clamped)),
                     (5, Res::Sampler(&stages.around)),
                     (6, Res::TextureView(&look.lut)),
                     (7, Res::TextureView(&look.hue)),
