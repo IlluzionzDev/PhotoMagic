@@ -172,24 +172,47 @@ fn shrink_mosaic(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
     let (w, h) = (photo.width as usize, photo.height as usize);
     let (width, height) = (w / block, h / block);
     let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
+    // How many samples of each colour a block has. Blocks have even sides.
+    let mut count = [0.0f32; 3];
+    raw.cfa.iter().for_each(|c| count[*c as usize] += (block / 2 * (block / 2)) as f32);
     let mut small = vec![[0.0f32; 4]; width * height];
     small.par_chunks_exact_mut(width.max(1)).enumerate().for_each(|(row, out)| {
-        for (column, out) in out.iter_mut().enumerate() {
-            let (mut sum, mut count, mut full) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
-            for y in 0..block {
-                let start = (row * block + y) * w + column * block;
-                for (x, sample) in raw.samples[start..start + block].iter().enumerate() {
-                    let i = (y % 2) * 2 + x % 2;
-                    let c = raw.cfa[i] as usize;
-                    let level = (f32::from(*sample) - raw.black[i]) * scale[i];
-                    full = full.max(level);
-                    sum[c] += level;
-                    count[c] += 1.0;
+        // Sums of each colour and the largest sample, in `out` itself for now.
+        // Every sample is added in the order of the photo's rows: sums of
+        // numbers like these depend on it.
+        for y in 0..block {
+            let start = (row * block + y) * w;
+            let samples = &raw.samples[start..start + width * block];
+            let at = [(y % 2) * 2, (y % 2) * 2 + 1];
+            let colour = at.map(|i| raw.cfa[i] as usize);
+            let level = |sample: u16, i: usize| (f32::from(sample) - raw.black[i]) * scale[i];
+            for (out, samples) in out.iter_mut().zip(samples.chunks_exact(block)) {
+                let mut full = out[3];
+                if colour[0] == colour[1] {
+                    // No sensor that is known has a row of one colour.
+                    for (x, sample) in samples.iter().enumerate() {
+                        let level = level(*sample, at[x % 2]);
+                        full = full.max(level);
+                        out[colour[0]] += level;
+                    }
+                } else {
+                    // Two sums that the processor can work on at the same time.
+                    let (mut even, mut odd) = (out[colour[0]], out[colour[1]]);
+                    for pair in samples.as_chunks::<2>().0 {
+                        let levels = [level(pair[0], at[0]), level(pair[1], at[1])];
+                        full = full.max(levels[0]).max(levels[1]);
+                        even += levels[0];
+                        odd += levels[1];
+                    }
+                    (out[colour[0]], out[colour[1]]) = (even, odd);
                 }
+                out[3] = full;
             }
+        }
+        for out in out {
             let [r, g, b] =
-                std::array::from_fn(|c| (sum[c] / count[c].max(1.0) * photo.wb[c]).max(0.0));
-            *out = [r, g, b, full];
+                std::array::from_fn(|c| (out[c] / count[c].max(1.0) * photo.wb[c]).max(0.0));
+            *out = [r, g, b, out[3]];
         }
     });
     small
@@ -333,6 +356,69 @@ fn fit(points: &[(f32, f32, f32)]) -> Option<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plain way to shrink a mosaic, which the quick one has to match to the
+    /// last bit.
+    fn shrink_plainly(photo: &RawPhoto, raw: &Mosaic, block: usize) -> Vec<Block> {
+        let (w, h) = (photo.width as usize, photo.height as usize);
+        let (width, height) = (w / block, h / block);
+        let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
+        let mut small = vec![[0.0f32; 4]; width * height];
+        for (at, out) in small.iter_mut().enumerate() {
+            let (row, column) = (at / width, at % width);
+            let (mut sum, mut count, mut full) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+            for y in 0..block {
+                let start = (row * block + y) * w + column * block;
+                for (x, sample) in raw.samples[start..start + block].iter().enumerate() {
+                    let i = (y % 2) * 2 + x % 2;
+                    let c = raw.cfa[i] as usize;
+                    let level = (f32::from(*sample) - raw.black[i]) * scale[i];
+                    full = full.max(level);
+                    sum[c] += level;
+                    count[c] += 1.0;
+                }
+            }
+            let [r, g, b] =
+                std::array::from_fn(|c| (sum[c] / count[c].max(1.0) * photo.wb[c]).max(0.0));
+            *out = [r, g, b, full];
+        }
+        small
+    }
+
+    #[test]
+    fn the_quick_way_to_shrink_changes_nothing() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut roll = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as u16 & 0x3fff
+        };
+        for (width, height, cfa) in [
+            (2600usize, 1300usize, [0u32, 1, 1, 2]),
+            (2051, 1027, [1, 0, 2, 1]),
+            (700, 900, [2, 1, 1, 0]),
+            (4200, 64, [1, 2, 0, 1]),
+            // Not a sensor anyone makes: both in a row are of one colour.
+            (2600, 1300, [1, 1, 0, 2]),
+        ] {
+            let mut photo = noisy([1e-4, 1e-6]);
+            (photo.width, photo.height) = (width as u32, height as u32);
+            photo.wb = [2.1, 1.0, 1.6];
+            let samples = (0..width * height).map(|_| roll()).collect();
+            let (black, white) =
+                ([510.0, 512.0, 513.5, 511.0], [16383.0, 16000.0, 16383.0, 15800.0]);
+            photo.pixels = Pixels::Mosaic(Mosaic { samples, cfa, black, white });
+            let mosaic = photo.mosaic().expect("it was put there just now");
+            let block = (width.max(height).div_ceil(SMALL)).next_multiple_of(2).max(2);
+            let (plain, quick) =
+                (shrink_plainly(&photo, mosaic, block), shrink_mosaic(&photo, mosaic, block));
+            assert_eq!(plain.len(), quick.len());
+            let same =
+                plain.iter().zip(&quick).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
+            assert!(same, "{width}×{height} with {cfa:?}");
+        }
+    }
 
     /// A photo of soft stripes with a known amount of noise.
     pub fn noisy(noise: [f32; 2]) -> RawPhoto {

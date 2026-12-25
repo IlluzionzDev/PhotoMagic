@@ -148,3 +148,31 @@ fn exports_can_wait_and_be_cancelled() {
     let rest = std::iter::from_fn(|| batch.outcomes.recv_timeout(Duration::from_secs(2)).ok());
     assert_eq!(rest.count() + dropped, 2);
 }
+
+#[test]
+fn a_photo_that_was_read_ahead_waits_and_can_be_dropped() {
+    let Some(batch) = Batch::new("ahead") else { return };
+    let photo = batch.sample("one", 4);
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for name in names {
+        batch.add(&photo, vec![output(name, batch.options())]);
+    }
+    assert!(batch.next().result.is_ok());
+    batch.exporter.pause(true);
+    // What had begun is finished. The photo after it has been read by then, and
+    // has to wait like those that have not.
+    let quiet = Duration::from_millis(600);
+    let begun = 1 + std::iter::from_fn(|| batch.outcomes.recv_timeout(quiet).ok()).count();
+    assert!(begun < names.len(), "it was to wait");
+    let dropped = batch.exporter.cancel_waiting();
+    batch.exporter.pause(false);
+    assert!(batch.outcomes.recv_timeout(quiet).is_err(), "nothing that was dropped is made");
+    assert_eq!(begun + dropped, names.len());
+    let made = std::fs::read_dir(batch.folder.join("out")).unwrap().count();
+    assert_eq!(made, begun);
+
+    // And the queue goes on as before.
+    batch.add(&photo, vec![output("later", batch.options())]);
+    assert!(matches!(batch.next().result.unwrap(), Made::File(_)));
+    assert_eq!(batch.exporter.cancel_waiting(), 0);
+}

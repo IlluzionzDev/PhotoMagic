@@ -799,11 +799,12 @@ fn bench_export(gpu: &Gpu, develop: Arc<Develop>, files: &[PathBuf]) -> Result<(
             let mut photo = renderer.develop.load_patiently(&raw);
             gpu.wait();
             let loaded = lap();
-            renderer.develop.add_detail_patiently(&mut photo);
+            renderer.add_detail(&mut photo);
             gpu.wait();
             let detailed = lap();
             let drawn = draw(&renderer, &photo, &everything(photo.size(0)), &options)?;
             let rendered = lap();
+            renderer.recycle(photo);
             encode(drawn, &raw.info, &About::default(), &options)?;
             let encoded = lap();
             let parts = [

@@ -12,6 +12,7 @@ use wgpu::TextureUsages as Use;
 
 use crate::color::{self, to_gpu, vec4};
 use crate::curve;
+use crate::gpu::Pieces;
 use crate::look::LookCache;
 use crate::masks;
 use crate::measure::{measure, to_look};
@@ -179,17 +180,21 @@ impl Develop {
     }
 
     fn prepare(&self, raw: &RawPhoto, patient: bool) -> Photo {
-        let source = self.upload(raw, patient);
+        let mut pieces = self.gpu.pieces(patient);
+        let source = self.upload(raw, &mut pieces);
         let camera_to_work = color::camera_to_work(&raw.xyz_to_cam);
         let luma_work = color::work_luma();
         let luma_camera: [f64; 3] =
             std::array::from_fn(|c| (0..3).map(|r| luma_work[r] * camera_to_work[r][c]).sum());
         let luma = vec4(luma_camera);
-        let measured = measure(raw, [luma[0], luma[1], luma[2]]);
         let quarter_turns = raw.quarter_turns;
         let frame = Frame { width: raw.width, height: raw.height, quarter_turns };
-        let (half, analysis, haze) =
-            self.fill_half(&source, frame, luma, measured.airlight, patient);
+        // The graphics card makes the small photo while the processor measures:
+        // neither has to wait for the other.
+        let half = self.fill_half(&source, frame, &mut pieces);
+        let measured = measure(raw, [luma[0], luma[1], luma[2]]);
+        let (analysis, haze) = self.analysed(&half, frame, luma, measured.airlight, &mut pieces);
+        drop(pieces);
         let parts = Parts {
             frame,
             source,
@@ -212,7 +217,8 @@ impl Develop {
         let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
         let format = wgpu::TextureFormat::R16Uint;
         let texture = self.gpu.texture("clean", size, 1, format, usage);
-        self.gpu.fill_texture(&texture, bytemuck::cast_slice(samples), size.0 * 2, patient);
+        let mut pieces = self.gpu.pieces(patient);
+        self.gpu.fill_texture(&texture, bytemuck::cast_slice(samples), size.0 * 2, &mut pieces);
         Ok(Clean(view(&texture)))
     }
 
@@ -226,24 +232,24 @@ impl Develop {
         new.source.mosaic = Some(mosaic);
         new.source.clean = Some(clean.clone());
         let airlight = photo.measured.airlight;
-        (new.half, new.analysis, new.haze) =
-            self.fill_half(&new.source, photo.frame, photo.luma_camera, airlight, patient);
+        let mut pieces = self.gpu.pieces(patient);
+        new.half = self.fill_half(&new.source, photo.frame, &mut pieces);
+        (new.analysis, new.haze) =
+            self.analysed(&new.half, photo.frame, photo.luma_camera, airlight, &mut pieces);
+        drop(pieces);
         new.id = Photo::next_id();
         new
     }
 
-    /// The photo at half size, and what local adjustments need to know about it.
+    /// The photo at half size.
     fn fill_half(
         &self,
         source: &Source,
         frame: Frame,
-        luma: [f32; 4],
-        airlight: [f32; 3],
-        patient: bool,
-    ) -> (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView) {
+        pieces: &mut Pieces<'_>,
+    ) -> wgpu::TextureView {
         let gpu = &self.gpu;
-        let size = (frame.width, frame.height);
-        let half_size = (size.0 / 2, size.1 / 2);
+        let half_size = (frame.width / 2, frame.height / 2);
         let mips = half_size.0.max(half_size.1).ilog2() + 1;
         let usage = Use::TEXTURE_BINDING | Use::STORAGE_BINDING | Use::COPY_SRC;
         let half = gpu.texture("half", half_size, mips, wgpu::TextureFormat::Rgba16Float, usage);
@@ -275,21 +281,29 @@ impl Develop {
                 ((half_size.0 >> level).max(1), (half_size.1 >> level).max(1)),
             );
         }
+        pieces.submit(encoder);
+        view(&half)
+    }
 
-        if patient {
-            let next = gpu.device.create_command_encoder(&Default::default());
-            gpu.submit(std::mem::replace(&mut encoder, next), true);
-        }
-
-        let half = view(&half);
-        let (analysis, haze) = self.analyse(&mut encoder, &half, size, luma, airlight);
-        gpu.submit(encoder, patient);
-        (half, analysis, haze)
+    /// What local adjustments need to know about a photo, from its half size.
+    fn analysed(
+        &self,
+        half: &wgpu::TextureView,
+        frame: Frame,
+        luma: [f32; 4],
+        airlight: [f32; 3],
+        pieces: &mut Pieces<'_>,
+    ) -> (wgpu::TextureView, wgpu::TextureView) {
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let size = (frame.width, frame.height);
+        let (analysis, haze) = self.analyse(&mut encoder, half, size, luma, airlight);
+        pieces.submit(encoder);
+        (analysis, haze)
     }
 
     /// Sends what the file holds to the graphics card, with what is needed to
     /// make sense of it.
-    fn upload(&self, raw: &RawPhoto, patient: bool) -> Source {
+    fn upload(&self, raw: &RawPhoto, pieces: &mut Pieces<'_>) -> Source {
         use wgpu::TextureFormat as Format;
         let gpu = &self.gpu;
         let wb = [raw.wb[0], raw.wb[1], raw.wb[2], 0.0];
@@ -330,7 +344,7 @@ impl Develop {
         let usage = Use::TEXTURE_BINDING | Use::COPY_DST;
         let texture = gpu.texture("source", (raw.width, raw.height), 1, format, usage);
         let texel = format.block_copy_size(None).expect("a plain format");
-        gpu.fill_texture(&texture, bytes, raw.width * texel, patient);
+        gpu.fill_texture(&texture, bytes, raw.width * texel, pieces);
         let is_mosaic = mosaic.is_some();
         Source { view: view(&texture), params, texel, is_mosaic, mosaic, clean: None }
     }
@@ -366,8 +380,11 @@ impl Develop {
     }
 
     /// The same for threads in the background: see [`Self::load_patiently`].
-    pub fn add_detail_patiently(&self, photo: &mut Photo) {
-        let detail = self.new_detail((photo.frame.width, photo.frame.height));
+    pub fn add_detail_patiently(&self, photo: &mut Photo, reuse: Option<wgpu::Texture>) {
+        let size = (photo.frame.width, photo.frame.height);
+        let detail = reuse
+            .filter(|t| (t.width(), t.height()) == size)
+            .unwrap_or_else(|| self.new_detail(size));
         self.fill_detail(&photo.source, &detail, true);
         photo.detail = Some(detail);
     }
@@ -383,7 +400,8 @@ impl Develop {
         let usage = Use::STORAGE_BINDING | Use::COPY_SRC;
         let format = wgpu::TextureFormat::Rgba16Float;
         let detail = self.gpu.texture("light", (raw.width, raw.height), 1, format, usage);
-        self.fill_detail(&self.upload(raw, true), &detail, true);
+        let source = self.upload(raw, &mut self.gpu.pieces(true));
+        self.fill_detail(&source, &detail, true);
         let bytes = self.gpu.read_texture(&detail)?;
         let less = raw.wb.map(|gain| 1.0 / gain);
         let read = |b: &[u8; 8]| {
@@ -414,6 +432,8 @@ impl Develop {
             view(&self.gpu.texture("scratch", size, 1, wgpu::TextureFormat::Rgba16Float, usage))
         });
         let whole = view(detail);
+        // One strip at a time, so other drawing can slip in between.
+        let mut pieces = self.gpu.pieces(patient);
         for top in (0..size.1).step_by(DETAIL_STRIP as usize) {
             let height = DETAIL_STRIP.min(size.1 - top);
             let strip = self.gpu.uniform(&[top, height, 0, 0]);
@@ -433,8 +453,7 @@ impl Develop {
             step(2, &[params.clone(), strip.clone(), input(1), output(0)], around);
             let result = (4, Res::TextureView(&whole));
             step(3, &[params, strip, input(0), result], (size.0, height));
-            // One at a time, so other drawing can slip in between.
-            self.gpu.submit(encoder, patient);
+            pieces.submit(encoder);
         }
     }
 
@@ -447,7 +466,8 @@ impl Develop {
             wgpu::TextureFormat::Rgba8Unorm,
             Use::TEXTURE_BINDING | Use::COPY_DST,
         );
-        self.gpu.fill_texture(&texture, &preview.rgba, preview.width * 4, false);
+        let mut pieces = self.gpu.pieces(false);
+        self.gpu.fill_texture(&texture, &preview.rgba, preview.width * 4, &mut pieces);
         PreviewImage {
             frame: Frame { width: preview.width, height: preview.height, quarter_turns },
             texture: view(&texture),

@@ -32,6 +32,46 @@ impl Done {
     }
 }
 
+/// Work for the graphics card that a thread in the background hands over piece
+/// by piece. The card always has the next piece ready when it has finished one,
+/// and frames of the window never have more than two pieces ahead of them.
+///
+/// Waiting for each piece before the next is recorded would leave the card with
+/// nothing to do for about as long again as a small piece takes.
+pub(crate) struct Pieces<'a> {
+    gpu: &'a Gpu,
+    patient: bool,
+    before: Option<Done>,
+}
+
+impl Pieces<'_> {
+    /// Starts what has been recorded, once the piece before the last is done.
+    pub(crate) fn submit(&mut self, encoder: wgpu::CommandEncoder) {
+        if !self.patient {
+            self.gpu.queue.submit([encoder.finish()]);
+            return;
+        }
+        let done = Done::default();
+        encoder.on_submitted_work_done(done.setter());
+        self.gpu.queue.submit([encoder.finish()]);
+        if let Some(before) = self.before.replace(done) {
+            self.gpu.wait_for(&before);
+        }
+    }
+}
+
+impl Drop for Pieces<'_> {
+    /// Waits for the last piece.
+    fn drop(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.gpu.wait_for(&before);
+        }
+    }
+}
+
+/// A picture that is on its way from the graphics card into a [`Room`].
+pub(crate) struct Reading(Done);
+
 /// Where a picture from the graphics card can be read.
 pub(crate) struct Room {
     buffer: wgpu::Buffer,
@@ -118,17 +158,10 @@ impl Gpu {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
-    /// Starts what has been recorded. If patient, it also waits until that is done,
-    /// so that frames of the window never have more than one such piece ahead of them.
-    pub(crate) fn submit(&self, encoder: wgpu::CommandEncoder, patient: bool) {
-        let done = Done::default();
-        if patient {
-            encoder.on_submitted_work_done(done.setter());
-        }
-        self.queue.submit([encoder.finish()]);
-        if patient {
-            self.wait_for(&done);
-        }
+    /// For work that comes in pieces. If patient, whoever hands them over waits
+    /// for them: see [`Pieces`].
+    pub(crate) fn pieces(&self, patient: bool) -> Pieces<'_> {
+        Pieces { gpu: self, patient, before: None }
     }
 
     /// Asks again and again, because one long wait would keep the window from
@@ -276,7 +309,7 @@ impl Gpu {
         texture: &wgpu::Texture,
         bytes: &[u8],
         row: u32,
-        patient: bool,
+        pieces: &mut Pieces<'_>,
     ) {
         let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -304,7 +337,7 @@ impl Gpu {
             texture.as_image_copy(),
             texture.size(),
         );
-        self.submit(encoder, patient);
+        pieces.submit(encoder);
     }
 
     /// Memory for [`Self::read`], which can be used again for the next picture.
@@ -326,33 +359,58 @@ impl Gpu {
     /// the graphics card may have to wait for a frame of the window.
     pub(crate) fn read(
         &self,
-        mut encoder: wgpu::CommandEncoder,
+        encoder: wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         room: &Room,
     ) -> Result<Vec<u8>> {
-        let Room { buffer, bytes, stride, height } = room;
+        let reading = self.start_reading(encoder, texture, room);
+        self.finish_reading(room, reading, |rows| {
+            let mut out = Vec::with_capacity((room.bytes * room.height) as usize);
+            rows.for_each(|row| out.extend_from_slice(row));
+            out
+        })
+    }
+
+    /// Starts what has been recorded, and a copy of the texture into `room`,
+    /// which must not be in use for another picture.
+    pub(crate) fn start_reading(
+        &self,
+        mut encoder: wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        room: &Room,
+    ) -> Reading {
         let layout = wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(*stride),
+            bytes_per_row: Some(room.stride),
             rows_per_image: None,
         };
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer, layout },
+            wgpu::TexelCopyBufferInfo { buffer: &room.buffer, layout },
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);
         let done = Done::default();
         let set = done.setter();
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |_| set());
-        self.wait_for(&done);
-        let mapped = buffer.slice(..).get_mapped_range()?;
-        let mut out = Vec::with_capacity((bytes * height) as usize);
-        for row in mapped.chunks_exact(*stride as usize) {
-            out.extend_from_slice(&row[..*bytes as usize]);
-        }
+        room.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| set());
+        Reading(done)
+    }
+
+    /// Waits for a picture, and hands its rows without gaps to `take`. The room
+    /// is free again afterwards.
+    pub(crate) fn finish_reading<T>(
+        &self,
+        room: &Room,
+        reading: Reading,
+        take: impl FnOnce(&mut dyn Iterator<Item = &[u8]>) -> T,
+    ) -> Result<T> {
+        self.wait_for(&reading.0);
+        let mapped = room.buffer.slice(..).get_mapped_range()?;
+        let mut rows =
+            mapped.chunks_exact(room.stride as usize).map(|row| &row[..room.bytes as usize]);
+        let taken = take(&mut rows);
         drop(mapped);
-        buffer.unmap();
-        Ok(out)
+        room.buffer.unmap();
+        Ok(taken)
     }
 }

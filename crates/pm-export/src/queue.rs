@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use pm_edit::Settings;
@@ -50,6 +51,20 @@ struct Waiting {
     jobs: VecDeque<Job>,
     paused: bool,
     closed: bool,
+    /// Counts how often everything that was waiting has been dropped.
+    round: u64,
+    /// How many files are wanted of the photo that is read ahead: one that is
+    /// not waiting any more, and is not being drawn yet.
+    ahead: usize,
+}
+
+/// What to do with a photo that was read ahead.
+enum Turn {
+    Draw,
+    /// It was dropped while it waited for its turn.
+    Skip,
+    /// Nobody wants any more photos.
+    End,
 }
 
 #[derive(Default)]
@@ -63,8 +78,9 @@ impl Shared {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The next photo, once there is one and nobody has asked to wait.
-    fn next(&self) -> Option<Job> {
+    /// The next photo to read, once there is one and nobody has asked to wait,
+    /// and the round it belongs to.
+    fn next(&self) -> Option<(Job, u64)> {
         let mut waiting = self.waiting();
         loop {
             if waiting.closed {
@@ -73,18 +89,56 @@ impl Shared {
             if !waiting.paused
                 && let Some(job) = waiting.jobs.pop_front()
             {
-                return Some(job);
+                waiting.ahead = job.outputs.len();
+                return Some((job, waiting.round));
+            }
+            waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Whether a photo that was read ahead in `round` is to be drawn now. Waits
+    /// for as long as the queue is paused.
+    fn turn(&self, round: u64) -> Turn {
+        let mut waiting = self.waiting();
+        loop {
+            if waiting.closed {
+                return Turn::End;
+            }
+            if waiting.round != round {
+                return Turn::Skip;
+            }
+            if !waiting.paused {
+                waiting.ahead = 0;
+                return Turn::Draw;
             }
             waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
         }
     }
 }
 
-/// Exports photos in the background: one is drawn while the one before it is
-/// being compressed. A photo that fails is reported and the rest carry on.
+/// Exports photos in the background, three at a time: while one is drawn, the
+/// one before it is compressed and the one after it is read. A photo that fails
+/// is reported and the rest carry on.
 pub struct Exporter {
     shared: Arc<Shared>,
 }
+
+/// A photo on its way from its file to being drawn.
+struct Opened {
+    source: PathBuf,
+    /// `None` if none of its files is drawn.
+    raw: Result<Option<RawPhoto>>,
+    complete: Option<Complete>,
+    settings: Settings,
+    about: About,
+    sidecar: Option<Sidecar>,
+    outputs: Vec<Output>,
+    round: u64,
+}
+
+/// How long the graphics card keeps what the next photo could use again, when
+/// no photo comes: see [`StillRenderer::recycle`].
+const KEPT_FOR: Duration = Duration::from_secs(2);
 
 /// A photo on its way from drawing to its file.
 struct Drawn {
@@ -123,18 +177,51 @@ impl Exporter {
         // Some of the processor is left for whoever keeps on editing.
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
         let threads = (cores * 5 / 8).max(1);
-        let pool =
-            Pool(rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok().map(Arc::new));
+        let pool = |threads: usize| {
+            Pool(rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok().map(Arc::new))
+        };
+        // Drawing mostly waits for the graphics card. It has threads of its own, or
+        // it would also wait for a turn among those that read and compress, which
+        // are busy all the time.
+        let (pool, drawing) = (pool((threads - 1).max(1)), pool(2));
+        // Nothing waits between the steps but the one photo that is handed over:
+        // each holds a lot of memory.
+        let (opened, open) = sync_channel::<Opened>(0);
         let (send, receive) = sync_channel::<Drawn>(1);
-        let (gpu, waiting, drawing) = (gpu.clone(), shared.clone(), pool.clone());
+        let (gpu, waiting, reading) = (gpu.clone(), shared.clone(), pool.clone());
         let spawn = |name: &str, work: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new().name(name.into()).spawn(work).expect("a new thread");
         };
+        let queue = shared.clone();
+        spawn(
+            "export-read",
+            Box::new(move || {
+                while let Some((job, round)) = queue.next() {
+                    if opened.send(read(job, round, &reading)).is_err() {
+                        break;
+                    }
+                }
+            }),
+        );
         spawn(
             "export-draw",
             Box::new(move || {
                 let renderer = StillRenderer::new(&gpu, develop);
-                while let Some(job) = waiting.next() {
+                loop {
+                    let job = match open.recv_timeout(KEPT_FOR) {
+                        Ok(job) => job,
+                        Err(RecvTimeoutError::Timeout) => {
+                            renderer.rest();
+                            let Ok(job) = open.recv() else { break };
+                            job
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
+                    match waiting.turn(job.round) {
+                        Turn::Draw => {}
+                        Turn::Skip => continue,
+                        Turn::End => break,
+                    }
                     if !draw_all(&renderer, job, &drawing, &send) {
                         break;
                     }
@@ -160,7 +247,14 @@ impl Exporter {
     /// Drops everything still waiting, and says how many files that were. The
     /// photo in progress is finished.
     pub fn cancel_waiting(&self) -> usize {
-        self.shared.waiting().jobs.drain(..).map(|j| j.outputs.len()).sum()
+        let mut waiting = self.shared.waiting();
+        // The photo that was read ahead has not begun either.
+        waiting.round += 1;
+        let ahead = std::mem::take(&mut waiting.ahead);
+        let dropped = ahead + waiting.jobs.drain(..).map(|j| j.outputs.len()).sum::<usize>();
+        drop(waiting);
+        self.shared.changed.notify_all();
+        dropped
     }
 
     /// Stops after the photo in progress, or carries on.
@@ -181,24 +275,31 @@ impl Drop for Exporter {
     }
 }
 
-/// Draws every file that is wanted of a photo. False once nobody is listening.
-fn draw_all(renderer: &StillRenderer, job: Job, pool: &Pool, send: &SyncSender<Drawn>) -> bool {
+/// Reads a photo, if any of its files is drawn.
+fn read(job: Job, round: u64, pool: &Pool) -> Opened {
     let Job { source, read, complete, settings, about, sidecar, outputs } = job;
+    let drawn = outputs.iter().any(|o| o.options.format.is_drawn());
+    let raw = if drawn { pool.run(|| read().map(Some)) } else { Ok(None) };
+    Opened { source, raw, complete, settings, about, sidecar, outputs, round }
+}
+
+/// Draws every file that is wanted of a photo. False once nobody is listening.
+fn draw_all(renderer: &StillRenderer, job: Opened, pool: &Pool, send: &SyncSender<Drawn>) -> bool {
+    let Opened { source, raw, complete, settings, about, sidecar, outputs, .. } = job;
     let about = Arc::new(about);
-    let mut photo = Ok(None);
     let (mut info, mut reduced) = (Arc::new(PhotoInfo::default()), false);
-    if outputs.iter().any(|o| o.options.format.is_drawn()) {
-        photo = pool.run(|| {
-            let raw = read()?;
+    let photo = raw.and_then(|raw| {
+        let Some(raw) = raw else { return Ok(None) };
+        pool.run(|| {
             let mut photo = renderer.develop.load_patiently(&raw);
             if let Some(complete) = complete {
                 photo = complete(&renderer.develop, &raw, photo)?;
             }
-            renderer.develop.add_detail_patiently(&mut photo);
+            renderer.add_detail(&mut photo);
             (info, reduced) = (Arc::new(raw.info), raw.reduced > 1.0);
             Ok(Some(photo))
-        });
-    }
+        })
+    });
     for output in outputs {
         let is_drawn = output.options.format.is_drawn();
         let pixels = match &photo {
@@ -222,6 +323,9 @@ fn draw_all(renderer: &StillRenderer, job: Job, pool: &Pool, send: &SyncSender<D
         if send.send(drawn).is_err() {
             return false;
         }
+    }
+    if let Ok(Some(photo)) = photo {
+        renderer.recycle(photo);
     }
     true
 }
