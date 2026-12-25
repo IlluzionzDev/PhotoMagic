@@ -4,6 +4,7 @@ mod avif;
 pub(crate) mod gain;
 #[cfg(target_os = "macos")]
 mod heic;
+mod huffman;
 mod jpeg;
 mod jxl;
 mod png;

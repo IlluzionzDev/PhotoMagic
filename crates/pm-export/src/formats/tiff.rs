@@ -1,12 +1,8 @@
-use std::io::Write;
-
 use anyhow::{Result, ensure};
-use flate2::Compression;
-use flate2::write::ZlibEncoder;
 use pm_raw::{Entry, directory};
 use rayon::prelude::*;
 
-use super::{Extras, Pixels};
+use super::{Extras, Pixels, huffman};
 use crate::exif::{self, Details};
 
 /// Rows compressed together, on a processor core of their own.
@@ -26,9 +22,13 @@ pub(super) fn plain(pixels: &Pixels, details: &Details<'_>, extras: &Extras) -> 
 /// Each colour as the difference to the same colour one pixel before, which
 /// compresses far better.
 fn differences(row: &[u16], out: &mut Vec<u8>) {
-    for (i, v) in row.iter().enumerate() {
-        let before = if i < 3 { 0 } else { row[i - 3] };
-        out.extend(v.wrapping_sub(before).to_le_bytes());
+    let start = out.len();
+    out.resize(start + row.len() * 2, 0);
+    let (bytes, _) = out[start..].as_chunks_mut::<2>();
+    // The first pixel has none before it.
+    let before = [0; 3].iter().chain(row);
+    for ((bytes, v), before) in bytes.iter_mut().zip(row).zip(before) {
+        *bytes = v.wrapping_sub(*before).to_le_bytes();
     }
 }
 
@@ -58,13 +58,9 @@ fn write(pixels: &Pixels, details: &Details<'_>, extras: &Extras, pack: bool) ->
                 }
             }
         }
-        if !pack {
-            return Ok(bytes);
-        }
-        // More effort takes three times as long, and saves 5%.
-        let mut packed = ZlibEncoder::new(Vec::new(), Compression::fast());
-        packed.write_all(&bytes)?;
-        Ok(packed.finish()?)
+        // Differences are noise to anything that looks for repeats. A code alone
+        // makes them as small, or smaller, in a quarter of the time.
+        Ok(if pack { huffman::zlib(&bytes) } else { bytes })
     };
     let count = (height as usize).div_ceil(ROWS);
     let strips = (0..count).into_par_iter().map(strip).collect::<Result<Vec<_>>>()?;
