@@ -211,10 +211,10 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     let presets = list.presets.iter().map(|p| ui::ExportPresetRow {
         name: p.name.as_str().into(),
         ticked: list.ticked.contains(&p.name),
-        chosen: list.chosen.as_ref() == Some(&p.name),
+        chosen: list.ticked.is_empty() && list.chosen.as_ref() == Some(&p.name),
     });
     set_list(exporting.get_presets(), presets.collect(), |l| exporting.set_presets(l));
-    exporting.set_has_chosen(list.chosen.is_some());
+    exporting.set_has_chosen(list.ticked.is_empty() && list.chosen.is_some());
     let kinds = model.export_kinds().into_iter().map(|(name, about, folder)| ui::ExportKind {
         name: name.into(),
         about: about.into(),

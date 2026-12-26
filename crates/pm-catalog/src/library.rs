@@ -295,6 +295,11 @@ impl Step {
             _ => None,
         })
     }
+
+    /// Makes one step of this and what was done after it.
+    pub fn append(&mut self, later: Self) {
+        self.rows.extend(later.rows);
+    }
 }
 
 #[derive(Debug, Default)]

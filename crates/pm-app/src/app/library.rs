@@ -14,7 +14,7 @@ use pm_catalog::{
 use super::jobs::IMPORTS;
 use super::{App, Message};
 use crate::flow::Picture;
-use crate::model::{Action, Candidate, Dialog, ImportFolder, Offer};
+use crate::model::{Action, Candidate, Dialog, ImportFolder, Offer, Report};
 use crate::sidecars::{Batch, Written};
 use crate::{bin, folders};
 
@@ -448,9 +448,10 @@ impl App {
                 n => text += &format!(", {n} failed"),
             }
             self.status = None;
-            let report = Some(Offer::Report(text.clone(), lines.clone()));
-            self.ended(IMPORTS, Picture::Import, "Import".into(), text.clone(), failed > 0, report);
-            self.model.borrow_mut().dialog = Some(Dialog::Report(text, lines));
+            let report = Report::new(text.clone(), lines);
+            let offer = Some(Offer::Report(report.clone()));
+            self.ended(IMPORTS, Picture::Import, "Import".into(), text, failed > 0, offer);
+            self.model.borrow_mut().dialog = Some(Dialog::Report(report));
         }
         self.describe();
     }

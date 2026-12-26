@@ -59,6 +59,14 @@ impl ExportList {
         }
     }
 
+    /// The ticked ones, each with a folder of its own.
+    fn all_ticked(&self) -> Vec<ExportPreset> {
+        let ticked = self.presets.iter().filter(|p| self.ticked.contains(&p.name));
+        let mut ticked: Vec<_> = ticked.cloned().collect();
+        keep_apart(&mut ticked);
+        ticked
+    }
+
     /// Replaces the one of the same name, if there is one.
     pub fn keep(&mut self, name: &str, options: &ExportOptions) {
         let name = name.trim();
@@ -77,6 +85,24 @@ impl ExportList {
         if let Some(name) = self.chosen.take() {
             self.presets.retain(|p| p.name != name);
             self.ticked.remove(&name);
+        }
+    }
+}
+
+/// Files of several kinds in one folder would only differ by a number at the end
+/// of their names. So each kind gets a folder inside, named after its preset.
+pub fn keep_apart(presets: &mut [ExportPreset]) {
+    let place =
+        |p: &ExportPreset| (p.options.folder.clone(), p.options.subfolder.trim().to_owned());
+    let places: Vec<_> = presets.iter().map(place).collect();
+    for (i, preset) in presets.iter_mut().enumerate() {
+        let is_shared = places.iter().enumerate().any(|(j, p)| j != i && *p == places[i]);
+        if is_shared {
+            let name = preset.name.replace(['/', '\\', ':'], "-");
+            preset.options.subfolder = match places[i].1.as_str() {
+                "" => name,
+                inside => format!("{inside}/{name}"),
+            };
         }
     }
 }
@@ -158,9 +184,7 @@ impl Model {
 
     /// The name of each ticked preset, what it makes and where that goes.
     pub fn export_kinds(&self) -> Vec<(String, String, String)> {
-        let list = &self.exports;
-        let ticked = list.presets.iter().filter(|p| list.ticked.contains(&p.name));
-        let kind = |preset: &ExportPreset| {
+        let kind = |preset: ExportPreset| {
             let options = &preset.options;
             let folder = options.folder.as_ref().or(self.export.folder.as_ref());
             let mut place = folder.map_or("Asks for a folder".into(), |f| crate::folders::name(f));
@@ -169,14 +193,13 @@ impl Model {
             }
             (preset.name.clone(), describe(options), place)
         };
-        ticked.map(kind).collect()
+        self.exports.all_ticked().into_iter().map(kind).collect()
     }
 
     /// What to make of each photo: all ticked presets, or else what is in the form.
     pub fn export_outputs(&self) -> Vec<ExportOptions> {
-        let list = &self.exports;
-        let ticked = list.presets.iter().filter(|p| list.ticked.contains(&p.name));
-        let mut outputs: Vec<_> = ticked.map(|p| p.options.clone()).collect();
+        let ticked = self.exports.all_ticked().into_iter();
+        let mut outputs: Vec<_> = ticked.map(|p| p.options).collect();
         if outputs.is_empty() {
             outputs.push(self.export.clone());
         }
@@ -191,11 +214,13 @@ impl Model {
     /// Fills the form in from a preset. Those without a folder use the last one.
     pub fn choose_export_preset(&mut self, index: usize) {
         let Some(preset) = self.exports.presets.get(index) else { return };
+        if !self.exports.ticked.is_empty() {
+            // The form is not there, and ticks are easily lost otherwise.
+            return self.exports.tick(index);
+        }
         let folder = preset.options.folder.clone().or_else(|| self.export.folder.take());
         self.export = ExportOptions { folder, ..preset.options.clone() };
         self.exports.chosen = Some(preset.name.clone());
-        // The form is what counts from now on.
-        self.exports.ticked.clear();
         self.export_form += 1;
     }
 

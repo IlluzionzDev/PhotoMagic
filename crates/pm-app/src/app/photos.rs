@@ -175,8 +175,15 @@ impl App {
             None if self.is_reading() => "Looking for photos…".into(),
             None if model.unfiltered > 0 => {
                 empty = Empty::Filtered;
-                title = "No photos match the filter".into();
-                format!("Clear it to see all {}.", count(model.unfiltered, "photo"))
+                let filters = self.ui.global::<ui::Filters>();
+                let elsewhere = model.found_everywhere();
+                filters.set_elsewhere(elsewhere as i32);
+                title = "No photos here match the filter".into();
+                match elsewhere {
+                    0 => format!("Clear it to see all {}.", count(model.unfiltered, "photo")),
+                    1 => "One in another place does.".into(),
+                    n => format!("{n} in other places do."),
+                }
             }
             None if model.library.live().next().is_none() => {
                 empty = Empty::Library;

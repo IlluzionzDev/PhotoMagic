@@ -13,8 +13,8 @@ use pm_catalog::{
 use slint::{ComponentHandle, Model as _, SharedString, VecModel};
 
 use crate::model::{
-    Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen,
-    SourceRow, Tag, Ticks,
+    Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, Offer, QUICK_DEVELOP, RowKind,
+    Screen, SourceRow, Tag, Ticks,
 };
 use crate::panels::{model_of, names, set_list, update};
 use crate::updates::{HOME, problem_page};
@@ -152,7 +152,9 @@ impl Shelf {
         let mut columns = Vec::new();
         for (column, values) in pm_catalog::Column::ALL.into_iter().zip(found) {
             let chosen = filter.columns.get(&column);
-            let has_months = values.iter().any(|(value, _)| matches!(value, Value::Month(_)));
+            let has = |is: fn(&Value) -> bool| values.iter().any(|(value, _)| is(value));
+            let has_years = has(|v| matches!(v, Value::Year(_)));
+            let has_months = has(|v| matches!(v, Value::Month(_)));
             let rows = values.iter().map(|(value, count)| {
                 // A day of the month above it, which says the year.
                 let day = match value {
@@ -160,12 +162,17 @@ impl Shelf {
                     _ => None,
                 };
                 let label = day.map(|day| day.short_day());
+                let depth = match value {
+                    Value::Month(_) => i32::from(has_years),
+                    Value::Number(_) if has_months => 1 + i32::from(has_years),
+                    _ => 0,
+                };
                 ui::ValueRow {
                     label: label
                         .unwrap_or_else(|| column.value_label(&model.library, value))
                         .into(),
                     count: *count as i32,
-                    inner: day.is_some(),
+                    depth,
                     on: chosen.is_some_and(|c| c.contains(value)),
                 }
             });
@@ -192,6 +199,8 @@ impl Shelf {
 
     /// Stars, flags and labels, which are along the bottom everywhere.
     pub fn show_marks(&mut self, ui: &ui::App, model: &Model) {
+        // Edits go to all photos in the survey, but marks only to one.
+        ui.global::<ui::Details>().set_count(model.targets().len() as i32);
         let targets = model.marked();
         let from = Some((model.library.revision, targets));
         if self.marks_from == from {
@@ -201,7 +210,6 @@ impl Shelf {
         let details = ui.global::<ui::Details>();
         let count = self.marks_from.as_ref().map_or(0, |d| d.1.len());
         details.set_any(count > 0);
-        details.set_count(count as i32);
         let (stars, flag, label) = model.common_marks();
         details.set_stars(stars.map_or(-1, i32::from));
         details.set_flag(flag.map_or(-1, |f| f as i32));
@@ -429,11 +437,13 @@ impl Shelf {
                 }
                 dialogs.set_current(ui::Dialog::Rejected);
             }
-            Some(Dialog::Report(title, lines)) => {
+            Some(Dialog::Report(report)) => {
                 if opened {
-                    dialogs.set_report_title(title.as_str().into());
-                    dialogs.set_report(names(lines.iter().map(String::as_str)));
+                    dialogs.set_report_title(report.title.as_str().into());
+                    dialogs.set_report(names(report.lines.iter().map(String::as_str)));
                 }
+                let undo = report.undo.map(Offer::UndoBatch);
+                dialogs.set_report_undoes(undo.is_some_and(|o| model.still_offers(&o)));
                 dialogs.set_current(ui::Dialog::Report);
             }
             Some(Dialog::Problem(text)) => {
@@ -601,6 +611,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         }
     });
     on!(Filters.on_clear release, |m, s| m.change_filter(|f| *f = Filter::default()));
+    on!(Filters.on_look_everywhere release, |m, s| m.browse_source(Source::All, None));
     on!(Filters.on_set_sort release, |m, s, i| {
         m.query.sort.by = SortBy::ALL[place(i).min(SortBy::ALL.len() - 1)];
         m.relist();

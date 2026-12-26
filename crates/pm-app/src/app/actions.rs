@@ -285,12 +285,12 @@ impl App {
 
     pub(super) fn take(&mut self, offer: Offer) {
         match offer {
-            Offer::UndoLast => self.model.borrow_mut().undo_last(),
+            Offer::UndoLast(changes) => self.model.borrow_mut().undo_last(changes),
             Offer::UndoBatch(batch) => self.model.borrow_mut().undo_batch(batch),
             Offer::PutBackWorkflow(at, flow) => {
                 self.model.borrow_mut().put_back_workflow(at, *flow);
             }
-            Offer::Report(title, lines) => self.model.borrow_mut().report(title, lines),
+            Offer::Report(report) => self.model.borrow_mut().report(report),
             Offer::PutBackSnapshot(photo, at, snapshot) => {
                 self.model.borrow_mut().put_back_snapshot(photo, at, *snapshot);
             }

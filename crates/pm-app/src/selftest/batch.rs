@@ -58,7 +58,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     println!("batch: “{}”", app.ui.get_status());
     memory(app, "after the batch")?;
     let report = match &app.model.borrow().dialog {
-        Some(Dialog::Report(title, lines)) => format!("{title}\n{}", lines.join("\n")),
+        Some(Dialog::Report(r)) => format!("{}\n{}", r.title, r.lines.join("\n")),
         _ => anyhow::bail!("there is no report of the damaged photos"),
     };
     println!("{report}");
@@ -130,7 +130,7 @@ fn edit_all(app: &mut App, count: usize) -> Result<()> {
         every(5, 3).into_iter().map(|i| model.photos[i]).collect()
     };
     let patch = Patch::copy(&cropped, &[Group::Crop]);
-    let change = Change::Patch { label: "Crop".into(), patch };
+    let change = Change::Patch { label: "Crop".into(), patch, before: None };
     app.model.borrow_mut().change_many(&photos, &change);
     app.model.borrow_mut().finish_pending();
     app.model.borrow_mut().selection = every(9, 4).into_iter().collect();

@@ -91,7 +91,7 @@ impl Session {
             editor: model.editor.clone(),
             merge: model.merge,
             cull: model.cull,
-            noise: model.noise,
+            noise: model.usual_noise(),
             noise_later: !model.noise_now,
             second_window: model.second_window,
             panels: Some(Panels {

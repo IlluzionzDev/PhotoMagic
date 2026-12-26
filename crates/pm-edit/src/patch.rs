@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::curve::{curve_table, look_up};
-use crate::{CurvePoint, Settings};
+use crate::{CurvePoint, Mask, Settings, Spot};
 
 /// Settings that belong together when copying or making a preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -281,6 +281,79 @@ impl Patch {
         }
         base.with(&changes)
     }
+
+    /// Carries these settings over to another photo. Its own masks and spots
+    /// stay: the same ones are replaced, and the others added. `before` is what
+    /// the photo they come from had until now, if this repeats a change to it.
+    /// Whatever went away there goes away here as well.
+    pub fn carry(&self, base: &Settings, before: Option<&Settings>) -> Settings {
+        let mut new = self.apply(base, 1.0);
+        let plain = Settings::default();
+        let before = before.unwrap_or(&plain);
+        if self.0.contains_key("masks") {
+            let alike = [(|a, b| a.parts == b.parts && a.name == b.name) as Alike<Mask>, |a, b| {
+                a.parts == b.parts
+            }];
+            new.masks = carry_list(&base.masks, &before.masks, &new.masks, &alike);
+        }
+        if self.0.contains_key("spots") {
+            let alike = [(|a, b| a.kind == b.kind && a.path == b.path) as Alike<Spot>];
+            new.spots = carry_list(&base.spots, &before.spots, &new.spots, &alike);
+        }
+        new.sanitised()
+    }
+}
+
+/// Whether two are the same one with other settings.
+type Alike<T> = fn(&T, &T) -> bool;
+
+/// What becomes of `theirs` when elsewhere `before` has turned into `after`.
+fn carry_list<T: Clone + PartialEq>(
+    theirs: &[T],
+    before: &[T],
+    after: &[T],
+    alike: &[Alike<T>],
+) -> Vec<T> {
+    let find = |list: &[Option<T>], wanted: &T| {
+        let mut ways = alike.iter();
+        ways.find_map(|is_same| {
+            list.iter().position(|t| t.as_ref().is_some_and(|t| is_same(t, wanted)))
+        })
+    };
+    let mut theirs: Vec<Option<T>> = theirs.iter().cloned().map(Some).collect();
+    let mut old: Vec<Option<T>> = before.iter().cloned().map(Some).collect();
+    let mut placed = vec![None; theirs.len()];
+    let mut added = Vec::new();
+    // Those that kept their shape first, so that only the ones that moved are left.
+    let mut moved = Vec::new();
+    for new in after {
+        let was = find(&old, new).and_then(|at| old[at].take());
+        if was.as_ref() == Some(new) {
+            continue;
+        }
+        match find(&theirs, new) {
+            Some(at) => {
+                theirs[at] = None;
+                placed[at] = Some(new.clone());
+            }
+            None if was.is_none() => moved.push(new.clone()),
+            None => added.push(new.clone()),
+        }
+    }
+    // What is left of the old ones has got another shape, or is gone.
+    let mut moved = moved.into_iter();
+    for old in old.iter().flatten() {
+        let new = moved.next();
+        match find(&theirs, old) {
+            Some(at) => {
+                theirs[at] = None;
+                placed[at] = new;
+            }
+            None => added.extend(new),
+        }
+    }
+    added.extend(moved);
+    theirs.into_iter().zip(placed).filter_map(|(old, new)| old.or(new)).chain(added).collect()
 }
 
 /// Moves every number in `to` along the line from its counterpart in `from`.
@@ -419,6 +492,52 @@ mod tests {
         assert_eq!(patch.apply(&Settings::default(), 1.0).masks, after.masks);
         let half = patch.apply(&Settings::default(), 0.5);
         assert_eq!((half.masks[0].amount, half.masks[0].adjust.exposure), (50.0, -1.0));
+    }
+
+    fn mask(name: &str, across: f32, exposure: f32) -> Mask {
+        let shape = Shape::Linear { from: [across, 0.0], to: [across, 0.5] };
+        let adjust = Local { exposure, ..Local::default() };
+        Mask { name: name.into(), parts: vec![shape.into()], adjust, ..Mask::default() }
+    }
+
+    #[test]
+    fn pasting_masks_keeps_those_that_the_photo_has() {
+        let of = |masks: Vec<Mask>| Settings { masks, ..Settings::default() };
+        let source = of(vec![mask("Linear", 0.1, 1.0), mask("Linear 2", 0.2, 1.0)]);
+        let own = of(vec![mask("Linear", 0.9, -1.0), mask("Other", 0.2, -1.0)]);
+        let patch = Patch::copy(&source, &[Group::Masks]);
+        let once = patch.carry(&own, None);
+        // The same name says nothing, but the same shape is the same mask.
+        assert_eq!(
+            once.masks,
+            [mask("Linear", 0.9, -1.0), mask("Linear 2", 0.2, 1.0), mask("Linear", 0.1, 1.0)]
+        );
+        assert_eq!(patch.carry(&once, None), once, "a second time changes nothing");
+    }
+
+    #[test]
+    fn repeating_a_change_to_a_mask_leaves_the_others_alone() {
+        let of = |masks: Vec<Mask>| Settings { masks, ..Settings::default() };
+        let (a, b, own) = (mask("A", 0.1, 1.0), mask("B", 0.2, 1.0), mask("Own", 0.9, -1.0));
+        let before = of(vec![a.clone(), b.clone()]);
+        let there = of(vec![own.clone(), b.clone(), a.clone()]);
+        let repeat = |after: Vec<Mask>| {
+            let after = of(after);
+            Patch::difference(&before, &after).carry(&there, Some(&before)).masks
+        };
+        let (moved, brighter) = (mask("B", 0.3, 1.0), mask("B", 0.2, 2.0));
+        assert_eq!(repeat(vec![a.clone(), moved.clone()]), [own.clone(), moved, a.clone()]);
+        assert_eq!(repeat(vec![a.clone(), brighter.clone()]), [own.clone(), brighter, a.clone()]);
+        assert_eq!(repeat(vec![a.clone()]), [own.clone(), a.clone()]);
+        let new = mask("New", 0.5, 0.5);
+        let more = repeat(vec![a.clone(), b.clone(), new.clone()]);
+        assert_eq!(more, [own.clone(), b.clone(), a.clone(), new]);
+        // Where a mask is missing, a change to it brings it along.
+        let bare = Patch::difference(&before, &of(vec![a, mask("B", 0.2, 2.0)]));
+        assert_eq!(
+            bare.carry(&of(vec![own.clone()]), Some(&before)).masks,
+            [own, mask("B", 0.2, 2.0)]
+        );
     }
 
     #[test]

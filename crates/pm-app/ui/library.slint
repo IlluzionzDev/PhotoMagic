@@ -162,8 +162,8 @@ export component SourceList inherits Rectangle {
     }
 }
 
-// `inner` is for days below their month.
-export struct ValueRow { label: string, count: int, on: bool, inner: bool }
+// `depth` is for months below their year, and days below their month.
+export struct ValueRow { label: string, count: int, on: bool, depth: int }
 // `weight` is how much of the width it needs, compared to the others.
 export struct Column { title: string, rows: [ValueRow], weight: float }
 
@@ -198,6 +198,9 @@ export global Filters {
     callback toggle-columns;
     callback toggle-value(int, int);
     callback clear;
+    // How many photos in other places the filter would find.
+    in property <int> elsewhere;
+    callback look-everywhere;
     callback set-sort(int);
     callback turn-sort;
     callback set-thumb-size(float);
@@ -466,7 +469,7 @@ export component FilterBar inherits Rectangle {
                         accessible-role: list-item;
                         accessible-label: value.label;
                         Text {
-                            x: value.inner ? 22px : 11px;
+                            x: 11px + value.depth * 11px;
                             width: parent.width - self.x - amount.width - 18px;
                             text: value.label;
                             overflow: elide;

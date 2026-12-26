@@ -17,7 +17,7 @@ use pm_engine::Develop;
 use super::{App, Message};
 use crate::crash;
 use crate::flow::{Picture, State, Task, count, time_left};
-use crate::model::{Deed, ExportBatch, Model, Offer, Run, Screen, Shot, StepKind};
+use crate::model::{Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind};
 
 /// Photos whose settings are worked out at the same time. Reading a file and
 /// preparing it take turns between the disk, the processor and the graphics chip.
@@ -82,7 +82,7 @@ impl Job {
         let [edit, prepare] = [self.pace[0].unwrap_or(0.4), self.pace[1].unwrap_or(usual)];
         let edits_left = (self.to_edit.len() + self.editing) as f32;
         // Any of those may need a model as well.
-        let more = if self.run.prepare && self.run.exports.is_empty() && self.needs_models() {
+        let more = if self.run.prepare && self.export.is_none() && self.needs_models() {
             edits_left
         } else {
             0.0
@@ -229,17 +229,13 @@ fn took(began: Instant) -> String {
 impl App {
     /// Starts something that the model has found the photos for.
     pub(super) fn start_run(&mut self, mut run: Run) {
-        let export = match std::mem::take(&mut run.exports) {
-            outputs if outputs.is_empty() => None,
-            outputs => match self.plan_export(&run.photos, outputs) {
-                Some(batch) => Some(batch),
-                // The user thought better of it.
-                None => {
-                    self.model.borrow_mut().close_batch(run.batch);
-                    return;
-                }
-            },
-        };
+        let mut export = None;
+        if !run.exports.is_empty() {
+            // Nothing has been done so far, in case the user thinks better of it.
+            let Some(batch) = self.plan_export(&run.photos, run.exports.clone()) else { return };
+            export = Some(batch);
+            run = self.model.borrow_mut().begin(run);
+        }
         self.edit_at_once(&mut run);
         // The photo on screen gets all of its help already.
         let on_screen = {
@@ -292,7 +288,9 @@ impl App {
         let shot = model.open_document().map(|d| d.shot.clone()).unwrap_or_default();
         let edit = |now: Settings, deed: &Deed| deed.apply(&now, &shot, Some(photo), None);
         let new = run.deeds.iter().fold(base.clone(), edit);
-        model.worked_out(run.batch, &run.name, only, &base, new);
+        if model.worked_out(run.batch, &run.name, only, &base, new) {
+            model.mark_worked(run, only);
+        }
         let changed = model.close_batch(run.batch);
         let in_develop = model.screen == Screen::Develop;
         drop(model);
@@ -310,9 +308,12 @@ impl App {
         for batch in undone {
             // Nothing more is to come of what was undone.
             self.jobs.all.retain(|job| job.run.batch != batch);
-            let of_it = |e: &&mut Ended| e.offer == Some(Offer::UndoBatch(batch));
-            for ended in self.jobs.ended.iter_mut().filter(of_it) {
-                ended.offer = None;
+            for ended in &mut self.jobs.ended {
+                match &mut ended.offer {
+                    Some(Offer::UndoBatch(b)) if *b == batch => ended.offer = None,
+                    Some(Offer::Report(r)) if r.undo == Some(batch) => r.undo = None,
+                    _ => continue,
+                }
                 ended.about += ", undone";
             }
         }
@@ -457,6 +458,7 @@ impl App {
                             let prepares = prepares && !needed(&new).is_empty();
                             let (batch, name) = (job.run.batch, &job.run.name);
                             if model.worked_out(batch, name, photo, &base, *new) {
+                                model.mark_worked(&job.run, photo);
                                 job.edited += 1;
                                 job.to_prepare.extend(prepares.then_some(photo));
                             } else {
@@ -530,7 +532,9 @@ impl App {
             0 => undo.clone(),
             _ => {
                 let title = format!("{}: {} went wrong", run.name, count(failed, "photo"));
-                Some(Offer::Report(title, job.failures.clone()))
+                let lines = job.failures.clone();
+                let undo = (changed > 0).then_some(run.batch);
+                Some(Offer::Report(Report { title, lines, undo }))
             }
         };
         let picture = run.kind.map_or(Picture::Workflow, Picture::Step);

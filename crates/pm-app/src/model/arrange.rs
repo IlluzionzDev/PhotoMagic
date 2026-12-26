@@ -207,7 +207,11 @@ impl Model {
 
     /// Scrolls the grid just enough to show the current photo.
     pub(super) fn reveal_current(&mut self) {
-        let (top, bottom) = self.grid_rows().row_span(self.index);
+        self.reveal(self.index);
+    }
+
+    pub(super) fn reveal(&mut self, index: usize) {
+        let (top, bottom) = self.grid_rows().row_span(index);
         let bar = if self.has_selection_bar() { SELECTION_BAR * self.scale } else { 0.0 };
         if top < self.scroll {
             self.scroll = top;

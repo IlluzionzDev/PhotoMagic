@@ -1,5 +1,6 @@
 //! The library, its database and importing, tried together.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -9,6 +10,7 @@ use pm_edit::{History, Settings};
 use pm_raw::sample::Sample;
 
 use crate::scratch::Scratch;
+use crate::time::Civil;
 use crate::*;
 
 fn facts(seed: u8) -> Facts {
@@ -357,9 +359,46 @@ fn many_days_are_folded_into_their_months() {
     assert_eq!(l.list(&query).photos.len(), 3);
     let days = dates(&query);
     assert_eq!((days.len(), days[3].as_str()), (6, "31 May 2026: 1"));
+    // Photos are found by typing a date as well.
+    let found = |text: &str| {
+        let filter = Filter { text: text.into(), ..Default::default() };
+        l.list(&Query { filter, ..Query::default() }).photos.len()
+    };
+    let counts =
+        ["may", "June 2026", "31 may", "may 31, 2026", "2026-06", "2026-07-04", "2025", "mayor"];
+    assert_eq!(counts.map(found), [3, 30, 1, 1, 30, 1, 0, 0]);
     // Within one month, days are enough.
     let few = library(3).0.columns(&Query::default())[0].clone();
     assert!(few.iter().all(|(value, _)| matches!(value, Value::Number(_))));
+}
+
+#[test]
+fn years_hold_their_months_when_there_are_many() {
+    let mut l = Library::default();
+    l.finish_loading();
+    // One photo in every month from January 2023 until June 2026.
+    for i in 0..42_u8 {
+        let mut new = arrival(&format!("/p/{i}.CR3"), i);
+        new.facts.taken =
+            Some(Civil::date(2023 + i32::from(i / 12), u32::from(i % 12) + 1, 3).seconds());
+        l.add_file(&new, 7);
+    }
+    let dates = |wanted: &[Value]| -> Vec<String> {
+        let chosen = wanted.iter().cloned().collect::<BTreeSet<_>>();
+        let columns =
+            if chosen.is_empty() { BTreeMap::new() } else { [(Column::Date, chosen)].into() };
+        let query = Query { filter: Filter { columns, ..Default::default() }, ..Query::default() };
+        let counts = &l.columns(&query)[0];
+        counts.iter().map(|(v, n)| format!("{}: {n}", Column::Date.value_label(&l, v))).collect()
+    };
+    assert_eq!(dates(&[]), ["2026: 6", "2025: 12", "2024: 12", "2023: 12"]);
+    let open = dates(&[Value::Year(2026)]);
+    assert_eq!(
+        (open.len(), &open[..3]),
+        (10, &["2026: 6", "Jun 2026: 1", "May 2026: 1"].map(String::from)[..])
+    );
+    let deeper = dates(&[Value::Month(2026 * 12 + 4)]);
+    assert_eq!(deeper[2..5], ["May 2026: 1", "3 May 2026: 1", "Apr 2026: 1"].map(String::from));
 }
 
 #[test]

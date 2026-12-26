@@ -31,7 +31,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     let added = app.model.borrow().library.live().count() - before;
     ensure!(added == 5, "{added} photos and copies instead of 5");
     let report = match &app.model.borrow().dialog {
-        Some(Dialog::Report(title, lines)) => format!("{title}\n{}", lines.join("\n")),
+        Some(Dialog::Report(r)) => format!("{}\n{}", r.title, r.lines.join("\n")),
         _ => anyhow::bail!("there is no report"),
     };
     println!("{report}");

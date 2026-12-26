@@ -7,6 +7,7 @@ use winit::event::WindowEvent;
 
 use super::looks::{both, choose, dialog, look};
 use super::*;
+use crate::model::{Held, Offer, Report};
 
 /// Gives the window another size, as if somebody had dragged its corner.
 fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
@@ -28,6 +29,69 @@ fn rest_on(app: &mut App, x: f32, y: f32) -> Result<()> {
         settle(app)?;
     }
     Ok(())
+}
+
+/// What tells people what is about to happen, what has, and how to go back.
+fn trust(app: &mut App, folder: &Path) -> Result<()> {
+    // The keyboard goes away from the photo that others are matched to.
+    choose(app, 2..3)?;
+    let current = app.model.borrow().index;
+    app.model.borrow_mut().hold(Held { shift: true, ..Held::default() });
+    command(app, Command::NextPhoto)?;
+    command(app, Command::NextPhoto)?;
+    app.model.borrow_mut().hold(Held::default());
+    ensure!(app.model.borrow().index == current, "the photo to copy from has changed");
+    ensure!(app.model.borrow().selection.len() == 3, "Shift did not select on the way");
+    dialog(app, folder, Command::Sync, "v01-sync")?;
+    command(app, Command::BlackAndWhite)?;
+    settle(app)?;
+    app.model.borrow_mut().actions.clear();
+    let batch = match app.offered() {
+        Some(Offer::UndoBatch(batch)) => batch,
+        other => anyhow::bail!("this is offered: {other:?}"),
+    };
+    let lines = vec!["IMG_0001.CR3: the file is damaged".to_owned()];
+    let title = "Black and white: 1 photo went wrong".to_owned();
+    app.model.borrow_mut().report(Report { title, lines, undo: Some(batch) });
+    look(app, folder, "v02-report")?;
+    app.ui.global::<ui::Dialogs>().invoke_undo_report();
+    settle(app)?;
+    // With its message, for once.
+    screenshot(app, folder, "v03-undone")?;
+    ensure!(app.offered().is_none(), "what was undone is offered again");
+
+    // What was typed is only found elsewhere.
+    let (inside, outside) = {
+        let mut model = app.model.borrow_mut();
+        let inside = model.photos[0];
+        let name = model.name_of(model.photos[5]);
+        model.selection = [0].into();
+        model.save_collection(None, "One", Kind::Manual(Default::default()));
+        (inside, name)
+    };
+    settle(app)?;
+    {
+        let mut model = app.model.borrow_mut();
+        let Source::Collection(one) = model.query.source else { anyhow::bail!("no collection") };
+        model.library.collect(one, &[inside], true);
+        model.filter_bar = true;
+        model.change_filter(|f| f.text = outside.trim_end_matches(".CR3").into());
+    }
+    look(app, folder, "v04-found-elsewhere")?;
+    app.ui.global::<ui::Filters>().invoke_look_everywhere();
+    settle(app)?;
+    ensure!(app.model.borrow().photos.len() == 1, "it was not found in all photos");
+    app.ui.global::<ui::Filters>().invoke_clear();
+    app.model.borrow_mut().filter_bar = false;
+    settle(app)?;
+
+    app.model.borrow_mut().exports.ticked.clear();
+    app.model.borrow_mut().exports.tick(1);
+    app.model.borrow_mut().exports.tick(3);
+    choose(app, 0..4)?;
+    dialog(app, folder, Command::Export, "v05-export-kinds")?;
+    app.model.borrow_mut().exports.ticked.clear();
+    dialog(app, folder, Command::NewCollection, "v06-new-collection")
 }
 
 /// Everything that opens at the pointer, and photos on their way to a collection.
@@ -135,6 +199,8 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().import.ticked = (0..9).collect();
     look(app, folder, "s14-import")?;
     command(app, Command::Library)?;
+
+    trust(app, folder)?;
 
     // Several in Develop, and what the first tour did not open.
     choose(app, 5..9)?;

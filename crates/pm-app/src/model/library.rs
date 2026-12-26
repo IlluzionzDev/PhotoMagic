@@ -1,7 +1,7 @@
 //! The library: what is listed, culling, collections, keywords and stacks, and
 //! taking any of it back.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use pm_catalog::{
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Action, Change, Compare, Dialog, Document, Model, Shot, Tool};
 use crate::commands::Command;
+use crate::flow::count;
 
 /// What fills the middle of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,17 +61,29 @@ pub(super) struct Batch {
     pub photos: Vec<(PhotoId, usize)>,
 }
 
+impl Batch {
+    /// The photos that are different now, whether by their settings or their marks.
+    fn changed(&self) -> HashSet<PhotoId> {
+        let edited = self.photos.iter().map(|(id, _)| *id);
+        edited.chain(self.notes.iter().flat_map(Step::photos)).collect()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Log {
     pub done: Vec<Done>,
     pub undone: Vec<Done>,
+    /// Goes up whenever something is done or taken back.
+    pub changes: u64,
 }
 
-/// More than anyone would go back by hand.
-const LONGEST: usize = 300;
+/// Every star and flag is one, so that a long evening with thousands of photos
+/// does not push out what was done to all of them before.
+const LONGEST: usize = 5000;
 
 impl Log {
     pub fn add(&mut self, done: Done) {
+        self.changes += 1;
         self.undone.clear();
         self.done.push(done);
         if self.done.len() > LONGEST {
@@ -99,11 +112,19 @@ impl Log {
         self.find(number).map(|at| self.done.remove(at))
     }
 
+    pub fn has(&self, number: u64) -> bool {
+        self.find(number).is_some()
+    }
+
+    pub fn is_undone(&self, number: u64) -> bool {
+        self.undone.iter().any(|d| matches!(d, Done::Together(b) if b.number == number))
+    }
+
     /// How many photos a batch has changed. One that did nothing is forgotten.
     pub fn close(&mut self, number: u64) -> usize {
         let Some(at) = self.find(number) else { return 0 };
         let Done::Together(batch) = &self.done[at] else { return 0 };
-        let count = batch.photos.len();
+        let count = batch.changed().len();
         if count == 0 && batch.notes.is_none() {
             self.done.remove(at);
         }
@@ -276,6 +297,15 @@ impl Model {
             }
         };
         (title, about)
+    }
+
+    /// How many photos the filter would find if it was not only for this place.
+    pub fn found_everywhere(&self) -> usize {
+        if self.query.source == Source::All {
+            return 0;
+        }
+        let query = Query { source: Source::All, ..self.effective_query() };
+        self.library.list(&query).photos.len()
     }
 
     pub fn name_of(&self, id: PhotoId) -> String {
@@ -747,7 +777,8 @@ impl Model {
     }
 
     pub(super) fn offer_undo(&mut self, text: String) {
-        self.actions.push(Action::Say { text, offer: Some(super::Offer::UndoLast) });
+        let offer = Some(super::Offer::UndoLast(self.log.changes));
+        self.actions.push(Action::Say { text, offer });
     }
 }
 
@@ -765,14 +796,13 @@ pub fn keyword_paths(typed: &str) -> Vec<Vec<String>> {
 
 // Undo and redo, which take back whatever happened last.
 impl Model {
-    /// The last thing that can be taken back from here. Edits of photos that
-    /// are not on screen are left alone.
+    /// The last thing that was done, wherever that was.
     fn last(&self, log: &[Done]) -> Option<usize> {
-        let here = self.current();
-        let last = log.iter().rposition(|d| !matches!(d, Done::Edit(id) if Some(*id) != here))?;
+        let last = log.len().checked_sub(1)?;
         // A batch that was asked for before that may have come to this photo later.
         let Done::Edit(id) = log[last] else { return Some(last) };
-        let step = (id, self.documents.get(&id)?.history.position());
+        let Some(document) = self.documents.get(&id) else { return Some(last) };
+        let step = (id, document.history.position());
         let is_later = |d: &Done| matches!(d, Done::Together(b) if b.photos.contains(&step));
         log[..last].iter().rposition(is_later).or(Some(last))
     }
@@ -789,67 +819,124 @@ impl Model {
         self.finish_drag();
         self.finish_pending();
         self.end_preview();
-        let from = if redo { &mut self.log.undone } else { &mut self.log.done };
-        let entries = std::mem::take(from);
-        let at = self.last(&entries);
-        let from = if redo { &mut self.log.undone } else { &mut self.log.done };
-        *from = entries;
-        match at.map(|at| from.remove(at)) {
-            Some(done) => self.retrace_done(done, redo),
-            // Steps from before the app was started.
-            None => {
-                if let Some(id) = self.current().filter(|_| self.screen == Screen::Develop) {
-                    let step = if redo { History::redo } else { History::undo };
-                    self.retrace_photo(id, step);
-                }
+        self.dirty = true;
+        loop {
+            let from = if redo { &self.log.undone } else { &self.log.done };
+            let Some(at) = self.last(from) else { break };
+            let from = if redo { &mut self.log.undone } else { &mut self.log.done };
+            let done = from.remove(at);
+            if self.retrace_done(done, redo) {
+                return;
             }
         }
-        self.dirty = true;
+        // Steps from before the app was started.
+        if let Some(id) = self.current().filter(|_| self.screen == Screen::Develop) {
+            let step = if redo { History::redo } else { History::undo };
+            self.retrace_photo(id, step);
+        }
     }
 
-    /// Does one thing the other way round, and keeps how to do it again.
-    pub(super) fn retrace_done(&mut self, done: Done, redo: bool) {
+    /// Does one thing the other way round, and keeps how to do it again. False
+    /// if there was nothing left of it.
+    pub(super) fn retrace_done(&mut self, done: Done, redo: bool) -> bool {
+        self.log.changes += 1;
         let step = if redo { History::redo } else { History::undo };
+        let verb = if redo { "Redone" } else { "Undone" };
         let mut moved = None;
         match done {
             Done::Library(step) => {
                 let back = self.library.swap(step);
-                let verb = if redo { "Redone" } else { "Undone" };
                 self.say(format!("{verb}: {}", back.label));
                 self.refresh();
+                self.land_on(&back.photos().collect());
                 moved = Some(Done::Library(back));
             }
             Done::Together(Batch { number, notes, photos }) => {
                 // Whatever is still to come of it in the background is off.
                 self.taken_back.push(number);
                 self.changed_since.remove(&number);
+                let all = photos.len();
                 let photos = self.retrace_all(photos, step);
+                let kept = all - photos.len();
                 let notes = notes.map(|notes| self.library.swap(notes));
                 self.refresh();
+                let batch = Batch { number, notes, photos };
+                let changed = batch.changed();
                 let how = if redo { "changed again" } else { "changed back" };
-                self.say(match photos.len() {
-                    0 if notes.is_some() => format!("The photos were {how}"),
-                    1 => format!("1 photo {how}"),
-                    n => format!("{n} photos {how}"),
-                });
-                moved = Some(Done::Together(Batch { number, notes, photos }));
+                let mut text = format!("{} {how}", count(changed.len(), "photo"));
+                if kept > 0 {
+                    let each = if kept == 1 { "it was" } else { "they were" };
+                    text += &format!(". {kept} kept, as {each} edited since");
+                }
+                self.say(text);
+                self.land_on(&changed);
+                moved = (!changed.is_empty()).then_some(Done::Together(batch));
+                if moved.is_none() && kept > 0 {
+                    return true;
+                }
             }
             Done::Edit(id) => {
-                if self.retrace_photo(id, step) {
+                let label = self.load_document(id).then(|| self.retrace_photo(id, step)).flatten();
+                if let Some(label) = label {
+                    let is_here = self.current() == Some(id);
+                    let place = match self.photos.contains(&id) {
+                        _ if is_here => String::new(),
+                        true => format!(" in {}", self.name_of(id)),
+                        false => format!(" in {}, which is not shown here", self.name_of(id)),
+                    };
+                    // In Develop everyone can see it.
+                    if !is_here || self.screen != Screen::Develop {
+                        self.say(format!("{verb}{place}: {label}"));
+                    }
+                    self.land_on(&[id].into());
                     moved = Some(Done::Edit(id));
                 }
             }
         }
+        let has_moved = moved.is_some();
         let to = if redo { &mut self.log.done } else { &mut self.log.undone };
         to.extend(moved);
+        has_moved
     }
 
-    fn retrace_photo(&mut self, id: PhotoId, step: fn(&mut History) -> bool) -> bool {
-        let done = self.documents.get_mut(&id).is_some_and(|d| step(&mut d.history));
-        if done {
-            self.save(id);
+    /// Goes to what has just changed, unless some of it is selected already.
+    fn land_on(&mut self, changed: &HashSet<PhotoId>) {
+        let shown = self.photos.iter().enumerate();
+        let places: BTreeSet<usize> =
+            shown.filter(|(_, id)| changed.contains(id)).map(|(i, _)| i).collect();
+        let Some(first) = places.first().copied().filter(|_| !places.contains(&self.index)) else {
+            return;
+        };
+        match self.screen {
+            Screen::Grid if !places.is_disjoint(&self.selection) => return,
+            Screen::Grid => self.selection = places,
+            Screen::Loupe | Screen::Develop if self.selection.contains(&first) => {}
+            Screen::Loupe | Screen::Develop => self.selection = [first].into(),
+            Screen::Compare | Screen::Survey | Screen::Import => return,
         }
-        done
+        self.dirty = true;
+        self.go_to(first);
+    }
+
+    /// Returns the name of the step that was taken back or done again.
+    fn retrace_photo(&mut self, id: PhotoId, step: fn(&mut History) -> bool) -> Option<String> {
+        let history = &mut self.documents.get_mut(&id)?.history;
+        let from = history.position();
+        if !step(history) {
+            return None;
+        }
+        let label = history.steps()[from.max(history.position())].label.clone();
+        self.save(id);
+        Some(label)
+    }
+
+    /// Whether what a message offers is still about the same thing.
+    pub fn still_offers(&self, offer: &super::Offer) -> bool {
+        match offer {
+            super::Offer::UndoLast(changes) => self.log.changes == *changes,
+            super::Offer::UndoBatch(batch) => self.log.has(*batch),
+            _ => true,
+        }
     }
 
     /// Leaves out photos that have been worked on since.

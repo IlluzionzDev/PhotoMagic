@@ -46,6 +46,9 @@ pub enum Change {
     Patch {
         label: String,
         patch: Patch,
+        /// What the photo it comes from was like before, if this repeats a
+        /// change to it.
+        before: Option<Arc<Settings>>,
     },
     Preset(Box<Preset>),
     /// By so many steps, for Quick Develop.
@@ -374,8 +377,21 @@ impl Model {
     }
 
     pub fn copy(&mut self, groups: &[Group]) {
-        self.copied = Some(Patch::copy(&self.settings(), groups));
-        self.say("Settings copied");
+        let settings = self.settings();
+        self.copied = Some(Patch::copy(&settings, groups));
+        // These rarely suit another photo, so nobody should paste them unawares.
+        let special = [
+            (Group::Masks, "masks", !settings.masks.is_empty()),
+            (Group::Spots, "healing", !settings.spots.is_empty()),
+            (Group::Crop, "the crop", settings.crop.is_some() || settings.turns != 0),
+        ];
+        let special = special.into_iter().filter(|(g, _, there)| *there && groups.contains(g));
+        let special: Vec<_> = special.map(|(_, name, _)| name).collect();
+        self.say(match &special[..] {
+            [] => "Settings copied".into(),
+            [only] => format!("Settings copied, with {only}"),
+            [first @ .., last] => format!("Settings copied, with {} and {last}", first.join(", ")),
+        });
     }
 
     /// With the parts that were chosen last time.
@@ -413,10 +429,10 @@ impl Model {
         if let [only] = targets
             && Some(*only) == self.current()
         {
-            return self.edit(label, "", |s| *s = patch.apply(s, 1.0));
+            return self.edit(label, "", |s| *s = patch.carry(s, None));
         }
         self.finish_drag();
-        self.change_many(targets, &Change::Patch { label: label.into(), patch });
+        self.change_many(targets, &Change::Patch { label: label.into(), patch, before: None });
     }
 
     /// Changes several photos at once. With very many, the rest follows a few at
@@ -434,7 +450,8 @@ impl Model {
         self.pending.extend(targets.iter().map(|id| (*id, batch, change.clone())));
         self.work_through(40);
         if !exports && !targets.is_empty() {
-            self.offer_undo(done_text(&change.name(), targets.len()));
+            let text = done_text(&change.name(), targets.len());
+            self.actions.push(Action::Say { text, offer: Some(Offer::UndoBatch(batch)) });
         }
         self.dirty = true;
     }
@@ -460,7 +477,9 @@ impl Model {
         let Some(document) = self.documents.get_mut(&id) else { return };
         let now = document.history.now.clone();
         let (label, new) = match change {
-            Change::Patch { label, patch } => (label.clone(), patch.apply(&now, 1.0)),
+            Change::Patch { label, patch, before } => {
+                (label.clone(), patch.carry(&now, before.as_deref()))
+            }
             Change::Preset(preset) => {
                 let label = format!("Preset: {}", preset.name);
                 (label, preset.apply(&now, 1.0, document.shot.iso))
@@ -499,9 +518,11 @@ impl Model {
     }
 
     /// Takes back whatever was done last, unless something has happened since.
-    pub fn undo_last(&mut self) {
+    pub fn undo_last(&mut self, changes: u64) {
         self.finish_pending();
-        self.undo();
+        if self.log.changes == changes {
+            self.undo();
+        }
     }
 
     /// Repeats a finished change on the other selected photos.
@@ -519,7 +540,8 @@ impl Model {
         if matches!(self.log.done.last(), Some(Done::Edit(_))) {
             self.log.done.pop();
         }
-        self.change_many(&others, &Change::Patch { label: label.into(), patch });
+        let before = Some(Arc::new(before.clone()));
+        self.change_many(&others, &Change::Patch { label: label.into(), patch, before });
         self.finish_pending();
         let id = self.current();
         if let Some(Done::Together(batch)) = self.log.done.last_mut() {

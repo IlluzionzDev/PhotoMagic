@@ -18,7 +18,29 @@ pub struct Civil {
 const MONTHS: [&str; 12] =
     ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/// The whole names, of which any beginning from the third letter on is understood.
+const MONTH_NAMES: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
 impl Civil {
+    /// The month that a word in small letters stands for.
+    pub fn month_called(word: &str) -> Option<u32> {
+        let at = MONTH_NAMES.iter().position(|m| word.len() >= 3 && m.starts_with(word))?;
+        Some(at as u32 + 1)
+    }
+
     pub fn date(year: i32, month: u32, day: u32) -> Self {
         Self { year, month, day, hour: 0, minute: 0, second: 0 }
     }

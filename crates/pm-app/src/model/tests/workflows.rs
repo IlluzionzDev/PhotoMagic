@@ -113,6 +113,7 @@ fn undo_goes_back_in_the_order_that_things_reached_a_photo() {
     let mut seen = vec![now(&m)];
     for keys in ["Cmd+Z", "Cmd+Z", "Cmd+Shift+Z", "Cmd+Shift+Z"] {
         press(&mut m, keys);
+        follow(&mut m);
         seen.push(now(&m));
     }
     let (all, by_hand, none) = ((0.5, 20.0, 0.5), (0.0, 20.0, 0.0), (0.0, 0.0, 0.0));
@@ -142,7 +143,7 @@ fn a_batch_that_changed_nothing_leaves_nothing_to_undo() {
     let [run] = &runs(&mut m)[..] else { panic!("one run") };
     assert!(brighten(&mut m, run, 1, 0.0));
     assert_eq!(m.close_batch(run.batch), 0);
-    m.undo_last();
+    press(&mut m, "Cmd+Z");
     assert_ne!(edited(&m), before, "undo went on to the step before");
 }
 
@@ -155,6 +156,12 @@ fn matching_takes_the_light_of_the_current_photo() {
     let [run] = &runs(&mut m)[..] else { panic!("one run") };
     assert_eq!((run.reference, run.photos.len()), (Some(id), 4));
     assert!(!run.photos.contains(&id), "the photo to match stays as it is");
+    // Undo keeps the one to match among the selected, as it did not change.
+    let run = run.clone();
+    assert!(brighten(&mut m, &run, 0, 0.5));
+    press(&mut m, "Cmd+Z");
+    follow(&mut m);
+    assert_eq!((m.index, m.selection.len()), (2, 5));
     // One photo has nothing to match.
     press(&mut m, "Cmd+D");
     press(&mut m, "Cmd+Alt+Shift+M");
@@ -195,6 +202,25 @@ fn bulk_denoise_says_what_it_will_do_and_does_that() {
 }
 
 #[test]
+fn a_photo_at_a_low_iso_does_not_change_what_is_usual() {
+    let mut m = several();
+    m.selection = [0].into();
+    press(&mut m, "Alt+N");
+    assert_eq!((m.noise.from, m.noise_count().changed), (0, 1), "it was asked for");
+    assert_eq!(m.usual_noise(), Noise::default());
+    m.start_noise();
+    m.work_through(10);
+    assert!(of(&m, 0).denoise > 0.0);
+    press(&mut m, "Cmd+A");
+    press(&mut m, "Alt+N");
+    assert_eq!((m.noise, m.noise_count().changed), (Noise::default(), 2));
+    m.choose_noise_from(0);
+    m.close_dialog();
+    press(&mut m, "Alt+N");
+    assert_eq!(m.noise.from, 0, "chosen by hand");
+}
+
+#[test]
 fn a_workflow_marks_and_edits_in_one_step() {
     let mut m = several();
     let steps = [Step::Stars(4), Step::Label(Label::Green), Step::BlackAndWhite];
@@ -214,6 +240,30 @@ fn a_workflow_marks_and_edits_in_one_step() {
     m.actions.clear();
     press(&mut m, "Cmd+4");
     assert!(runs(&mut m).is_empty());
+}
+
+#[test]
+fn a_photo_is_marked_once_it_has_been_worked_on() {
+    let mut m = several();
+    m.workflows.workflows = vec![workflow("Look", &[Step::AutoTone, Step::Stars(4)])];
+    m.run_workflow(0);
+    let [run] = &runs(&mut m)[..] else { panic!("one run") };
+    let stars = |m: &Model| {
+        m.photos.iter().map(|p| m.library.photo(*p).unwrap().rating).collect::<Vec<_>>()
+    };
+    assert_eq!(stars(&m), [0; 5]);
+    for i in [0, 3] {
+        assert!(brighten(&mut m, run, i, 0.5));
+        m.mark_worked(run, m.photos[i]);
+    }
+    // It was already as it should be, so that only the stars are new.
+    m.mark_worked(run, m.photos[4]);
+    assert_eq!(stars(&m), [4, 0, 0, 4, 4]);
+    assert_eq!(m.close_batch(run.batch), 3, "the others were not reached");
+    press(&mut m, "Cmd+Z");
+    assert_eq!((stars(&m), edited(&m)), (vec![0; 5], vec![]));
+    press(&mut m, "Cmd+Shift+Z");
+    assert_eq!((stars(&m), edited(&m)), (vec![4, 0, 0, 4, 4], vec![0, 3]));
 }
 
 #[test]

@@ -114,7 +114,7 @@ fn exports(app: &mut App, folder: &Path) -> Result<()> {
         let clean = Settings { denoise: 50.0, ..Settings::default() };
         let patch = Patch::copy(&clean, &[Group::Noise]);
         let photos = model.selected();
-        model.change_many(&photos, &Change::Patch { label: "Denoise".into(), patch });
+        model.change_many(&photos, &Change::Patch { label: "Denoise".into(), patch, before: None });
         model.finish_pending();
         model.actions.push(Action::Export(ExportScope::SelectedPhotos));
     }

@@ -105,17 +105,18 @@ component PictureName inherits Rectangle {
     in property <string> tip;
     callback clicked;
     y: 10px;
-    private property <length> flag-room: root.flag == 1 ? 0px : 15px;
-    private property <length> marks: root.flag-room + root.stars * 12px + (root.flag != 1 || root.stars > 0 ? 6px : 0px);
+    private property <length> flag-room: root.flag == 2 ? 15px : 0px;
+    private property <length> marks: root.flag-room + root.stars * 12px + (root.flag == 2 || root.stars > 0 ? 6px : 0px);
     width: label.preferred-width + 18px + root.marks + (root.action != "" ? act.width + 3px : 0px);
     height: 28px;
     border-radius: Theme.corner;
     background: #000000b0;
-    label := Text { x: 9px; text: root.text; color: #e0e0e0; font-size: Theme.small; }
-    if root.flag != 1: Icon {
+    // A cross would look like a way to close it.
+    label := Text { x: 9px; text: root.text + (root.flag == 0 ? ", rejected" : ""); color: #e0e0e0; font-size: Theme.small; }
+    if root.flag == 2: Icon {
         x: label.x + label.width + 8px;
-        path: root.flag == 2 ? Icons.flag : Icons.cross;
-        solid: root.flag == 2;
+        path: Icons.flag;
+        solid: true;
         size: 12px;
         thickness: 1.6px;
         colour: #ffffff;
@@ -217,6 +218,11 @@ component EmptyState inherits VerticalLayout {
             text: "Choose…";
             primary: true;
             clicked => { Importing.choose-folder(0); }
+        }
+        if Stage.empty == 3 && Filters.elsewhere > 0: TextButton {
+            text: "Look in all photos";
+            primary: true;
+            clicked => { Filters.look-everywhere(); }
         }
         if Stage.empty == 3: TextButton { text: "Clear the filter"; active: true; clicked => { Filters.clear(); } }
     }

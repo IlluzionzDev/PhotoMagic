@@ -780,6 +780,10 @@ impl App {
         flow::show_tasks(&self.ui, &self.model.borrow(), &self.tasks());
 
         self.status.take_if(|s| s.until.is_some_and(|t| t <= Instant::now()));
+        if let Some(status) = &mut self.status {
+            // Something else has been done since.
+            status.offer.take_if(|offer| !self.model.borrow().still_offers(offer));
+        }
         let (text, is_problem, offer) = match &self.status {
             Some(s) => (s.text.as_str(), s.is_problem, s.offer.as_ref()),
             None => ("", false, None),
@@ -860,6 +864,11 @@ impl App {
             model.dirty = true;
         }
         shines.then_some(AGAIN)
+    }
+
+    /// What the message offers, for the self-test.
+    pub fn offered(&self) -> Option<crate::model::Offer> {
+        self.status.as_ref().and_then(|s| s.offer.clone())
     }
 
     /// How wide the photo area is, in pixels. For the self-test.

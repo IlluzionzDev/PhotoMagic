@@ -21,7 +21,7 @@ use super::{App, Message, Status};
 use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
-use crate::model::{ExportBatch, ExportFile, ExportScope, Offer};
+use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report};
 
 /// How the current batch of exports is going. Counted in files, of which there
 /// can be several from each photo.
@@ -353,14 +353,12 @@ impl App {
             let about = format!("{} exported, {failed} failed{there}", what(made));
             let text = format!("{about}. {first}");
             let title = format!("{failed} of {} could not be exported", files(done));
-            let report = Some(Offer::Report(title, failures.clone()));
-            self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, report);
-            let failures = &self.exports.failures;
+            let report = Report::new(title, failures.clone());
+            let details = Some(Offer::Report(report.clone()));
+            self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, details);
             self.status = Some(Status { text, is_problem: true, until: None, offer });
             if failed > 1 {
-                let title = format!("{failed} of {} could not be exported", files(done));
-                let lines = failures.clone();
-                self.model.borrow_mut().report(title, lines);
+                self.model.borrow_mut().report(report);
             }
         } else if done == 0 && self.exports.stopped {
             self.say("Stopped before anything was exported", false);

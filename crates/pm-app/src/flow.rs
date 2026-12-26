@@ -396,7 +396,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
         m.noise.amount = 50.0;
     });
     on!(on_set_noise_amount keep, |m, v| m.noise.amount = v.clamp(5.0, 100.0).round());
-    on!(on_set_noise_from keep, |m, i| m.noise.from = Noise::FROM[at(i).min(5)].0);
+    on!(on_set_noise_from keep, |m, i| m.choose_noise_from(Noise::FROM[at(i).min(5)].0));
     on!(on_toggle_noise_now keep, |m| m.noise_now = !m.noise_now);
     on!(on_start_noise release, |m| m.start_noise());
     on!(on_clear_noise release, |m| m.clear_noise());

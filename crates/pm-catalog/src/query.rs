@@ -42,6 +42,7 @@ pub enum Column {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Value {
     Unknown,
+    Year(i64),
     /// Counted from the year 0. Days are numbers.
     Month(i64),
     Number(i64),
@@ -70,7 +71,9 @@ impl Column {
             false => Value::Name(name.clone()),
         };
         if self == Self::Date {
-            value(Value::Month(month_of(file.facts.time())));
+            let month = month_of(file.facts.time());
+            value(Value::Year(month.div_euclid(12)));
+            value(Value::Month(month));
         }
         value(match self {
             Self::Date => Value::Number(file.facts.time().div_euclid(DAY)),
@@ -93,6 +96,7 @@ impl Column {
             (Self::Keyword, Value::Unknown) => "None".into(),
             (_, Value::Unknown) => "Unknown".into(),
             (Self::Date, Value::Number(day)) => Civil::from_seconds(day * DAY).day_name(),
+            (_, Value::Year(year)) => year.to_string(),
             (_, Value::Month(month)) => {
                 let (year, month) = (month.div_euclid(12), month.rem_euclid(12));
                 Civil::date(year as i32, month as u32 + 1, 1).month_name()
@@ -136,17 +140,21 @@ impl Filter {
     }
 
     fn matcher(&self, library: &Library) -> impl Fn(&Photo, &File) -> bool + '_ {
-        let words = self.text.split_whitespace().map(|w| w.to_lowercase());
+        let words: Vec<String> =
+            self.text.split_whitespace().map(|w| w.trim_matches(',').to_lowercase()).collect();
+        let dates = day_words(&words);
         // The folder counts too, and the one around it.
         let in_name = |path: &Path, word: &str| {
             let names = path.iter().rev().take(2);
             names.into_iter().any(|n| n.to_string_lossy().to_lowercase().contains(word))
         };
-        let words: Vec<(String, HashSet<FolderId>)> = words
-            .map(|word| {
+        let words: Vec<(String, HashSet<FolderId>, Option<DayWord>)> = words
+            .into_iter()
+            .zip(dates)
+            .map(|(word, date)| {
                 let folders = library.folders().filter(|(_, path)| in_name(path, &word));
                 let folders = folders.map(|(id, _)| id).collect();
-                (word, folders)
+                (word, folders, date)
             })
             .collect();
         move |photo, file| {
@@ -163,38 +171,94 @@ impl Filter {
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
                 && self.edited.is_none_or(|e| e == (photo.look != 0))
-                && words
-                    .iter()
-                    .all(|(w, folders)| photo.text.contains(&**w) || folders.contains(&file.folder))
+                && words.iter().all(|(word, folders, date)| {
+                    photo.text.contains(&**word)
+                        || folders.contains(&file.folder)
+                        || date.as_ref().is_some_and(|d| d.is_of(file.facts.time()))
+                })
                 && self.columns.iter().all(|(c, wanted)| in_column(*c, wanted, photo, file))
         }
     }
 }
 
-/// More days than anyone would look through.
-const MOST_DAYS: usize = 40;
+/// A word that can stand for when a photo was taken.
+enum DayWord {
+    Year(i32),
+    Month(u32),
+    Day(u32),
+    /// Such as `2026-12`.
+    Start(String),
+}
 
-/// Leaves out months if there is only one, and days if there are very many. Those of a
-/// month that was chosen stay.
-fn fold_days(counts: &mut HashMap<Value, usize>, wanted: Option<&BTreeSet<Value>>) {
-    let is_month = |v: &Value| matches!(v, Value::Month(_));
-    let months = counts.keys().filter(|v| is_month(v)).count();
-    if months < 2 {
-        return counts.retain(|v, _| !is_month(v));
-    }
-    if counts.len() - months <= MOST_DAYS {
-        return;
-    }
-    let mut open: HashSet<i64> = HashSet::new();
-    for value in wanted.into_iter().flatten() {
-        match value {
-            Value::Month(month) => _ = open.insert(*month),
-            Value::Number(day) => _ = open.insert(month_of(day * DAY)),
-            _ => {}
+impl DayWord {
+    fn is_of(&self, time: i64) -> bool {
+        let taken = Civil::from_seconds(time);
+        match self {
+            Self::Year(year) => taken.year == *year,
+            Self::Month(month) => taken.month == *month,
+            Self::Day(day) => taken.day == *day,
+            Self::Start(text) => taken.day_text().starts_with(text),
         }
     }
+}
+
+/// What each word says about a date, as in "24 Dec 2026", "December" and "2026-12".
+fn day_words(words: &[String]) -> Vec<Option<DayWord>> {
+    let month = |word: &String| Civil::month_called(word);
+    let has_month = words.iter().any(|w| month(w).is_some());
+    let day_word = |word: &String| {
+        if let Some(month) = month(word) {
+            return Some(DayWord::Month(month));
+        }
+        let is_iso = word.len() >= 7
+            && word.as_bytes()[4] == b'-'
+            && word.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        if is_iso {
+            return Some(DayWord::Start(word.clone()));
+        }
+        match (word.parse::<u32>().ok()?, word.len()) {
+            (year @ 1800..3000, 4) => Some(DayWord::Year(year as i32)),
+            // By itself it is more likely part of a name.
+            (day @ 1..=31, 1 | 2) if has_month => Some(DayWord::Day(day)),
+            _ => None,
+        }
+    };
+    words.iter().map(day_word).collect()
+}
+
+/// More days, or months, than anyone would look through.
+const MOST_DAYS: usize = 40;
+const MOST_MONTHS: usize = 24;
+
+/// Leaves out years and months if there is only one, and those further in if there
+/// are very many. What is inside a year or month that was chosen stays.
+fn fold_days(counts: &mut HashMap<Value, usize>, wanted: Option<&BTreeSet<Value>>) {
+    let is_year = |v: &Value| matches!(v, Value::Year(_));
+    let is_month = |v: &Value| matches!(v, Value::Month(_));
+    let years = counts.keys().filter(|v| is_year(v)).count();
+    let months = counts.keys().filter(|v| is_month(v)).count();
+    let days = counts.len() - years - months;
+    let (mut open_years, mut open_months) = (HashSet::new(), HashSet::new());
+    for value in wanted.into_iter().flatten() {
+        let month = match value {
+            Value::Year(year) => {
+                open_years.insert(*year);
+                continue;
+            }
+            Value::Month(month) => *month,
+            Value::Number(day) => month_of(day * DAY),
+            _ => continue,
+        };
+        open_months.insert(month);
+        open_years.insert(month.div_euclid(12));
+    }
     counts.retain(|v, _| match v {
-        Value::Number(day) => open.contains(&month_of(day * DAY)),
+        Value::Year(_) => years > 1,
+        Value::Month(_) if months < 2 => false,
+        Value::Month(month) => months <= MOST_MONTHS || open_years.contains(&month.div_euclid(12)),
+        Value::Number(day) => {
+            months < 2 || days <= MOST_DAYS || open_months.contains(&month_of(day * DAY))
+        }
         _ => true,
     });
 }
@@ -439,9 +503,11 @@ impl Library {
             }
             let mut rows: Vec<_> = counts.into_iter().collect();
             rows.sort_unstable_by(|a, b| match column {
-                // The newest month first with its days below, and names in alphabetical order.
+                // The newest year and month first with what is in them below, and names
+                // in alphabetical order.
                 Column::Date => {
                     let place = |v: &Value| match v {
+                        Value::Year(year) => (year * 12 + 12, i64::MIN),
                         Value::Month(month) => (*month, i64::MAX),
                         Value::Number(day) => (month_of(day * DAY), *day),
                         _ => (i64::MIN, 0),

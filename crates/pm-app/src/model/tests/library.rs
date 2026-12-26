@@ -183,9 +183,29 @@ fn the_export_dialog_starts_with_what_is_selected() {
     m.exports.tick(1);
     assert_eq!(m.export_button(), "Export 6 files");
     assert_eq!(m.export_kinds().len(), 2);
-    // Clicking a preset is about the form again.
-    m.choose_export_preset(0);
-    assert_eq!(m.export_button(), "Export 3 photos");
+    // Files of the same name are not mixed.
+    let places: Vec<String> = m.export_outputs().into_iter().map(|o| o.subfolder).collect();
+    assert_eq!(places, ["Full-size JPEG", "Web, 2048 pixels"]);
+    // Clicking a preset does not lose the others that are ticked.
+    m.choose_export_preset(2);
+    assert_eq!(m.export_button(), "Export 9 files");
+    (0..3).for_each(|i| m.choose_export_preset(i));
+    assert_eq!((m.export_button().as_str(), &m.exports.chosen), ("Export 3 photos", &None));
+    m.choose_export_preset(1);
+    assert_eq!(m.exports.chosen.as_deref(), Some("Web, 2048 pixels"));
+}
+
+#[test]
+fn the_panel_goes_back_after_photos_were_dragged() {
+    let mut m = grid();
+    m.left_panel = true;
+    m.left_tab = LeftTab::Presets;
+    let [x, y, w, h] = m.grid_rows().rect(1);
+    m.pressed(x + w / 2.0, y + h / 2.0);
+    m.dragged(x - 40.0, y + h / 2.0);
+    assert_eq!((m.left_tab, m.carrying().map(|c| c.0)), (LeftTab::Library, Some("1 photo".into())));
+    m.let_go();
+    assert_eq!(m.left_tab, LeftTab::Presets);
 }
 
 #[test]
@@ -379,11 +399,14 @@ fn a_workflow_can_collect_and_export_in_two_ways() {
     m.workflows.workflows = vec![flow("Share", steps)];
     m.selection = [0, 1].into();
     m.run_workflow(0);
-    let runs = m.actions.iter().filter_map(|a| match a {
-        Action::Run(run) => Some(run.exports.len()),
+    let run = std::mem::take(&mut m.actions).into_iter().find_map(|a| match a {
+        Action::Run(run) => Some(*run),
         _ => None,
     });
-    assert_eq!(runs.collect::<Vec<_>>(), [2]);
+    let run = run.unwrap();
+    assert_eq!(run.exports.len(), 2);
+    assert!(!m.library.is_in(best, m.photos[0]), "it is not known yet where the files go");
+    m.begin(run);
     assert!(m.library.is_in(best, m.photos[0]) && m.library.is_in(best, m.photos[1]));
 
     // A collection that is gone says so, and nothing happens.
@@ -391,4 +414,27 @@ fn a_workflow_can_collect_and_export_in_two_ways() {
     m.remove_collection(best);
     m.run_workflow(0);
     assert!(matches!(&m.actions[..], [.., Action::Warn(why)] if why.contains("Best")));
+}
+
+#[test]
+fn a_message_offers_to_undo_only_what_it_is_about() {
+    let mut m = grid();
+    let best = collection(&mut m, "Best");
+    press(&mut m, "Cmd+A");
+    m.actions.clear();
+    m.collect_into(best);
+    let offer = |m: &Model| match m.actions.last() {
+        Some(Action::Say { offer: Some(offer), .. }) => offer.clone(),
+        other => panic!("{other:?}"),
+    };
+    let first = offer(&m);
+    assert!(m.still_offers(&first));
+    m.rate(3, false);
+    assert!(!m.still_offers(&first), "something else is the last thing now");
+    let Offer::UndoLast(changes) = first else { panic!("{first:?}") };
+    m.undo_last(changes);
+    assert_eq!(m.library.photo(m.photos[0]).unwrap().rating, 3);
+    m.undo();
+    m.undo();
+    assert!(!m.library.is_in(best, m.photos[0]));
 }

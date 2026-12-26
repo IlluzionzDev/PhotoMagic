@@ -37,6 +37,8 @@ pub(super) struct Carry {
     /// Where they are, once they move. This stays until the next press, so that
     /// letting go does not count as a click.
     pub at: Option<[f32; 2]>,
+    /// What the panel on the left has made room for.
+    pub tab: Option<LeftTab>,
 }
 
 /// Modifier keys that are held down.
@@ -168,7 +170,7 @@ impl Model {
                 self.select_photo(index);
             }
             // There has to be something to drop them on.
-            self.left_tab = LeftTab::Library;
+            self.carry.tab = Some(std::mem::replace(&mut self.left_tab, LeftTab::Library));
         }
         self.carry.at = Some(at);
         true
@@ -419,7 +421,9 @@ impl Model {
 
     pub fn step_photo(&mut self, by: isize) {
         let next = match self.screen {
-            Screen::Grid => self.index.checked_add_signed(by).filter(|i| *i < self.photos.len()),
+            Screen::Grid => {
+                self.far_end(by > 0).checked_add_signed(by).filter(|i| *i < self.photos.len())
+            }
             _ => self.neighbour(by),
         };
         if let Some(next) = next {
@@ -427,30 +431,61 @@ impl Model {
         }
     }
 
-    /// Goes to a photo by keyboard. In the grid, Shift selects everything on the
-    /// way there.
+    /// The selected photos in one piece around the current one.
+    fn stretch(&self) -> std::ops::RangeInclusive<usize> {
+        let (mut first, mut last) = (self.index, self.index);
+        while first > 0 && self.selection.contains(&(first - 1)) {
+            first -= 1;
+        }
+        while self.selection.contains(&(last + 1)) {
+            last += 1;
+        }
+        first..=last
+    }
+
+    /// Where the arrow keys go on from. With Shift that is the end that moves,
+    /// while the current photo stays, as it is the one that others are matched to.
+    fn far_end(&self, down: bool) -> usize {
+        if !self.held.shift {
+            return self.index;
+        }
+        let (first, last) = self.stretch().into_inner();
+        match self.index {
+            i if i == first => last,
+            i if i == last => first,
+            _ if down => last,
+            _ => first,
+        }
+    }
+
+    /// Goes to a photo by keyboard. In the grid, Shift selects everything from
+    /// the current one to there.
     fn jump_to(&mut self, next: usize) {
         if self.photos.is_empty() {
             return;
         }
         if self.screen == Screen::Grid {
-            if self.held.shift {
-                self.selection.extend(self.index.min(next)..=self.index.max(next));
-            } else {
-                self.selection = [next].into();
-            }
             self.dirty = true;
+            if self.held.shift {
+                for i in self.stretch() {
+                    self.selection.remove(&i);
+                }
+                self.selection.extend(self.index.min(next)..=self.index.max(next));
+                return self.reveal(next);
+            }
+            self.selection = [next].into();
         }
         self.go_to(next);
     }
 
     /// Goes up or down by some rows, or by a screen, in a straight line.
     fn climb(&mut self, down: bool, page: bool) {
+        let from = self.far_end(down);
         let rows = self.grid_rows();
-        let [left, top, width, height] = rows.rect(self.index);
+        let [left, top, width, height] = rows.rect(from);
         // Photos in the next row are rarely right below, so the line is remembered.
         let line = match self.climbing {
-            Some((from, line)) if from == self.index => line,
+            Some((at, line)) if at == from => line,
             _ => left + width / 2.0,
         };
         let sign = if down { 1.0 } else { -1.0 };
@@ -461,7 +496,7 @@ impl Model {
             let last = rows.len().saturating_sub(1);
             next.map(|i| if same_row(&i) { if down { last } else { 0 } } else { i })
         } else {
-            rows.across(self.index, sign as isize, line)
+            rows.across(from, sign as isize, line)
         };
         if let Some(next) = next {
             self.jump_to(next);

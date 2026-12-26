@@ -365,6 +365,15 @@ pub fn first_presets() -> Vec<ExportPreset> {
             },
         ),
         preset(
+            "Print, sharpened for paper",
+            ExportOptions {
+                quality: 96,
+                sharpen: Some(Sharpen { medium: Medium::Matte, ..Sharpen::default() }),
+                resolution: 300,
+                ..Default::default()
+            },
+        ),
+        preset(
             "TIFF for editing",
             ExportOptions {
                 format: Format::Tiff,

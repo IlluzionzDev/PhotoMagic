@@ -194,16 +194,31 @@ pub enum Action {
     DropMessage,
 }
 
+/// What went wrong, line by line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub title: String,
+    pub lines: Vec<String>,
+    /// The batch that went well for other photos.
+    pub undo: Option<u64>,
+}
+
+impl Report {
+    pub fn new(title: impl Into<String>, lines: Vec<String>) -> Self {
+        Self { title: title.into(), lines, undo: None }
+    }
+}
+
 /// What the button next to a message does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Offer {
-    /// Take back whatever was done last.
-    UndoLast,
+    /// Take back whatever was done last, as long as so much has been done.
+    UndoLast(u64),
     /// Take back a batch by its number.
     UndoBatch(u64),
     PutBackWorkflow(usize, Box<Workflow>),
-    /// Tell what went wrong, line by line.
-    Report(String, Vec<String>),
+    /// Tell what went wrong.
+    Report(Report),
     PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
     PutBackPreset(Box<Entry>),
     ShowExported,
@@ -297,8 +312,8 @@ pub enum Dialog {
     Keywords,
     Keyword(KeywordId),
     RemoveRejected,
-    /// What an import could not do.
-    Report(String, Vec<String>),
+    /// What could not be done.
+    Report(Report),
     Settings,
     /// Several photos to one.
     Merge(Kind),
@@ -434,6 +449,8 @@ pub struct Model {
     pub noise: Noise,
     /// Remove noise right away rather than when a photo is opened.
     pub noise_now: bool,
+    /// The usual choice of which photos, while another is on show.
+    noise_from: Option<u32>,
     /// How long that takes for one photo, in seconds.
     pub noise_seconds: f32,
     /// The list of activities is open.
@@ -614,6 +631,7 @@ impl Model {
             workflow_form: WorkflowForm::default(),
             noise: Noise::default(),
             noise_now: true,
+            noise_from: None,
             noise_seconds: 25.0,
             show_activity: false,
             auto_advance: false,
@@ -837,6 +855,10 @@ impl Model {
     /// The mouse button came up, wherever it is.
     pub fn let_go(&mut self) {
         self.carry.from = None;
+        if let Some(tab) = self.carry.tab.take() {
+            self.left_tab = tab;
+            self.dirty = true;
+        }
         self.finish_drag();
         self.finish_draft();
     }

@@ -181,13 +181,19 @@ fn undo_survives_a_visit_to_another_folder() {
     m.browse_source(Source::Folder("/elsewhere".into()), None);
     follow(&mut m);
     assert!(m.photos.is_empty() && !m.can_edit());
-    m.undo();
-    assert!(saves(&m).len() == 1, "nothing is undone that cannot be seen");
     m.browse_source(Source::Folder("/photos".into()), None);
     follow(&mut m);
     // What is on disk is ignored in favour of what is in memory.
     assert_eq!(m.settings().shadows, 40.0);
+    m.browse_source(Source::Folder("/elsewhere".into()), None);
+    follow(&mut m);
+    m.actions.clear();
     m.undo();
+    let said =
+        |a: &Action| matches!(a, Action::Say { text, .. } if text.contains("not shown here"));
+    assert!(m.actions.iter().any(said), "{:?}", m.actions);
+    m.browse_source(Source::Folder("/photos".into()), None);
+    follow(&mut m);
     assert_eq!(m.settings().shadows, 0.0);
 }
 
@@ -407,12 +413,50 @@ fn several_photos_change_together_and_undo_together() {
     assert_eq!(edited(&m), [0], "the first photo already had it");
     press(&mut m, "Cmd+Shift+Z");
     assert_eq!(edited(&m), [0, 1, 2, 3, 4]);
-    // Later work on one of them is left alone.
+    // Whatever was done last goes first, and is shown.
     go(&mut m, 2);
     m.row_type(row(Slider::Shadows), "10");
+    m.selection = [0].into();
     go(&mut m, 0);
-    m.undo_last();
+    m.undo();
+    let said = |m: &Model, what: &str| {
+        let says = |a: &Action| matches!(a, Action::Say { text, .. } if text.contains(what));
+        assert!(m.actions.iter().any(says), "{:?}", m.actions);
+    };
+    said(&m, "Undone in c.cr3: Shadows");
+    follow(&mut m);
+    assert_eq!((m.index, of(&m, 2).shadows, of(&m, 2).exposure), (2, 0.0, 0.5));
+    // From the message the change to all of them can go first. Later work on
+    // one of them is left alone.
+    m.redo();
+    m.actions.clear();
+    m.undo_batch(m.batches);
     assert_eq!(edited(&m), [0, 2]);
+    said(&m, "3 photos changed back. 1 kept, as it was edited since");
+    m.undo_batch(m.batches);
+    said(&m, "undone already");
+}
+
+#[test]
+fn undo_goes_back_to_the_photo_that_was_marked() {
+    let mut m = model();
+    m.show_screen(Screen::Loupe);
+    press(&mut m, "Shift+X");
+    follow(&mut m);
+    assert_eq!(m.index, 1);
+    press(&mut m, "Cmd+Z");
+    follow(&mut m);
+    assert_eq!((m.index, m.library.photo(m.photos[0]).unwrap().flag), (0, Flag::None));
+    // Also if a filter had taken it away.
+    m.show_screen(Screen::Grid);
+    m.change_filter(|f| f.flags = [Flag::None].into());
+    go(&mut m, 2);
+    press(&mut m, "X");
+    follow(&mut m);
+    assert_eq!((m.photos.len(), m.name_of(m.current().unwrap())), (4, "d.cr3".into()));
+    press(&mut m, "Cmd+Z");
+    follow(&mut m);
+    assert_eq!((m.photos.len(), m.name_of(m.current().unwrap())), (5, "c.cr3".into()));
 }
 
 #[test]
@@ -509,7 +553,21 @@ fn the_keyboard_reaches_every_part_of_the_grid() {
     m.hold(Held { shift: true, ..Held::default() });
     press(&mut m, "PageDown");
     follow(&mut m);
-    assert_eq!((m.index, m.selection.len()), (4, 5), "Shift selects everything on the way");
+    // The photo it started from stays the one that others are matched to.
+    assert_eq!((m.index, m.selection.len()), (0, 5), "Shift selects everything on the way");
+    press(&mut m, "Left");
+    assert_eq!((m.index, m.selection.clone()), (0, [0, 1, 2, 3].into()), "and lets go again");
+    m.hold(Held::default());
+    m.selection = [2].into();
+    go(&mut m, 2);
+    m.hold(Held { shift: true, ..Held::default() });
+    let mut seen = Vec::new();
+    for keys in ["Left", "Left", "Right", "Right", "Right"] {
+        press(&mut m, keys);
+        seen.push(m.selection.iter().copied().collect::<Vec<_>>());
+    }
+    assert_eq!(seen, [vec![1, 2], vec![0, 1, 2], vec![1, 2], vec![2], vec![2, 3]]);
+    assert_eq!(m.index, 2);
 }
 
 #[test]

@@ -66,6 +66,7 @@ export global Dialogs {
     callback restore-shortcut(string);
 
     in property <string> groups-title;
+    in property <string> groups-about;
     in property <string> groups-button;
     in property <[GroupRow]> groups;
     in property <bool> any-group;
@@ -85,6 +86,9 @@ export global Dialogs {
 
     in property <string> report-title;
     in property <[string]> report;
+    // Whether what went well can still be taken back.
+    in property <bool> report-undoes;
+    callback undo-report;
 
     in property <string> problem;
     // Whether there is a place on the internet to report it.
@@ -148,6 +152,14 @@ export global Dialogs {
     callback set-cache-size(int);
     callback back-up;
     callback show-catalog;
+}
+
+// Next to the buttons of a dialog: how many there are, or why it cannot go on yet.
+component Why inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.small;
+    vertical-alignment: center;
+    overflow: elide;
 }
 
 component Palette inherits Sheet {
@@ -331,7 +343,7 @@ component Groups inherits Sheet {
     content := VerticalLayout {
         padding: 18px;
         spacing: 10px;
-        SheetTitle { text: Dialogs.groups-title; }
+        SheetTitle { text: Dialogs.groups-title; about: Dialogs.groups-about; }
         if Dialogs.names-preset: VerticalLayout {
             spacing: 6px;
             Field {
@@ -380,7 +392,11 @@ component Groups inherits Sheet {
             spacing: 4px;
             TextButton { text: "All"; active: true; clicked => { Dialogs.tick-all(true); } }
             TextButton { text: "None"; active: true; clicked => { Dialogs.tick-all(false); } }
-            Rectangle { horizontal-stretch: 1; }
+            Why {
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                text: !Dialogs.any-group ? "Tick at least one" : Dialogs.names-preset && root.name.is-empty ? "Give it a name first" : "";
+            }
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
             TextButton {
                 text: Dialogs.groups-button;
@@ -428,7 +444,8 @@ component Rename inherits Sheet {
 
 component Report inherits Sheet {
     width: 480px;
-    height: 380px;
+    // As long as the list, within reason. A line may need two rows.
+    height: clamp(130px + Dialogs.report.length * 40px, 190px, 420px);
     VerticalLayout {
         padding: 18px;
         spacing: 10px;
@@ -442,7 +459,16 @@ component Report inherits Sheet {
                 Text { text: line; color: Theme.text; wrap: word-wrap; }
             }
         }
-        HorizontalLayout { alignment: end; DoneButton { } }
+        HorizontalLayout {
+            spacing: 8px;
+            if Dialogs.report-undoes: TextButton {
+                text: "Undo the others";
+                active: true;
+                clicked => { Dialogs.undo-report(); }
+            }
+            Rectangle { }
+            DoneButton { }
+        }
     }
 }
 
@@ -512,8 +538,8 @@ component CollectionName inherits Sheet {
             toggled => { Dialogs.toggle-collect(); }
         }
         HorizontalLayout {
-            alignment: end;
             spacing: 4px;
+            Why { horizontal-stretch: 1; text: root.name.is-empty ? "Give it a name first" : ""; }
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
             TextButton {
                 text: Dialogs.collection-button;
@@ -589,11 +615,9 @@ component RuleList inherits Sheet {
         }
         HorizontalLayout {
             spacing: 4px;
-            Text {
+            Why {
                 horizontal-stretch: 1;
-                text: Dialogs.rules-found;
-                color: Theme.quiet;
-                vertical-alignment: center;
+                text: Dialogs.rules-found + (root.name.is-empty ? ". Give it a name first" : "");
             }
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
             TextButton {
@@ -758,7 +782,7 @@ component Settings inherits Sheet {
         Hairline { }
         Setting {
             name: "Go to the next photo after marking one";
-            about: "After a rating, a flag or a label.";
+            about: "After a rating, a flag or a label. When this is off, Shift with the key does it once.";
             Switch { on: Dialogs.auto-advance; toggled => { Dialogs.toggle-auto-advance(); } }
         }
         Hairline { }

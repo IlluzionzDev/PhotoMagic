@@ -652,11 +652,16 @@ impl Panels {
                     Purpose::Copy => ("Copy settings".into(), "Copy"),
                     Purpose::Sync => {
                         let others = model.selection.len().saturating_sub(1);
-                        (format!("Sync settings to {others} other photos"), "Sync")
+                        (format!("Sync settings to {}", flow::count(others, "other photo")), "Sync")
                     }
                     Purpose::NewPreset => ("New preset".into(), "Save"),
                 };
                 dialogs.set_groups_title(title.into());
+                // Which one is the current one is easily overlooked among many.
+                dialogs.set_groups_about(match (purpose, model.current()) {
+                    (Purpose::NewPreset, _) | (_, None) => "".into(),
+                    (_, Some(id)) => format!("From {}", model.name_of(id)).into(),
+                });
                 dialogs.set_groups_button(button.into());
                 dialogs.set_names_preset(*purpose == Purpose::NewPreset);
                 dialogs.set_iso_steps(model.iso_steps().len() as i32);
@@ -687,6 +692,7 @@ impl Panels {
             Some(Dialog::ImportReport(report)) => {
                 if opened {
                     let (title, lines) = report_text(report);
+                    dialogs.set_report_undoes(false);
                     dialogs.set_report_title(title.into());
                     dialogs.set_report(model_of(lines.into_iter().map(SharedString::from)));
                 }
@@ -879,6 +885,7 @@ pub fn connect(
     on!(Browse.on_remove_snapshot release, |m, i| m.remove_snapshot(i as usize));
 
     on!(Dialogs.on_close keep, |m| m.close_dialog());
+    on!(Dialogs.on_undo_report release, |m| m.undo_reported());
     on!(Dialogs.on_search_items keep, |m, text| m.palette_search(&text));
     on!(Dialogs.on_choose_item keep, |m, i| m.palette_choose(i as usize));
     on!(Dialogs.on_search_shortcuts keep, |m, text| m.shortcuts.search = text.into());

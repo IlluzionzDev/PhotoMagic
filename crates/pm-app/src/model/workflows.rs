@@ -11,11 +11,12 @@ use pm_ai::Skill;
 use pm_catalog::{CollectionId, Flag, Label, PhotoId, Source};
 use pm_edit::{Local, Mask, Patch, Settings, Shape, Slider, UprightMode, WhiteBalance};
 use pm_engine::Photo;
-use pm_export::ExportOptions;
+use pm_export::{ExportOptions, ExportPreset};
 use pm_preset::Preset;
 use serde::{Deserialize, Serialize};
 
 use super::ai::Then;
+use super::exports::keep_apart;
 use super::library::{Batch, Done};
 use super::{Action, Change, Dialog, Model, Offer, Screen, Shot, keyword_paths};
 use crate::commands::Command;
@@ -228,6 +229,18 @@ impl Step {
         }
     }
 
+    /// Whether it goes into the notes about a photo, and not into its settings.
+    fn marks(&self) -> bool {
+        matches!(
+            self,
+            Self::Stars(_)
+                | Self::Flag(_)
+                | Self::Label(_)
+                | Self::Keywords(_)
+                | Self::Collect { .. }
+        )
+    }
+
     /// The step in a few words, such as "4 stars".
     pub fn text(&self) -> String {
         match self {
@@ -319,7 +332,7 @@ impl Deed {
             (Self::Preset(preset, amount), _) => {
                 new = preset.apply(now, amount / 100.0, shot.iso);
             }
-            (Self::Paste(patch), _) => new = patch.apply(now, 1.0),
+            (Self::Paste(patch), _) => new = patch.carry(now, None),
             (Self::Grey(on), _) => {
                 new.monochrome = *on;
                 if !on {
@@ -374,6 +387,8 @@ pub struct Run {
     pub batch: u64,
     /// What to make of the photos once all else is done.
     pub exports: Vec<ExportOptions>,
+    /// Stars, labels and so on, which a photo gets once it has been worked on.
+    pub marks: Vec<Step>,
 }
 
 impl Run {
@@ -568,18 +583,17 @@ impl Model {
             Ok(ready) => ready,
             Err(problem) => return self.actions.push(Action::Warn(problem)),
         };
+        let marks: Vec<Step> = wish.steps.iter().filter(|s| s.marks()).cloned().collect();
         // Alone, matching has nothing to do to the photo that is matched.
-        if let ([Deed::MatchLight], Some(id)) = (&deeds[..], reference) {
+        if let ([Deed::MatchLight], [], Some(id)) = (&deeds[..], &marks[..], reference) {
             photos.retain(|p| *p != id);
         }
-        self.finish_pending();
-        let notes = self.take_notes(&wish, &photos);
         self.last_action = Some(Last::Steps(Wish { photos: None, ..wish.clone() }));
         let kind = match &wish.steps[..] {
             [only] => Some(only.kind()),
             _ => None,
         };
-        let mut run = Run {
+        let run = Run {
             name: wish.name,
             kind,
             deeds,
@@ -588,31 +602,55 @@ impl Model {
             prepare: wish.prepare,
             batch: 0,
             exports,
+            marks,
         };
+        if !run.exports.is_empty() {
+            // Where to is asked before anything is done.
+            return self.actions.push(Action::Run(Box::new(run)));
+        }
+        let edits = !run.deeds.is_empty();
+        let run = self.begin(run);
+        if edits {
+            self.actions.push(Action::Run(Box::new(run)));
+        }
+    }
+
+    /// Does what takes no time at once. The rest is for the background.
+    pub fn begin(&mut self, mut run: Run) -> Run {
+        self.finish_pending();
+        self.dirty = true;
         if run.deeds.is_empty() {
-            if let Some(step) = notes {
+            if let Some(step) = self.take_notes(&run, &run.photos) {
                 self.log.add(Done::Library(step));
                 if run.exports.is_empty() {
                     self.offer_undo(done_text(&run.name, run.photos.len()));
                 }
             }
-            if !run.exports.is_empty() {
-                self.actions.push(Action::Run(Box::new(run)));
-            }
-            self.dirty = true;
-            return;
+            return run;
         }
         self.batches += 1;
         run.batch = self.batches;
-        self.log.add(Done::Together(Batch { number: run.batch, notes, photos: Vec::new() }));
-        if !run.looks() {
-            // This takes no time at all, so nobody has to wait for it.
+        let mut batch = Batch { number: run.batch, ..Batch::default() };
+        if run.looks() {
+            self.log.add(Done::Together(batch));
+            self.changed_since.insert(run.batch, HashMap::new());
+        } else {
+            batch.notes = self.take_notes(&run, &run.photos);
+            self.log.add(Done::Together(batch));
             self.do_deeds(&run);
             run.deeds.clear();
-        } else {
-            self.changed_since.insert(run.batch, HashMap::new());
         }
-        self.actions.push(Action::Run(Box::new(run)));
+        run
+    }
+
+    /// Gives a photo its stars, labels and so on, now that it has been worked on.
+    pub fn mark_worked(&mut self, run: &Run, photo: PhotoId) {
+        let Some(step) = self.take_notes(run, &[photo]) else { return };
+        match &mut self.log.batch(run.batch).notes {
+            Some(notes) => notes.append(step),
+            notes => *notes = Some(step),
+        }
+        self.refresh();
         self.dirty = true;
     }
 
@@ -623,14 +661,16 @@ impl Model {
         self.work_through(40);
         // In Develop everyone can see it.
         if run.photos.len() > 1 || self.screen != Screen::Develop {
-            self.offer_undo(done_text(&run.name, run.photos.len()));
+            let text = done_text(&run.name, run.photos.len());
+            let offer = Some(Offer::UndoBatch(run.batch));
+            self.actions.push(Action::Say { text, offer });
         }
     }
 
     /// Looks up everything that the steps refer to.
     fn prepared(&self, steps: &[Step]) -> Result<(Vec<Deed>, Vec<ExportOptions>), String> {
         let mut deeds = Vec::new();
-        let mut exports = Vec::new();
+        let mut exports: Vec<ExportPreset> = Vec::new();
         for step in steps {
             deeds.push(match step {
                 Step::AutoTone => Deed::AutoTone,
@@ -669,7 +709,7 @@ impl Model {
                 },
                 Step::Export(name) => {
                     match self.exports.presets.iter().find(|p| p.name == *name) {
-                        Some(preset) => exports.push(preset.options.clone()),
+                        Some(preset) => exports.push(preset.clone()),
                         None => {
                             return Err(format!(
                                 "The export preset “{name}” is not there any more."
@@ -687,13 +727,14 @@ impl Model {
                 Step::Stars(_) | Step::Flag(_) | Step::Label(_) | Step::Keywords(_) => continue,
             });
         }
-        Ok((deeds, exports))
+        keep_apart(&mut exports);
+        Ok((deeds, exports.into_iter().map(|p| p.options).collect()))
     }
 
     /// Rates, flags and so on, all at once.
-    fn take_notes(&mut self, wish: &Wish, photos: &[PhotoId]) -> Option<pm_catalog::Step> {
-        self.library.step(&wish.name, |library| {
-            for step in &wish.steps {
+    fn take_notes(&mut self, run: &Run, photos: &[PhotoId]) -> Option<pm_catalog::Step> {
+        self.library.step(&run.name, |library| {
+            for step in &run.marks {
                 match step {
                     Step::Stars(stars) => library.change_all(photos, |p| p.rating = *stars),
                     Step::Flag(flag) => library.change_all(photos, |p| p.flag = *flag),
@@ -763,8 +804,12 @@ impl Model {
     pub fn undo_batch(&mut self, batch: u64) {
         self.finish_pending();
         match self.log.take(batch) {
-            Some(done) => self.retrace_done(done, false),
-            None => self.say("That was undone already."),
+            Some(done) => _ = self.retrace_done(done, false),
+            None if self.log.is_undone(batch) => self.say("That was undone already."),
+            None => self.say(
+                "Too much has been done since to undo this in one go. \
+                 Each photo still has it in its history.",
+            ),
         }
         self.dirty = true;
     }
@@ -845,12 +890,24 @@ impl Model {
         }
         if self.has_or_ask(Skill::Denoise, Then::Noise) {
             self.finish_drag();
-            // Whoever asks for this wants it done, whatever was chosen last time.
+            self.noise = self.usual_noise();
+            self.noise_from = None;
+            // Whoever asks for this wants it done, but the next time the usual
+            // choice counts again.
             if self.noise_count().changed == 0 {
-                self.noise.from = 0;
+                self.noise_from = Some(std::mem::take(&mut self.noise.from));
             }
             self.dialog = Some(Dialog::Noise);
         }
+    }
+
+    /// What was chosen by hand.
+    pub fn usual_noise(&self) -> Noise {
+        Noise { from: self.noise_from.unwrap_or(self.noise.from), ..self.noise }
+    }
+
+    pub fn choose_noise_from(&mut self, iso: u32) {
+        (self.noise.from, self.noise_from) = (iso, None);
     }
 
     pub fn noise_count(&self) -> NoiseCount {

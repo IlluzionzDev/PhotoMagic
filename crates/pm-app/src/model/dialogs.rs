@@ -410,9 +410,18 @@ impl Model {
     }
 
     /// Tells about several things at once, unless something else is open.
-    pub fn report(&mut self, title: String, lines: Vec<String>) {
+    pub fn report(&mut self, report: super::Report) {
         if self.dialog.is_none() {
-            self.dialog = Some(Dialog::Report(title, lines));
+            self.dialog = Some(Dialog::Report(report));
+            self.dirty = true;
+        }
+    }
+
+    /// Takes back what the report says went well.
+    pub fn undo_reported(&mut self) {
+        if let Some(Dialog::Report(super::Report { undo: Some(batch), .. })) = self.dialog {
+            self.close_dialog();
+            self.undo_batch(batch);
         }
     }
 
