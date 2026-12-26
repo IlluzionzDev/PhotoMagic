@@ -261,30 +261,33 @@ Presets are a headline feature.
 
 ### 9.1 Layout
 
-Two workspaces, Library and Develop, that share selection and filmstrip.
+Two workspaces, Library and Develop, that share selection and filmstrip. [DESIGN.md](DESIGN.md) has the rules for how it looks.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│ PhotoMagic          Library │ Develop                   search   ⚙   │
-├───────────┬──────────────────────────────────────────┬───────────────┤
-│ Navigator │                                          │ Histogram     │
-│ Presets   │                                          │ Crop Heal Mask│
-│ Snapshots │                 Photo                    │ ▾ Light       │
-│ History   │                                          │ ▸ Colour      │
-│           │                                          │ ▸ Curve       │
-│           │                                          │ ▸ Detail      │
-│           │                                          │ ▸ Optics      │
-│           ├──────────────────────────────────────────┤ ▸ Effects     │
-│           │ Before/After   Zoom   ★★★☆☆   ⚑          │ Previous Reset│
-├───────────┴──────────────────────────────────────────┴───────────────┤
-│ Filmstrip                                                            │
+│ Grid Photo Compare Survey │ Develop   [ search ]  ↶ ↷ ∿ Import Export│
+├────────────────────┬─────────────────────────────────┬───────────────┤
+│ Library   Presets  │                                 │ Histogram     │
+│ Actions   History  │                                 │ 55 mm f/4.5 … │
+│ 12 selected photos │                                 │ Adjust Crop   │
+│ Auto tone Straight.│             Photo               │ Heal   Masks  │
+│ Match     B&W      │                                 │ ▾ Light       │
+│ Denoise   Cull     │                                 │ ▸ Presence    │
+│ Workflows          │  ┌───────────────────────────┐  │ ▸ Curve       │
+│  First look     ⌘1 │  │ 12 selected  Auto Denoise…│  │ ▸ Detail      │
+│  Portrait finish ⌘3│  └───────────────────────────┘  │ ▸ …           │
+│                    ├─────────────────────────────────┤               │
+│                    │ Filmstrip                       │ Auto … Reset  │
+├────────────────────┴─────────────────────────────────┴───────────────┤
+│ IMG_2643.CR3  2 of 164          ★★★☆☆  ⚑ ✕  ■■■■■    before/after Fit│
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
 ### 9.2 Principles
 
 - **Neutral grey surroundings.** No tinted colour next to the photo, because it skews colour judgement. A lighter theme is also available.
-- **Nothing blocks.** Import, export and AI run in an activity panel. There are no modal progress bars.
+- **Nothing blocks.** Import, export, bulk edits and AI run in the background, and are listed under Activity. There are no modal progress bars.
+- **One photo or many.** Every action works on whatever is selected, and is one step to undo.
 - **Consistent sliders.** Drag, type a number, use the arrow keys (Shift for coarse steps), double-click to reset. Scrolling always moves the panel, never a value. Hold Alt on Exposure, Whites, Blacks or Sharpening to see the clipping or mask view.
 - **Everything is undoable,** so confirmation dialogs are rare. Deleting files from disk is the exception.
 - **Discoverable.** A searchable command palette covers every action, and tooltips show the shortcut.
@@ -321,7 +324,9 @@ These follow Adobe's published Lightroom Classic list, so existing habits carry 
 Additions beyond Lightroom:
 
 - **Command palette:** Cmd+Shift+P.
-- **Speed edit:** hold a key and scroll or drag anywhere to change that slider, for example hold 1 for Exposure. Optional, because it needs tap and hold to be told apart.
+- **Speed edit:** hold a number key and scroll or drag over the photo to change a slider, for example 1 for Exposure. A tap still gives stars. It can be turned off in the settings.
+- **Workflows:** Cmd+1 to 5 run the first five, Option+W makes a new one, and Cmd+Shift+D does the last action again.
+- **Activity:** Cmd+J.
 - **Favourite presets:** Option+1 to 9 in Develop.
 
 ## 10. Export

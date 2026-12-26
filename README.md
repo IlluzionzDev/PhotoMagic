@@ -24,7 +24,7 @@ So far it is well tested on macOS only. See [what was tried where](docs/PHASE7.m
 
 Press Cmd+O to open a folder, or drop one onto the window. Its photos join the library and stay where they are. To copy photos from a card, press Cmd+Shift+I. Next time it reopens where you left off.
 
-Press F1 for help, and Cmd+Shift+P to find any command, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
+Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
 
 | Key | Action |
 |---|---|
@@ -44,6 +44,7 @@ Press F1 for help, and Cmd+Shift+P to find any command, slider, preset or profil
 | . and , | Select the next or previous slider |
 | ↑ / ↓ | Change the selected slider. Shift makes bigger steps |
 | ; | Reset the selected slider |
+| Hold 1 to 9 or 0, and scroll or drag | Change a slider in Develop: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temperature, Tint, Clarity, Vibrance |
 | R | Crop and straighten. Return finishes, Esc cancels, X swaps the shape |
 | Q | Heal, clone and red-eye |
 | Shift+W | Masks. K starts a brush, M a linear and Shift+M a radial gradient |
@@ -75,8 +76,28 @@ Press F1 for help, and Cmd+Shift+P to find any command, slider, preset or profil
 | S in Develop | Soft proof: see the photo in the colours of a printer or file |
 | Cmd+Shift+H / Cmd+Shift+M | Merge the selected photos to HDR / to a panorama |
 | Cmd+Shift+U | Assisted culling: find soft photos, closed eyes and repeats |
+| Cmd+1 to Cmd+5 | Run a workflow on the selected photos |
+| Cmd+Shift+D | Do the last action again, to whatever is selected now |
+| Cmd+J | Activity: what is going on, with pause, stop and undo |
 
 Double-click a slider to reset it, or click its number to type a value. Hold Option while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects. On Windows and Linux, use Ctrl instead of Cmd and Alt instead of Option.
+
+## Editing many photos at once
+
+Select several photos in the grid, and a bar with the usual actions appears over them. The **Actions** panel on the left has all of them, for one photo or a thousand:
+
+| Action | Key |
+|---|---|
+| Auto tone: the light of each photo by itself | Cmd+U |
+| Match light: all as bright as the current photo | Cmd+Option+Shift+M |
+| Straighten | Option+R |
+| Remove noise, more of it where the ISO was higher | Option+N |
+| Lift the subject, deepen the sky, blur the background | Option+S, Option+K, Option+B |
+| Fix the lens, where that was turned off | Option+L |
+
+A **workflow** does several of these in a row, along with presets, stars, labels, keywords and an export. Four are there to start with. Option+W makes a new one, and the import screen can run one on all new photos.
+
+Everything runs in the background while you go on working, and one Undo takes a whole job back. What you change by hand in the meantime is kept.
 
 ## Masks and healing
 
@@ -107,14 +128,14 @@ Some tools need a trained model. The first time you use one, PhotoMagic asks bef
 
 | Tool | Where | Download |
 |---|---|---|
-| Denoise, for RAW photos | Detail > Noise | 10 MB |
+| Denoise, for RAW photos | Detail > Noise, or Actions | 10 MB |
 | Masks for the subject or the background | Masks | the two below for people and objects |
 | Masks for the sky | Masks | 176 MB |
 | Masks for people, or only their skin, hair or clothes | Masks | 32 MB |
 | Masks for any object: click it or draw a box around it | Masks | 156 MB |
 | Masks by distance, and Lens Blur | Masks, Lens Blur | 99 MB |
 | Remove: paint over something to make it disappear | Heal (Q) | 208 MB |
-| Assisted Culling | Photo menu | 2 MB |
+| Assisted Culling | Actions | 2 MB |
 
 AI masks can be copied to other photos and saved in presets. They are worked out again for each photo.
 
