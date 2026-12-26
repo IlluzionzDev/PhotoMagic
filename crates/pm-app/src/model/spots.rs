@@ -181,7 +181,7 @@ impl Model {
     /// What to do next, in a sentence.
     pub fn heal_hint(&self) -> &'static str {
         match self.heal_kind() {
-            SpotKind::Heal => "Click a spot, or paint over something larger, to replace it.",
+            SpotKind::Heal => "Click a spot, or paint over something larger.",
             SpotKind::Clone => "Click or paint to cover something with a copy of another place.",
             SpotKind::RedEye => "Click a red pupil. The circle should be a little larger.",
             SpotKind::Remove => {

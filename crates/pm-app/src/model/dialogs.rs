@@ -29,6 +29,8 @@ enum Target {
 pub enum ItemKind {
     #[default]
     Command,
+    /// Something to do to photos.
+    Action,
     Slider,
     Preset,
     Workflow,
@@ -69,6 +71,8 @@ pub struct Palette {
     /// Those that match what was typed, best first.
     pub found: Vec<Item>,
     pub at: usize,
+    /// Photos are being chosen rather than edited, so that sliders can wait.
+    in_library: bool,
 }
 
 /// More than anyone would read through.
@@ -82,10 +86,17 @@ impl Palette {
     }
 
     fn search(&mut self, typed: &str) {
-        // The name counts for more than the other words.
         let score = |i: &Item| {
-            let by_words = || Some(200 + match_words(&format!("{} {}", i.label, i.words), typed)?);
-            match_words(&i.label, typed).or_else(by_words)
+            // The name counts for more than the other words, but someone looking for
+            // “denoise” with many photos selected wants the action, not the slider.
+            let (late, for_words) = match i.kind {
+                ItemKind::Slider if self.in_library => (45, 200),
+                ItemKind::Action => (0, 30),
+                _ => (0, 200),
+            };
+            let text = || format!("{} {}", i.label, i.words);
+            let by_words = || Some(for_words + match_words(&text(), typed)?);
+            Some(late + match_words(&i.label, typed).or_else(by_words)?)
         };
         let scored = self.all.iter().filter_map(|i| Some((score(i)?, i)));
         let mut found: Vec<_> = scored.collect();
@@ -143,11 +154,15 @@ impl Model {
         // Things to do to photos come before the rest.
         let (actions, others): (Vec<_>, Vec<_>) =
             Command::offered().filter(is_listed).partition(|c| c.menu() == "Actions");
+        let kind = |c: Command| match c.menu() {
+            "Actions" => ItemKind::Action,
+            _ => ItemKind::Command,
+        };
         let commands = actions.into_iter().chain(others).map(|c| Item {
             hint: c.menu().into(),
             keys: self.keymap.keys(c).first().map(Shortcut::to_string).unwrap_or_default(),
             words: other_words(c).into(),
-            ..Item::new(ItemKind::Command, c.label().trim_end_matches('…'), Target::Command(c))
+            ..Item::new(kind(c), c.label().trim_end_matches('…'), Target::Command(c))
         });
         let workflows = self.workflows.workflows.iter().enumerate().map(|(i, flow)| Item {
             hint: "Workflow".into(),
@@ -172,11 +187,12 @@ impl Model {
         let last = Some(self.last_name()).filter(|name| !name.is_empty()).map(|name| Item {
             hint: "Do it again".into(),
             keys: self.keymap.text(Command::RepeatLast),
-            ..Item::new(ItemKind::Command, name, Target::Command(Command::RepeatLast))
+            ..Item::new(ItemKind::Action, name, Target::Command(Command::RepeatLast))
         });
         let all = last.into_iter().chain(workflows).chain(commands);
         let all = all.chain(sliders).chain(presets).chain(collections);
         self.palette = Palette::new(all.collect());
+        self.palette.in_library = self.screen != Screen::Develop;
         self.dialog = Some(Dialog::Palette);
     }
 

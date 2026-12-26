@@ -418,3 +418,22 @@ fn the_lens_is_fixed_where_that_was_turned_off() {
     assert!((0..5).all(|i| of(&m, i).lens_corrections && of(&m, i).remove_fringes));
     assert!(edited(&m).is_empty(), "that is how photos start");
 }
+
+#[test]
+fn searching_with_many_photos_selected_finds_actions_first() {
+    let mut m = several();
+    let first = |m: &mut Model, typed: &str| {
+        press(m, "Cmd+Shift+P");
+        m.palette_search(typed);
+        let label = m.palette.found[0].label.clone();
+        m.close_dialog();
+        label
+    };
+    assert_eq!(["noise", "denoise"].map(|t| first(&mut m, t)), ["Remove Noise"; 2]);
+    assert_eq!(["exposure", "texture"].map(|t| first(&mut m, t)), ["Exposure", "Texture"]);
+    assert_eq!(["auto", "night"].map(|t| first(&mut m, t)), ["Auto Tone", "Night and high ISO"]);
+    // While editing one photo, the sliders are closer.
+    go(&mut m, 0);
+    m.show_screen(Screen::Develop);
+    assert_eq!(first(&mut m, "denoise"), "Denoise");
+}

@@ -554,7 +554,7 @@ impl Panels {
                     let icons = ui.global::<ui::Icons>();
                     let items = self.items.iter().map(|i| ui::ItemRow {
                         icon: match i.kind {
-                            ItemKind::Command => icons.get_bolt(),
+                            ItemKind::Command | ItemKind::Action => icons.get_bolt(),
                             ItemKind::Slider => icons.get_sliders(),
                             ItemKind::Preset => icons.get_presets(),
                             ItemKind::Workflow => icons.get_workflow(),
