@@ -1161,7 +1161,11 @@ fn only_ticked_photos_are_imported() {
     let mut m = model();
     m.look_in("/card".into());
     assert_eq!(m.screen, Screen::Import);
-    let found = |name: &str, known| Candidate { path: format!("/card/{name}.cr3").into(), known };
+    let found = |name: &str, known| Candidate {
+        path: format!("/card/{name}.cr3").into(),
+        known,
+        shape: 1.5,
+    };
     m.import_found(vec![found("x", false), found("a", true), found("y", false)], 2, 0);
     assert_eq!(m.import.ticked, [0, 2].into(), "what is there already is not ticked");
     m.import.plan.handling = Handling::Copy;
@@ -1183,7 +1187,8 @@ fn only_ticked_photos_are_imported() {
 fn photos_to_import_can_be_looked_at_and_ticked_with_the_keyboard() {
     let mut m = model();
     m.look_in("/card".into());
-    let found = |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i == 3 };
+    let found =
+        |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i == 3, shape: 1.5 };
     m.import_found((0..40).map(found).collect(), 0, 0);
     press(&mut m, "Right");
     assert_eq!(m.import.at, Some(0), "the first key shows where it starts from");

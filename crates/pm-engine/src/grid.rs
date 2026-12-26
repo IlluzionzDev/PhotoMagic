@@ -60,6 +60,15 @@ impl Slots {
         }
     }
 
+    /// Starts out with what the first so many layers of another have.
+    fn take_over(&mut self, other: &Self, layers: usize) {
+        self.owner[..layers].copy_from_slice(&other.owner[..layers]);
+        self.last_seen[..layers].copy_from_slice(&other.last_seen[..layers]);
+        let owned = self.owner.iter().enumerate();
+        self.layers = owned.filter_map(|(l, key)| Some(((*key)?, l as u32))).collect();
+        self.clock = other.clock;
+    }
+
     fn see(&mut self, key: i64) -> Option<u32> {
         let layer = *self.layers.get(&key)?;
         self.last_seen[layer as usize] = self.clock;
@@ -191,7 +200,9 @@ impl ThumbnailGrid {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let shader = gpu.shader("grid", include_str!("shaders/grid.wgsl"));
@@ -265,6 +276,29 @@ impl ThumbnailGrid {
             display,
             gpu: gpu.clone(),
         }
+    }
+
+    /// The same with room for more, and with every picture that is in this one.
+    pub fn larger(&self, capacity: u32) -> Self {
+        let mut larger = Self::new(&self.gpu, self.display, self.side, capacity);
+        let kept = self.capacity().min(larger.capacity());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            self.atlas.as_image_copy(),
+            larger.atlas.as_image_copy(),
+            wgpu::Extent3d { width: self.side, height: self.side, depth_or_array_layers: kept },
+        );
+        self.gpu.queue.submit([encoder.finish()]);
+        larger.slots.take_over(&self.slots, kept as usize);
+        larger.held[..kept as usize].copy_from_slice(&self.held[..kept as usize]);
+        (larger.scale, larger.surround) = (self.scale, self.surround);
+        larger
+    }
+
+    /// How many of these there is nothing to show for yet.
+    pub fn missing(&self, tiles: &[Tile]) -> usize {
+        let tiles = tiles.iter().take(MAX_CELLS);
+        tiles.filter(|t| !self.slots.layers.contains_key(&t.key)).count()
     }
 
     /// How many thumbnails fit.
@@ -404,6 +438,23 @@ mod tests {
         slots.claim(9);
         assert!(slots.see(1).is_none());
         assert!(slots.see(0).is_some() && slots.see(2).is_some() && slots.see(9).is_some());
+    }
+
+    #[test]
+    fn a_larger_store_has_what_was_in_the_smaller_one() {
+        let mut small = Slots::new(3);
+        (0..4).for_each(|i| _ = small.claim(i));
+        small.clock += 1;
+        small.see(2);
+        let mut large = Slots::new(5);
+        large.take_over(&small, 3);
+        assert_eq!(large.layers, small.layers);
+        assert!(large.claim(8).unwrap() > 2 && large.claim(9).unwrap() > 2, "empty ones first");
+        large.clock += 1;
+        large.see(8);
+        large.see(9);
+        large.claim(10);
+        assert!(large.see(2).is_some(), "it was seen last");
     }
 
     #[test]

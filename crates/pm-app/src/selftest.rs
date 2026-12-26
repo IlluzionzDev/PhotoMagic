@@ -200,6 +200,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "states" {
         return states::run(app, folder);
     }
+    if part == "lists" {
+        return states::lists(app, folder);
+    }
     if part == "flows" {
         return flows::run(app, folder);
     }

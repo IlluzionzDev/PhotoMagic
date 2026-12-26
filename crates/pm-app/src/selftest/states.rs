@@ -115,7 +115,7 @@ fn trust(app: &mut App, folder: &Path) -> Result<()> {
 
 /// Choosing from a list with nothing but the keyboard, in a form with more rules than
 /// there is room for.
-fn lists(app: &mut App, folder: &Path) -> Result<()> {
+pub fn lists(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::NewSmartCollection)?;
     app.model.borrow_mut().rules.rules.extend((0..11).map(|_| pm_catalog::Field::Iso.rule()));
     settle(app)?;
@@ -124,12 +124,14 @@ fn lists(app: &mut App, folder: &Path) -> Result<()> {
         settle(app)?;
     }
     ensure!(app.model.borrow().rules.any, "“any of these” was not chosen with the keyboard");
-    for text in [Key::Tab, Key::Space, Key::DownArrow, Key::DownArrow] {
-        key(app, text);
-        settle(app)?;
-    }
+    // The list opens where the button is right then, and the form may still scroll.
+    key(app, Key::Tab);
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(400) {
+        settle(app)?;
+    }
+    for text in [Key::Space, Key::DownArrow, Key::DownArrow] {
+        key(app, text);
         settle(app)?;
     }
     look(app, folder, "v09-rules")?;
@@ -257,6 +259,8 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().look_in(from);
     wait_until(app, "looking for photos", |app| !app.model.borrow().import.looking)?;
     app.model.borrow_mut().import.ticked = (0..9).collect();
+    settle(app)?;
+    wait_until(app, "loading what could be imported", |app| app.blank_cells == 0)?;
     look(app, folder, "s14-import")?;
     app.model.borrow_mut().import.at = Some(6);
     key(app, Key::Space);

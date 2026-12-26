@@ -15,6 +15,9 @@ pub struct Candidate {
     pub path: PathBuf,
     /// Already in the library, here or somewhere else.
     pub known: bool,
+    /// Width over height once upright. Known from the start, so that nothing moves
+    /// about while the pictures arrive.
+    pub shape: f32,
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +59,17 @@ impl ImportScreen {
             Ticks::None => false,
         };
         (0..self.found.len()).filter(is_wanted).collect()
+    }
+
+    /// The one that a picture was made for, if it still is there.
+    fn with_key(&self, key: i64) -> Option<&Candidate> {
+        let index = key.checked_neg()? - self.round * 1_000_000 - 1;
+        self.found.get(usize::try_from(index).ok()?)
+    }
+
+    /// The shape of the one that a picture was made for.
+    pub(super) fn shape(&self, key: i64) -> Option<f32> {
+        self.with_key(key).map(|c| c.shape)
     }
 
     /// Which of these is how it is now, if any.

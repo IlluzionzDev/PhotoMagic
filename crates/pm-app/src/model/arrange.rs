@@ -49,7 +49,7 @@ type Kept<From> = Option<(From, Rc<[f32]>)>;
 /// What rows depend on: the shapes, the width and the spacing.
 type RowsFor = ((u64, bool), u32, [u32; 3]);
 
-fn shape_of(facts: Option<&Facts>) -> f32 {
+pub fn shape_of(facts: Option<&Facts>) -> f32 {
     match facts.map(|f| (f.width, f.height)) {
         Some((w, h)) if w > 0 && h > 0 => w as f32 / h as f32,
         _ => 1.5,
@@ -73,8 +73,9 @@ impl Model {
             return shapes.clone();
         }
         let shapes: Rc<[f32]> = if importing {
-            let seen = |i| made.seen.get(&self.import.key(i)).copied().unwrap_or(1.5);
-            (0..self.import.found.len()).map(seen).collect()
+            let seen = |i| made.seen.get(&self.import.key(i)).copied();
+            let found = self.import.found.iter().enumerate();
+            found.map(|(i, c)| seen(i).unwrap_or(c.shape)).collect()
         } else {
             let shape = |id: &pm_catalog::PhotoId| {
                 let seen = made.seen.get(&id.0).copied();
@@ -89,8 +90,9 @@ impl Model {
     /// A thumbnail shows what shape a photo has with its edit.
     pub fn shape_seen(&mut self, key: i64, shape: f32) {
         let photo = pm_catalog::PhotoId(key);
-        let file = shape_of(self.library.file_of(photo).map(|f| &f.facts));
-        let known = self.arrangement.seen.get(&key).copied().unwrap_or(file);
+        let file = || shape_of(self.library.file_of(photo).map(|f| &f.facts));
+        let seen = self.arrangement.seen.get(&key).copied();
+        let known = seen.or_else(|| self.import.shape(key)).unwrap_or_else(file);
         // Previews can be a pixel or two short.
         if !shape.is_finite() || (shape / known - 1.0).abs() < 0.015 {
             return;

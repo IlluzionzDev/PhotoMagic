@@ -66,7 +66,7 @@ impl App {
         }
         self.left_photo = None;
         if model.screen.shows_photo() {
-            self.thumbs.survey = None;
+            (self.thumbs.survey, self.thumbs.stands_in) = (None, None);
         }
         // Which version of a file is shown, as virtual copies share theirs.
         let mut wanted: Vec<(FileId, PhotoId)> = Vec::new();

@@ -48,7 +48,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::Keymap;
 pub use ai::Ai;
 use arrange::Arrangement;
-pub use arrange::{FOOTER, FRAME, STRIP, THIN_FRAME};
+pub use arrange::{FOOTER, FRAME, STRIP, THIN_FRAME, shape_of};
 pub use crop::{CropTool, RATIOS};
 pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};

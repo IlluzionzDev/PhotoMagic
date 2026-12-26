@@ -24,6 +24,9 @@ const MOST_HISTOGRAMS: usize = 3000;
 pub(super) struct Thumbs {
     /// For the grid, the photos to import and the filmstrip.
     pub grid: Option<ThumbnailGrid>,
+    /// The grid with pictures of another size, shown until those of the right size
+    /// are there, so that nothing turns grey while the size changes.
+    pub stands_in: Option<ThumbnailGrid>,
     pub survey: Option<ThumbnailGrid>,
     /// What was last asked for: which pictures, with which look and how large.
     requested: Vec<(i64, u64, u32)>,
@@ -68,10 +71,17 @@ impl Thumbs {
         // In steps, so that resizing the window rarely starts it again.
         let needed = (count as u32).next_multiple_of(48).min(most);
         let suits = |g: &ThumbnailGrid| g.side() == side && g.capacity() >= needed;
-        if !self.grid.as_ref().is_some_and(suits) {
-            self.grid = None;
-            self.requested.clear();
-            self.grid = Some(ThumbnailGrid::new(gpu, display, side, needed));
+        if self.grid.as_ref().is_some_and(suits) {
+            return;
+        }
+        match self.grid.take() {
+            // More is on screen than before, and what is there already stays.
+            Some(small) if small.side() == side => self.grid = Some(small.larger(needed)),
+            other => {
+                self.stands_in = other;
+                self.requested.clear();
+                self.grid = Some(ThumbnailGrid::new(gpu, display, side, needed));
+            }
         }
     }
 }
@@ -189,10 +199,15 @@ impl App {
                 }
             })
             .collect();
-        if let Some(grid) = &mut self.thumbs.grid {
-            (grid.scale, grid.surround) = (model.scale, self.presenter.surround);
-            self.blank_cells = grid.render(encoder, &tiles, &self.photo_target);
+        let Some(grid) = &mut self.thumbs.grid else { return };
+        self.blank_cells = grid.missing(&tiles);
+        let helps = |old: &ThumbnailGrid| self.blank_cells > 0 && old.missing(&tiles) == 0;
+        if !self.thumbs.stands_in.as_ref().is_some_and(helps) {
+            self.thumbs.stands_in = None;
         }
+        let grid = self.thumbs.stands_in.as_mut().unwrap_or(grid);
+        (grid.scale, grid.surround) = (model.scale, self.presenter.surround);
+        grid.render(encoder, &tiles, &self.photo_target);
     }
 
     /// One of the photos to import, as large as there is room. Those next to it

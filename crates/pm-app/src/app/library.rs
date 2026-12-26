@@ -11,15 +11,21 @@ use pm_catalog::{
     Reader, Source, Write, find_photos, size_and_time, time,
 };
 
+use pm_raw::PhotoFile;
+
 use super::jobs::IMPORTS;
 use super::{App, Message};
+use crate::crash::guard;
 use crate::flow::Picture;
-use crate::model::{Action, Candidate, ImportFolder, Offer, Report, Screen, ToBin};
+use crate::model::{Action, Candidate, ImportFolder, Offer, Report, Screen, ToBin, shape_of};
 use crate::sidecars::{Batch, Written};
 use crate::{bin, folders};
 
 /// Sidecars are written once things have been quiet for this long.
 const QUIET: Duration = Duration::from_millis(1500);
+
+/// So many threads look at what could be imported.
+const READERS: usize = 4;
 
 /// An import that is under way.
 pub(super) struct Running {
@@ -53,6 +59,19 @@ pub(super) struct SearchDone {
 
 fn photos(count: usize) -> String {
     if count == 1 { "1 photo".into() } else { format!("{count} photos") }
+}
+
+/// Sees what a photo to import is: whether it is in the library, of which the
+/// contents and shapes are given, and otherwise what shape it has.
+fn candidate(path: &Path, known: &HashMap<ContentId, f32>, stop: &impl Fn() -> bool) -> Candidate {
+    let content = if stop() { None } else { ContentId::of(path).ok() };
+    let there = content.and_then(|id| known.get(&id).copied());
+    let read = || {
+        let (width, height) = guard(|| PhotoFile::open(path)?.size()).ok()?;
+        (width > 0 && height > 0).then(|| width as f32 / height as f32)
+    };
+    let shape = there.or_else(|| content.and_then(|_| read())).unwrap_or(1.5);
+    Candidate { path: path.to_owned(), known: there.is_some(), shape }
 }
 
 impl App {
@@ -262,8 +281,9 @@ impl App {
     pub(super) fn look_in(&mut self, folder: PathBuf) {
         let (round, known) = {
             let model = self.model.borrow();
-            let contents = model.library.live().map(|(_, f)| f.facts.content);
-            (model.import.round, contents.collect::<HashSet<ContentId>>())
+            let shapes =
+                model.library.live().map(|(_, f)| (f.facts.content, shape_of(Some(&f.facts))));
+            (model.import.round, shapes.collect::<HashMap<ContentId, f32>>())
         };
         let send = self.send.clone();
         self.searching.store(round, std::sync::atomic::Ordering::Relaxed);
@@ -272,12 +292,15 @@ impl App {
             let stop = || current.load(std::sync::atomic::Ordering::Relaxed) != round;
             let done = match find_photos(&folder, &stop) {
                 Ok(Found { photos, others, paired }) => {
-                    let candidate = |path: PathBuf| {
-                        let is_known = |id| known.contains(&id);
-                        let known = !stop() && ContentId::of(&path).is_ok_and(is_known);
-                        Candidate { path, known }
+                    let look = |paths: &[PathBuf]| -> Vec<Candidate> {
+                        paths.iter().map(|p| candidate(p, &known, &stop)).collect()
                     };
-                    let found = photos.into_iter().map(candidate).collect();
+                    let part = photos.len().div_ceil(READERS).max(1);
+                    let found = std::thread::scope(|scope| {
+                        let parts = photos.chunks(part).map(|p| scope.spawn(move || look(p)));
+                        let parts: Vec<_> = parts.collect();
+                        parts.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
+                    });
                     SearchDone { round, found, others, paired, problem: None }
                 }
                 Err(e) => {

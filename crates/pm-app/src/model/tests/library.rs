@@ -209,11 +209,37 @@ fn the_panel_goes_back_after_photos_were_dragged() {
 }
 
 #[test]
+fn nothing_moves_while_pictures_of_photos_to_import_arrive() {
+    let mut m = grid();
+    m.look_in("/card".into());
+    let shape = |i: usize| if i.is_multiple_of(3) { 2.0 / 3.0 } else { 1.5 };
+    let photo = |i| Candidate { path: format!("/card/{i}").into(), known: false, shape: shape(i) };
+    m.import_found((0..30).map(photo).collect(), 0, 0);
+    let rows = m.grid_rows();
+    (0..30).for_each(|i| m.shape_seen(m.import.key(i), shape(i)));
+    assert!(std::rc::Rc::ptr_eq(&rows, &m.grid_rows()));
+    // The picture is right if the file said something else.
+    m.shape_seen(m.import.key(4), 1.0);
+    let [_, _, w, h] = m.grid_rows().rect(4);
+    assert!((w / h - 1.0).abs() < 0.03, "{w} by {h}");
+    // Those of an earlier search say nothing about these.
+    let earlier = m.import.key(5);
+    m.look_in("/other".into());
+    m.import_found((0..30).map(photo).collect(), 0, 0);
+    let rows = m.grid_rows();
+    m.shape_seen(earlier, 1.5);
+    assert_eq!(rows.rect(5), m.grid_rows().rect(5));
+}
+
+#[test]
 fn new_photos_can_be_ticked_apart_from_known_ones() {
     let mut m = grid();
     m.look_in("/card".into());
-    let photo =
-        |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i.is_multiple_of(2) };
+    let photo = |i: usize| Candidate {
+        path: format!("/card/{i}.cr3").into(),
+        known: i.is_multiple_of(2),
+        shape: 1.5,
+    };
     m.import_found((0..5).map(photo).collect(), 0, 0);
     let ticked = |m: &Model| m.import.ticked.iter().copied().collect::<Vec<_>>();
     assert_eq!((ticked(&m), m.import.ticks()), (vec![1, 3], Some(Ticks::New)));
