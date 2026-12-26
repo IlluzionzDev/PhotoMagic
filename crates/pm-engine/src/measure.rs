@@ -57,24 +57,35 @@ pub fn measure(raw: &RawPhoto, luma: [f32; 3]) -> Measurements {
 }
 
 impl Measurements {
-    /// Sets the light sliders so the photo uses the whole range of brightness
-    /// without losing either end. A starting point rather than a finished edit.
-    pub fn auto_light(&self, settings: &Settings) -> Settings {
-        let white = curve::white();
-        let shown = |rank: usize, exposure: f32| {
-            let stops = self.ranks[rank] + curve::BASE_EXPOSURE + exposure;
-            let light = (curve::shoulder(stops.exp2()) / white).min(1.0);
-            light.powf(1.0 / 2.2)
-        };
-        let average =
-            |exposure: f32| (5..=95).step_by(5).map(|r| shown(r, exposure)).sum::<f32>() / 19.0;
+    /// How bright a part of the photo looks at some exposure, from 0 to 1. `rank`
+    /// is the percentage of pixels that are darker.
+    fn shown(&self, rank: usize, exposure: f32) -> f32 {
+        let stops = self.ranks[rank] + curve::BASE_EXPOSURE + exposure;
+        let light = (curve::shoulder(stops.exp2()) / curve::white()).min(1.0);
+        light.powf(1.0 / 2.2)
+    }
+
+    /// How bright the photo looks on the whole, from 0 to 1.
+    pub fn brightness(&self, exposure: f32) -> f32 {
+        (5..=95).step_by(5).map(|r| self.shown(r, exposure)).sum::<f32>() / 19.0
+    }
+
+    /// The exposure at which the photo looks as bright as this on the whole.
+    pub fn exposure_for(&self, brightness: f32) -> f32 {
         let (mut low, mut high) = (-4.0f32, 4.0f32);
         for _ in 0..30 {
             let middle = (low + high) / 2.0;
-            if average(middle) < 0.46 { low = middle } else { high = middle }
+            if self.brightness(middle) < brightness { low = middle } else { high = middle }
         }
+        low
+    }
+
+    /// Sets the light sliders so the photo uses the whole range of brightness
+    /// without losing either end. A starting point rather than a finished edit.
+    pub fn auto_light(&self, settings: &Settings) -> Settings {
+        let shown = |rank: usize, exposure: f32| self.shown(rank, exposure);
         // Only part of the way, so night stays night and snow stays snow.
-        let exposure = (low * 0.65).clamp(-2.5, 2.5);
+        let exposure = (self.exposure_for(0.46) * 0.65).clamp(-2.5, 2.5);
         let bright = (shown(98, exposure) - 0.80) / 0.20;
         let dark = (0.20 - shown(8, exposure)) / 0.20;
         let whites = (0.95 - shown(99, exposure)) / 0.30;
@@ -423,6 +434,20 @@ mod tests {
                 plain.iter().zip(&quick).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits));
             assert!(same, "{width}×{height} with {cfa:?}");
         }
+    }
+
+    #[test]
+    fn photos_can_be_made_equally_bright() {
+        let measured = || measure(&noisy([1e-4, 1e-6]), [0.3, 0.6, 0.1]);
+        let (bright, mut dark) = (measured(), measured());
+        // The same scene, two stops darker.
+        dark.ranks = dark.ranks.map(|rank| rank - 2.0);
+        let more = dark.exposure_for(bright.brightness(0.0));
+        assert!((more - 2.0).abs() < 0.01, "{more} stops brighter, not 2");
+        let less = bright.exposure_for(dark.brightness(0.5));
+        assert!((less + 1.5).abs() < 0.01, "{less} stops, not -1.5");
+        // Out of reach, it goes as far as it can.
+        assert!(dark.exposure_for(2.0) > 3.99 && bright.exposure_for(0.0) < -3.99);
     }
 
     /// A photo of soft stripes with a known amount of noise.

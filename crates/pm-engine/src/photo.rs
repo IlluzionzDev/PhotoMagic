@@ -367,6 +367,18 @@ impl Photo {
         self.measured.auto_light(settings)
     }
 
+    /// How bright the photo looks on the whole with these settings, from 0 to 1.
+    /// Goes by the exposure alone, so it compares photos of the same place.
+    pub fn brightness(&self, settings: &Settings) -> f32 {
+        self.measured.brightness(settings.exposure)
+    }
+
+    /// The exposure that makes the photo as bright as another one.
+    pub fn match_light(&self, settings: &Settings, brightness: f32) -> Settings {
+        let exposure = self.measured.exposure_for(brightness);
+        Settings { exposure: (exposure * 100.0).round() / 100.0 + 0.0, ..settings.clone() }
+    }
+
     /// Works out how the camera was tilted from the lines in the photo, if the
     /// settings ask for it and it is not known yet.
     pub fn measure_upright(&self, settings: &mut Settings) {

@@ -118,16 +118,23 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let label = in.state >> 8u & 7u;
     let is_light = p.surround > 0.4;
 
-    // The card. Chosen photos stand out by brightness alone, as colour next to a
-    // photo changes how it looks. Labels are the exception.
+    // The card. Chosen photos are a little brighter, with a thin line around the card.
+    // Bright or coloured areas next to a photo change how it looks, so both stay small.
+    // Labels are the exception.
     let card_middle = in.card.xy + in.card.zw * 0.5;
     let card_edge = box(in.at - card_middle, in.card.zw * 0.5, 5.0 * s);
     let compact = in.footer == 0.0;
     let lit = selected && !compact;
-    let raise = select(select(0.045, 0.24, lit), 0.46, current && lit);
-    var card = vec3f(select(p.surround + raise, p.surround + select(0.07, 0.30, lit), is_light));
+    let raise = select(select(0.045, 0.10, lit), 0.14, current && lit);
+    var card = vec3f(p.surround + raise * select(1.0, 1.55, is_light));
     if label != 0u {
         card = mix(card, label_colour(label), select(0.38, 0.62, lit));
+    }
+    let accent = select(vec3f(0.95, 0.71, 0.27), vec3f(0.70, 0.40, 0.07), is_light);
+    let line_colour = mix(vec3f(select(0.60, 0.30, is_light)), accent, select(0.45, 1.0, current));
+    if lit {
+        let ring = 1.0 - cover(card_edge + select(1.25, 2.0, current) * s);
+        card = mix(card, line_colour, ring);
     }
     let has_card = in.card.z > in.photo.z + 0.5 || in.footer > 0.0;
     var colour = vec4f(shown(card), select(0.0, cover(card_edge), has_card));
@@ -143,35 +150,37 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let inside = cover(photo_edge);
     colour = vec4f(mix(colour.rgb, picture, inside), max(colour.a, inside));
 
-    let ink = select(vec3f(0.86), vec3f(0.10), is_light || (current && lit && label == 0u));
+    let ink = select(vec3f(0.86), vec3f(0.10), is_light);
+    // Badges shrink with the picture, so that they never hide much of it.
+    let b = s * clamp(min(in.photo.z, in.photo.w) / (120.0 * s), 0.55, 1.0);
     let from_corner = in.photo.xy + in.photo.zw - in.at;
     var badge = 0.0;
     if (in.state & 2u) != 0u {
         // Two small sliders say that a photo has been edited.
-        let at = from_corner - vec2f(13.0, 12.0) * s;
-        let back = cover(box(at, vec2f(9.0, 8.0) * s, 3.0 * s));
+        let at = from_corner - vec2f(13.0, 12.0) * b;
+        let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
         var lines = min(
-            line(at, vec2f(-5.0, -2.8) * s, vec2f(5.0, -2.8) * s, 0.6 * s),
-            line(at, vec2f(-5.0, 2.8) * s, vec2f(5.0, 2.8) * s, 0.6 * s));
-        lines = min(lines, min(length(at - vec2f(-1.8, -2.8) * s), length(at - vec2f(2.0, 2.8) * s)) - 2.0 * s);
+            line(at, vec2f(-5.0, -2.8) * b, vec2f(5.0, -2.8) * b, 0.6 * b),
+            line(at, vec2f(-5.0, 2.8) * b, vec2f(5.0, 2.8) * b, 0.6 * b));
+        lines = min(lines, min(length(at - vec2f(-1.8, -2.8) * b), length(at - vec2f(2.0, 2.8) * b)) - 2.0 * b);
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72), max(colour.a, back * inside));
         colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(lines) * inside), colour.a);
-        badge = 22.0 * s;
+        badge = 22.0 * b;
     }
     if (in.state & 0x1000u) != 0u {
         // An exclamation mark for a file that is not there.
-        let at = from_corner - vec2f(12.0 * s + badge, 12.0 * s);
-        let back = cover(length(at) - 8.0 * s);
-        let mark = min(line(at, vec2f(0.0, 4.2) * s, vec2f(0.0, -0.4) * s, 1.0 * s), length(at + vec2f(0.0, 3.8) * s) - 1.2 * s);
+        let at = from_corner - vec2f(12.0 * b + badge, 12.0 * b);
+        let back = cover(length(at) - 8.0 * b);
+        let mark = min(line(at, vec2f(0.0, 4.2) * b, vec2f(0.0, -0.4) * b, 1.0 * b), length(at + vec2f(0.0, 3.8) * b) - 1.2 * b);
         colour = vec4f(mix(colour.rgb, vec3f(0.80, 0.30, 0.20), back * inside), colour.a);
         colour = vec4f(mix(colour.rgb, vec3f(1.0), cover(mark) * inside), colour.a);
     }
     if (in.state & 0x800u) != 0u {
         // A turned-up corner for a virtual copy.
         let at = vec2f(in.at.x - in.photo.x, in.photo.y + in.photo.w - in.at.y);
-        let fold = cover((at.x + at.y - 16.0 * s) * 0.7071) * inside;
+        let fold = cover((at.x + at.y - 16.0 * b) * 0.7071) * inside;
         colour = vec4f(mix(colour.rgb, vec3f(0.90), fold), colour.a);
-        let shade = cover(abs(at.x + at.y - 16.0 * s) * 0.7071 - 0.8 * s) * inside;
+        let shade = cover(abs(at.x + at.y - 16.0 * b) * 0.7071 - 0.8 * b) * inside;
         colour = vec4f(mix(colour.rgb, vec3f(0.12), shade), colour.a);
     }
     // What a look at the photo has found wrong with it, in the upper right corner.
@@ -179,40 +188,40 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     var corner_used = 0.0;
     if (in.state & 0x8000u) != 0u {
         // A closed eye: a lid with three lashes.
-        let at = from_top_right - vec2f(13.0, 12.0) * s;
-        let back = cover(box(at, vec2f(9.0, 8.0) * s, 3.0 * s));
-        let lid = max(abs(length(at + vec2f(0.0, 5.6) * s) - 7.4 * s) - 0.65 * s, -at.y - 1.6 * s);
-        var eye = min(lid, line(at, vec2f(0.0, 2.2) * s, vec2f(0.0, 4.6) * s, 0.6 * s));
+        let at = from_top_right - vec2f(13.0, 12.0) * b;
+        let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
+        let lid = max(abs(length(at + vec2f(0.0, 5.6) * b) - 7.4 * b) - 0.65 * b, -at.y - 1.6 * b);
+        var eye = min(lid, line(at, vec2f(0.0, 2.2) * b, vec2f(0.0, 4.6) * b, 0.6 * b));
         let side = vec2f(abs(at.x), at.y);
-        eye = min(eye, line(side, vec2f(3.6, 1.2) * s, vec2f(4.9, 3.3) * s, 0.6 * s));
+        eye = min(eye, line(side, vec2f(3.6, 1.2) * b, vec2f(4.9, 3.3) * b, 0.6 * b));
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
         colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(eye) * inside), colour.a);
-        corner_used = 22.0 * s;
+        corner_used = 22.0 * b;
     }
     if (in.state & 0x4000u) != 0u {
         // A spot that fades out.
-        let at = from_top_right - vec2f(13.0 * s + corner_used, 12.0 * s);
-        let back = cover(box(at, vec2f(9.0, 8.0) * s, 3.0 * s));
-        let spot = 1.0 - smoothstep(0.5 * s, 6.0 * s, length(at));
+        let at = from_top_right - vec2f(13.0 * b + corner_used, 12.0 * b);
+        let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
+        let spot = 1.0 - smoothstep(0.5 * b, 6.0 * b, length(at));
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
         colour = vec4f(mix(colour.rgb, vec3f(0.92), spot * inside), colour.a);
     }
     let count = in.stack >> 16u;
     if count > 1u {
         // The top photo shows how many there are, and the rest a small bar.
-        let at = in.at - in.photo.xy - vec2f(15.0, 13.0) * s;
+        let at = in.at - in.photo.xy - vec2f(15.0, 13.0) * b;
         let two = count > 9u;
-        let back = cover(box(at, vec2f(select(8.0, 11.0, two), 8.0) * s, 3.0 * s));
+        let back = cover(box(at, vec2f(select(8.0, 11.0, two), 8.0) * b, 3.0 * b));
         if (in.stack & 0xffffu) == 1u {
-            let size = vec2f(2.3, 4.0) * s;
-            var shape = digit(at - vec2f(select(0.0, 4.0, two) * s, 0.0), min(count, 99u) % 10u, size, 0.75 * s);
+            let size = vec2f(2.3, 4.0) * b;
+            var shape = digit(at - vec2f(select(0.0, 4.0, two) * b, 0.0), min(count, 99u) % 10u, size, 0.75 * b);
             if two {
-                shape = min(shape, digit(at + vec2f(4.0 * s, 0.0), min(count, 99u) / 10u, size, 0.75 * s));
+                shape = min(shape, digit(at + vec2f(4.0 * b, 0.0), min(count, 99u) / 10u, size, 0.75 * b));
             }
             colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.78 * inside), colour.a);
             colour = vec4f(mix(colour.rgb, vec3f(0.95), cover(shape) * inside), colour.a);
         }
-        let bar = cover(box(in.at - in.photo.xy - vec2f(1.5 * s, in.photo.w * 0.5), vec2f(1.5 * s, in.photo.w * 0.5), 0.0));
+        let bar = cover(box(in.at - in.photo.xy - vec2f(1.5 * b, in.photo.w * 0.5), vec2f(1.5 * b, in.photo.w * 0.5), 0.0));
         colour = vec4f(mix(colour.rgb, vec3f(0.88), bar * inside), colour.a);
     }
 
@@ -244,14 +253,14 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         marks = min(marks, star(from_star, 5.4 * unit));
     } else if !compact && selected {
         // Faint dots to click on.
-        colour = vec4f(mix(colour.rgb, mark_ink, cover(length(from_star) - 1.0 * unit) * 0.5), colour.a);
+        colour = vec4f(mix(colour.rgb, mark_ink, cover(length(from_star) - 1.0 * unit) * select(0.22, 0.5, current)), colour.a);
     }
     colour = vec4f(mix(colour.rgb, mark_ink, cover(marks)), colour.a);
 
     if compact && selected {
         // A bright line around the picture instead of a card.
-        let ring = inside * (1.0 - cover(photo_edge + 2.5 * s));
-        colour = vec4f(mix(colour.rgb, vec3f(select(0.62, 0.95, current)), ring), colour.a);
+        let ring = inside * (1.0 - cover(photo_edge + select(1.5, 2.0, current) * s));
+        colour = vec4f(mix(colour.rgb, line_colour, ring), colour.a);
     }
     return colour;
 }
