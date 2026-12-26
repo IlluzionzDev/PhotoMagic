@@ -230,7 +230,7 @@ impl Model {
                 let id = *id;
                 if self.takes_photos(&Source::Collection(id)) {
                     let photos = self.targets().len();
-                    let line = menu.add(format!("Add {}", self.scope()), Act::Collect(id));
+                    let line = menu.add(format!("Add {}", self.whole_scope()), Act::Collect(id));
                     line.usable = photos > 0 && self.query.source != Source::Collection(id);
                     menu.add("Use for the shortcut (B)", Act::Target(id)).on = row.target;
                     menu.rule();

@@ -70,8 +70,8 @@ export component SourceList inherits Rectangle {
             accessible-role: list-item;
             accessible-label: row.name;
             if !entry.heading: Rectangle {
-                x: 8px;
-                width: parent.width - 16px;
+                x: 6px;
+                width: parent.width - 12px;
                 border-radius: Theme.corner;
                 border-width: entry.under ? 1.5px : 0px;
                 border-color: Theme.accent;
@@ -90,7 +90,7 @@ export component SourceList inherits Rectangle {
             }
             Reach { usable: !entry.heading; used => { Sources.choose(index); } }
             if entry.heading: Text {
-                x: 14px;
+                x: 12px;
                 y: 13px;
                 text: row.name;
                 color: Theme.quiet;
@@ -98,14 +98,14 @@ export component SourceList inherits Rectangle {
                 font-weight: 600;
             }
             if row.kind == RowKind.folder-heading: HorizontalLayout {
-                x: parent.width - self.preferred-width - 8px;
+                x: parent.width - self.preferred-width - 7px;
                 y: 8px;
                 width: self.preferred-width;
                 height: 22px;
                 CommandButton { icon: Icons.plus; compact: true; command: "OpenFolder"; }
             }
             if row.kind == RowKind.collection-heading: HorizontalLayout {
-                x: parent.width - self.preferred-width - 8px;
+                x: parent.width - self.preferred-width - 7px;
                 y: 8px;
                 width: self.preferred-width;
                 height: 22px;
@@ -117,21 +117,21 @@ export component SourceList inherits Rectangle {
                 }
             }
             if row.has-inside: Rectangle {
-                x: 8px + row.depth * 12px;
+                x: 6px + row.depth * 12px;
                 width: 17px;
                 Icon { path: row.open ? Icons.down : Icons.right; size: 11px; colour: Theme.quiet; }
                 TouchArea { clicked => { Sources.toggle(index); } }
                 Reach { used => { Sources.toggle(index); } }
             }
             if !entry.heading: Icon {
-                x: 25px + row.depth * 12px;
+                x: 24px + row.depth * 12px;
                 path: row.icon;
                 size: 14px;
                 colour: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.quiet;
             }
             if !entry.heading: HorizontalLayout {
-                x: 46px + row.depth * 12px;
-                width: parent.width - self.x - 52px;
+                x: 45px + row.depth * 12px;
+                width: parent.width - self.x - 50px;
                 spacing: 6px;
                 Text {
                     text: row.name;
@@ -149,14 +149,14 @@ export component SourceList inherits Rectangle {
                 }
             }
             if !entry.heading: Text {
-                x: parent.width - self.width - 14px;
+                x: parent.width - self.width - 12px;
                 visible: !entry.has-tools;
                 text: (row.missing ? "?  " : "") + row.count;
                 color: Theme.quiet;
                 font-size: Theme.small;
             }
             more := TextButton {
-                x: parent.width - self.width - 9px;
+                x: parent.width - self.width - 7px;
                 visible: entry.has-tools && Sources.carrying == "";
                 width: 24px;
                 height: 22px;
@@ -232,7 +232,8 @@ export component LabelDot inherits Rectangle {
         border-width: root.on ? 2px : 1px;
         border-color: root.on ? Theme.bright : Theme.edge;
         background: [Colors.transparent, #db4540, #e6c238, #59ad52, #4585e0, #9e66d1][root.label];
-        opacity: root.on || touch.has-hover ? 1 : 0.55;
+        // On light grey they would look washed out.
+        opacity: root.on || touch.has-hover ? 1 : Theme.light ? 0.85 : 0.55;
     }
     touch := Touch { tip: root.tip; clicked => { root.clicked(); } }
     Reach { used => { root.clicked(); } }
@@ -348,13 +349,10 @@ export component MarkRow inherits HorizontalLayout {
 
 // The flags, stars, labels and states that photos have to have.
 component FilterMarks inherits HorizontalLayout {
-    in property <bool> wide;
     spacing: 8px;
     HorizontalLayout {
-        spacing: 6px;
         padding-left: 4px;
-        Icon { y: (parent.height - self.height) / 2; path: Icons.filter; size: 14px; colour: Filters.empty ? Theme.quiet : Theme.accent; }
-        if root.wide: Text { text: "Show only"; color: Theme.quiet; vertical-alignment: center; }
+        Text { text: "Show only"; color: Filters.empty ? Theme.quiet : Theme.accent; vertical-alignment: center; }
     }
     VerticalLayout {
         alignment: center;
@@ -366,7 +364,14 @@ component FilterMarks inherits HorizontalLayout {
                 compact: true;
                 clicked => { Filters.next-compare(); }
             }
-            Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
+            // Marked like the others that are in use.
+            Rectangle {
+                border-radius: Theme.small-corner;
+                background: Filters.stars > 0 ? Theme.chosen : transparent;
+                HorizontalLayout {
+                    Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
+                }
+            }
         }
     }
     Gap { }
@@ -411,7 +416,7 @@ component FilterMarks inherits HorizontalLayout {
 export component FilterBar inherits Rectangle {
     public function find() { search.take-focus(); }
     // In a small window the marks get a row of their own.
-    private property <bool> narrow: self.width < 710px;
+    private property <bool> narrow: self.width < 700px;
     out property <length> needed: (narrow ? 72px : 40px) + (Filters.has-columns ? 170px : 0px);
     background: Theme.panel;
     height: self.needed;
@@ -421,14 +426,14 @@ export component FilterBar inherits Rectangle {
         y: 0px;
         width: root.width;
         height: 40px;
-        padding-left: 8px;
+        padding-left: 12px;
         padding-right: 8px;
         spacing: 8px;
         VerticalLayout {
             alignment: center;
             // Gets all the room there is, up to its largest size.
             horizontal-stretch: 1000;
-            max-width: root.narrow ? 10000px : 340px;
+            max-width: root.narrow ? 10000px : 180px;
             search := Field {
                 min-width: 90px;
                 icon: Icons.search;
@@ -438,7 +443,7 @@ export component FilterBar inherits Rectangle {
                 accepted => { Keys.release(); }
             }
         }
-        if !root.narrow: FilterMarks { wide: root.width > 800px; }
+        if !root.narrow: FilterMarks { }
         VerticalLayout {
             alignment: center;
             HorizontalLayout {
@@ -451,8 +456,12 @@ export component FilterBar inherits Rectangle {
                     active: Filters.has-columns;
                     clicked => { Filters.toggle-columns(); }
                 }
-                if !Filters.empty: TextButton {
-                    text: "Clear filter";
+                // Its room is kept, so that nothing moves when it comes and goes.
+                TextButton {
+                    visible: !Filters.empty;
+                    icon: Icons.cross;
+                    text: root.width > 800px ? "Clear filter" : "";
+                    tip: "Clear filter";
                     compact: true;
                     clicked => { Filters.clear(); }
                 }
@@ -589,8 +598,8 @@ component Part inherits VerticalLayout {
         clip: true;
         inside := VerticalLayout {
             width: 100%;
-            padding-left: 8px;
-            padding-right: 8px;
+            padding-left: 12px;
+            padding-right: 12px;
             padding-bottom: 10px;
             @children
         }
@@ -600,7 +609,6 @@ component Part inherits VerticalLayout {
 component WordField inherits HorizontalLayout {
     in property <int> index;
     in-out property <string> text <=> field.text;
-    padding-left: 6px;
     spacing: 8px;
     Text {
         width: 62px;
@@ -624,6 +632,7 @@ component StepButton inherits TextButton {
     icon: step == -2 ? Icons.far-left : step == -1 ? Icons.left : step == 1 ? Icons.right : Icons.far-right;
     name: root.of + (step == -2 ? " much lower" : step == -1 ? " lower" : step == 1 ? " higher" : " much higher");
     compact: true;
+    tint: Theme.quiet;
     width: 26px;
     clicked => { Details.nudge(root.index, root.step); }
 }
@@ -639,7 +648,6 @@ export component DetailsPanel inherits VerticalLayout {
                 index: 0;
                 for row[i] in Details.quick: HorizontalLayout {
                     height: 28px;
-                    padding-left: 6px;
                     Text { text: row.name; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
                     Rectangle {
                         y: 2px;
@@ -651,7 +659,7 @@ export component DetailsPanel inherits VerticalLayout {
                             Text {
                                 width: 52px;
                                 text: row.value;
-                                color: row.changed ? Theme.bright : Theme.quiet;
+                                color: row.changed ? Theme.bright : Theme.text;
                                 font-size: Theme.small;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -674,20 +682,24 @@ export component DetailsPanel inherits VerticalLayout {
                 Rectangle { height: 4px; }
                 for tag[i] in Details.tags: line := Rectangle {
                     height: 22px;
-                    border-radius: Theme.small-corner;
                     private property <bool> hovered: tag-touch.has-hover || remove.hovered;
-                    background: hovered ? Theme.hover : transparent;
+                    Rectangle {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        border-radius: Theme.small-corner;
+                        background: line.hovered ? Theme.hover : transparent;
+                    }
                     tag-touch := TouchArea { double-clicked => { Details.edit(i); } }
                     Reach { used => { Details.edit(i); } }
                     Text {
-                        x: 6px;
-                        width: parent.width - 40px;
+                        x: 0px;
+                        width: parent.width - 28px;
                         text: tag.name + (tag.all ? "" : "  (some)");
                         overflow: elide;
                         color: tag.all ? Theme.text : Theme.quiet;
                     }
                     remove := TextButton {
-                        x: parent.width - self.width - 3px;
+                        x: parent.width - self.width + 5px;
                         height: 22px;
                         visible: line.hovered || Keys.walking;
                         icon: Icons.cross;
@@ -699,7 +711,6 @@ export component DetailsPanel inherits VerticalLayout {
                 }
                 if Details.suggested.length > 0: HorizontalLayout {
                     height: 22px;
-                    padding-left: 6px;
                     Text {
                         vertical-alignment: center;
                         text: Details.typed == "" ? "Used last" : "Existing keywords";
@@ -709,13 +720,17 @@ export component DetailsPanel inherits VerticalLayout {
                 }
                 for tag[i] in Details.suggested: Rectangle {
                     height: 21px;
-                    border-radius: Theme.small-corner;
-                    background: use-touch.has-hover ? Theme.hover : transparent;
+                    Rectangle {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        border-radius: Theme.small-corner;
+                        background: use-touch.has-hover ? Theme.hover : transparent;
+                    }
                     accessible-role: button;
                     accessible-label: "Add " + tag.name;
                     Text {
-                        x: 6px;
-                        width: parent.width - 12px;
+                        x: 0px;
+                        width: parent.width;
                         text: "+  " + tag.name;
                         overflow: elide;
                         color: Theme.quiet;
@@ -740,8 +755,6 @@ export component DetailsPanel inherits VerticalLayout {
                 title: "Information";
                 index: 3;
                 for fact in Details.facts: HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
                     padding-top: 2px;
                     padding-bottom: 2px;
                     spacing: 8px;
@@ -795,6 +808,8 @@ export global Importing {
     in property <int> ticks;
     in property <bool> has-known;
     callback tick(int);
+    // One of them is shown by itself.
+    in property <bool> alone;
     // What the main button says.
     in property <string> button;
     callback start;
@@ -803,7 +818,6 @@ export global Importing {
 
 component Line inherits HorizontalLayout {
     in property <string> name;
-    padding-left: 6px;
     spacing: 8px;
     Text { width: 62px; text: root.name; color: Theme.quiet; vertical-alignment: center; }
     @children
@@ -812,8 +826,6 @@ component Line inherits HorizontalLayout {
 // Words that start where the names of the lines do.
 component Words inherits HorizontalLayout {
     in property <string> text;
-    padding-left: 6px;
-    padding-right: 6px;
     Text { text: root.text; color: Theme.quiet; wrap: word-wrap; }
 }
 
@@ -848,51 +860,32 @@ export component ImportPanel inherits VerticalLayout {
         content-width: self.visible-width;
         VerticalLayout {
             alignment: start;
-            padding: 8px;
+            padding: 12px;
             padding-top: 14px;
             padding-bottom: 14px;
             spacing: 9px;
-            HorizontalLayout {
-                padding-left: 6px;
-                Text { text: "Import photos"; color: Theme.bright; font-size: Theme.title; font-weight: 600; }
-            }
+            Text { text: "Import photos"; color: Theme.bright; font-size: Theme.title; font-weight: 600; }
             Place { name: "From"; folder: Importing.from; which: 0; }
             if Importing.summary != "": Words { text: Importing.summary; }
             // With the mark that these photos have.
             if Importing.known != "": HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
                 spacing: 7px;
                 Icon { path: Icons.photos; size: 14px; colour: Theme.text; }
                 Text { horizontal-stretch: 1; text: Importing.known; color: Theme.quiet; wrap: word-wrap; }
             }
-            if Importing.summary != "": HorizontalLayout {
-                alignment: start;
-                spacing: 4px;
-                if Importing.has-known: TextButton {
-                    text: "Only new";
-                    compact: true;
-                    active: Importing.ticks == 0;
-                    clicked => { Importing.tick(0); }
-                }
-                TextButton {
-                    text: "All";
-                    compact: true;
-                    active: Importing.ticks == 1 || (Importing.ticks == 0 && !Importing.has-known);
-                    clicked => { Importing.tick(1); }
-                }
-                TextButton {
-                    text: "None";
-                    compact: true;
-                    active: Importing.ticks == 2;
-                    clicked => { Importing.tick(2); }
-                }
+            if Importing.summary != "": Tabs {
+                // Without any that are known, new ones are simply all of them.
+                private property <int> before: Importing.has-known ? 0 : 1;
+                names: Importing.has-known ? ["Only new", "All", "None"] : ["All", "None"];
+                current: Importing.ticks < 0 ? -1 : max(0, Importing.ticks - self.before);
+                inset: 0px;
+                chosen(index) => { Importing.tick(index + self.before); }
             }
             if Importing.summary != "": HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
                 Text {
-                    text: "Click a photo to tick it. Double-click it to see it large.";
+                    text: !Importing.alone ? "Click a photo to tick it. Double-click it to see it large."
+                        : Commands.keys("Pick", Commands.version) + " ticks this photo, " + Commands.keys("Unflag", Commands.version)
+                            + " takes the tick away. " + Commands.keys("Library", Commands.version) + " goes back to all of them.";
                     color: Theme.hint;
                     font-size: Theme.small;
                     wrap: word-wrap;
@@ -986,6 +979,8 @@ export component ImportPanel inherits VerticalLayout {
     VerticalLayout {
         height: Importing.problem == "" ? 44px : 70px;
         padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 8px;
         if Importing.problem != "": Text {
             height: 18px;

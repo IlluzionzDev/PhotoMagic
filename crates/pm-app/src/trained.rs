@@ -40,7 +40,13 @@ fn row(model: &Model, known: &pm_ai::Model) -> ui::AiRow {
 
 /// Asks for one model.
 pub fn show_wanted(ui: &ui::App, model: &Model, skill: Skill) {
-    ui.global::<ui::AiModels>().set_wanted(row(model, skill.model()));
+    let models = ui.global::<ui::AiModels>();
+    models.set_wanted(row(model, skill.model()));
+    let also = model.needed_with(skill).into_iter().map(|s| {
+        let known = row(model, s.model());
+        format!("“{}” ({})", known.title, known.size)
+    });
+    models.set_also(also.collect::<Vec<_>>().join(" and ").into());
 }
 
 /// Lists all of them.

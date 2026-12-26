@@ -301,7 +301,7 @@ impl Check {
                 ExportState::Done => *wanted == 0,
                 ExportState::Outdated => *wanted != 1,
             },
-            Self::Is(Field::Edited, wanted) => (photo.look != 0) == *wanted,
+            Self::Is(Field::Edited, wanted) => photo.is_changed() == *wanted,
             Self::Is(Field::ClosedEyes, wanted) => file.has_closed_eyes() == *wanted,
             Self::Is(_, wanted) => (photo.copy > 0) == *wanted,
             Self::Words(field, test, value) => {

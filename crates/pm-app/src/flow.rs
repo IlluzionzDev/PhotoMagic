@@ -7,7 +7,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, SharedString};
 
 use crate::commands::Command;
-use crate::model::{Action, LeftTab, Model, Noise, Offer, Screen, StepKind, ToBin};
+use crate::model::{Action, Model, Noise, Offer, Screen, StepKind, ToBin};
 use crate::panels::{model_of, names, set_list};
 use crate::ui;
 
@@ -266,7 +266,12 @@ pub fn show(ui: &ui::App, model: &Model) {
     flow.set_last(model.last_name().into());
     flow.set_can_paste(model.has_copied());
     flow.set_has_bar(model.has_selection_bar());
-    flow.set_is_brief(model.left_panel && model.left_tab == LeftTab::Actions);
+    flow.set_has_selection(model.selection.len() > 1);
+    let name = |redo| SharedString::from(model.next_step(redo).unwrap_or_default());
+    flow.set_can_undo(model.next_step(false).is_some());
+    flow.set_can_redo(model.next_step(true).is_some());
+    flow.set_undo_name(name(false));
+    flow.set_redo_name(name(true));
     let list = &model.workflows.workflows;
     let rows = list.iter().enumerate().map(|(i, w)| ui::WorkflowRow {
         name: w.name.as_str().into(),

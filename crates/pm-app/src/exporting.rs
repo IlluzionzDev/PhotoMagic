@@ -233,7 +233,7 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     set_list(exporting.get_kinds(), kinds.collect(), |l| exporting.set_kinds(l));
     exporting.set_ticked(list.ticked.len() as i32);
     let folder = options.folder.as_deref().map(folders::name);
-    exporting.set_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
+    exporting.set_folder(folder.unwrap_or_else(|| "You choose it next".into()).into());
 
     set_list(exporting.get_spaces(), spaces(&options.space), |l| exporting.set_spaces(l));
     let app = match &options.afterwards {

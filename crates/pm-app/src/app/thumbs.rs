@@ -96,7 +96,7 @@ fn mark_of(model: &Model, index: usize) -> Mark {
     Mark {
         current: index == model.index,
         selected: model.selection.contains(&index),
-        edited: model.is_edited(id),
+        edited: model.is_changed(id),
         stars: photo.rating,
         flag: match photo.flag {
             Flag::Picked => 1,

@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use super::ai::Then;
 use super::exports::{Planned, keep_apart};
-use super::library::{Batch, Done};
-use super::{Action, Change, Dialog, Model, Offer, Screen, Shot, keyword_paths};
+use super::library::{Done, Since};
+use super::{Action, Again, Change, Dialog, LeftTab, Model, Offer, Screen, Shot, keyword_paths};
 use crate::commands::Command;
 use crate::flow::count;
 
@@ -228,22 +228,6 @@ impl Step {
             Self::Collect { .. } => StepKind::Collect,
             Self::Export(_) => StepKind::Export,
         }
-    }
-
-    /// Whether every photo has to be looked at for it. Nobody wants to wait for that
-    /// with photos that are rejected.
-    fn takes_time(&self) -> bool {
-        matches!(
-            self,
-            Self::AutoTone
-                | Self::MatchLight
-                | Self::Straighten
-                | Self::Denoise(_)
-                | Self::LiftSubject(_)
-                | Self::DeepenSky(_)
-                | Self::SoftenBackground(_)
-                | Self::Export(_)
-        )
     }
 
     /// Whether it goes into the notes about a photo, and not into its settings.
@@ -457,6 +441,8 @@ pub struct Run {
     pub prepare: bool,
     /// The number of its step in the list of what can be undone.
     pub batch: u64,
+    /// The batch that this is the rest of.
+    pub goes_on: Option<u64>,
     /// What to make of the photos once all else is done.
     pub exports: Vec<ExportOptions>,
     /// Stars, labels and so on, which a photo gets once it has been worked on.
@@ -643,6 +629,9 @@ pub struct Wish {
     /// Part of an import, so nobody has worked on the photos yet after it.
     #[serde(default)]
     pub arrives: bool,
+    /// The batch that this is the rest of.
+    #[serde(skip)]
+    pub goes_on: Option<u64>,
 }
 
 impl Wish {
@@ -650,13 +639,9 @@ impl Wish {
         Self {
             name: step.kind().label().into(),
             prepare: true,
-            only_unedited: false,
-            skip_rejected: step.takes_time(),
-            photos: None,
-            reference: None,
-            planned: None,
-            arrives: false,
+            skip_rejected: !step.marks(),
             steps: vec![step],
+            ..Self::default()
         }
     }
 
@@ -674,6 +659,8 @@ impl Wish {
             at += 1;
             is_export(step) || (at > last && step.marks())
         });
+        // By now all of them are edited.
+        self.only_unedited = false;
         self
     }
 
@@ -685,9 +672,7 @@ impl Wish {
             only_unedited: flow.only_unedited,
             skip_rejected: flow.skip_rejected,
             photos,
-            reference: None,
-            planned: None,
-            arrives: false,
+            ..Self::default()
         }
     }
 }
@@ -712,15 +697,24 @@ impl Model {
 
     /// Finds out what is needed for some steps, and starts them.
     pub fn carry_out(&mut self, wish: Wish) {
+        self.carry_on(wish, Spared::default());
+    }
+
+    /// The same when some photos have been left out already.
+    fn carry_on(&mut self, wish: Wish, mut spared: Spared) {
         self.finish_drag();
         self.finish_draft();
         let mut photos = wish.photos.clone().unwrap_or_else(|| self.targets());
         if photos.is_empty() {
             return self.say("There is no photo to do this to");
         }
-        let skills = wish.steps.iter().flat_map(Step::skills);
-        if let Some(missing) = skills.into_iter().find(|s| !self.ai.has(*s)) {
-            self.has_or_ask(missing, Then::Carry(Box::new(wish)));
+        if let Some(missing) = self.missing_of(&wish.steps).first().copied() {
+            let (waits, then) = (wish.arrives, Then::Carry(Box::new(wish)));
+            if waits && self.ai.is_coming(missing) {
+                // Nobody is asked, as this goes on by itself.
+                return self.wait_for(missing, then);
+            }
+            self.has_or_ask(missing, then);
             return;
         }
         // The one on screen gives the light, unless nothing else is selected.
@@ -734,10 +728,9 @@ impl Model {
             );
         }
         let asked = photos.len();
-        let mut spared = Spared::default();
         if wish.skip_rejected {
             photos = self.without_rejected(photos);
-            spared.rejected = asked - photos.len();
+            spared.rejected += asked - photos.len();
         }
         if wish.only_unedited {
             let all = photos.clone();
@@ -750,7 +743,7 @@ impl Model {
                     _ => format!("“{name}” leaves these photos alone, as all are edited already"),
                 };
                 let wish = Wish { only_unedited: false, photos: None, ..wish };
-                let again = super::Again { wish, photos: all, unready: Vec::new() };
+                let again = Again { wish, photos: all, ..Default::default() };
                 let offer = Some(Offer::DoAnyway(Box::new(again)));
                 return self.actions.push(Action::Say { text, offer });
             }
@@ -772,10 +765,13 @@ impl Model {
         if let ([Deed::MatchLight], [], Some(id)) = (&deeds[..], &marks[..], reference) {
             photos.retain(|p| *p != id);
         }
-        let again = Wish { photos: None, reference: None, ..wish.clone() };
+        let again = Wish { photos: None, reference: None, goes_on: None, ..wish.clone() };
         if wish.planned.is_none() {
-            self.last_action = Some(Last::Steps(again.clone()));
+            self.last_action = Some(Last::Steps(Wish { arrives: false, ..again.clone() }));
         }
+        // Whoever has selected nothing but rejected photos means those.
+        let skip_rejected = again.skip_rejected && !photos.iter().any(|id| self.is_rejected(*id));
+        let again = Wish { skip_rejected, ..again };
         let kind = match &wish.steps[..] {
             [only] => Some(only.kind()),
             _ => None,
@@ -788,6 +784,7 @@ impl Model {
             reference,
             prepare: wish.prepare,
             batch: 0,
+            goes_on: wish.goes_on,
             exports,
             marks,
             seals,
@@ -825,16 +822,16 @@ impl Model {
             }
             return run;
         }
-        self.batches += 1;
-        run.batch = self.batches;
-        let name = run.name.clone();
-        let mut batch = Batch { number: run.batch, name, ..Batch::default() };
+        // The rest of something becomes one step to undo with what there was of it.
+        let goes_on = run.goes_on.filter(|batch| !self.log.is_undone(*batch));
+        run.batch = goes_on.unwrap_or_else(|| self.next_batch());
+        let since = self.changed_since.remove(&run.batch).unwrap_or_default();
+        self.log.go_on(run.batch, &run.name).arrives |= run.wish.arrives;
         if run.looks() {
-            self.log.add(Done::Together(batch));
-            self.changed_since.insert(run.batch, HashMap::new());
+            self.changed_since.insert(run.batch, Since { only: None, ..since });
         } else {
-            batch.notes = self.take_notes(&run.name, &run.marks, &run.photos);
-            self.log.add(Done::Together(batch));
+            let notes = self.take_notes(&run.name, &run.marks, &run.photos);
+            add_notes(&mut self.log.batch(run.batch, &run.name).notes, notes);
             if !run.deeds.is_empty() {
                 self.do_deeds(&run);
                 run.deeds.clear();
@@ -865,10 +862,7 @@ impl Model {
         };
         let steps: Vec<Step> = steps.iter().filter(still).cloned().collect();
         let Some(step) = self.take_notes(&run.name, &steps, &[photo]) else { return };
-        match &mut self.log.batch(run.batch, &run.name).notes {
-            Some(notes) => notes.append(step),
-            notes => *notes = Some(step),
-        }
+        add_notes(&mut self.log.batch(run.batch, &run.name).notes, Some(step));
         self.refresh();
         self.dirty = true;
     }
@@ -964,9 +958,48 @@ impl Model {
     /// A photo has changed. Batches that were asked for earlier do not get to
     /// overwrite that when they come to it.
     pub(super) fn keep_from_batches(&mut self, id: PhotoId, before: &Settings) {
-        for photos in self.changed_since.values_mut() {
-            photos.entry(id).or_insert_with(|| before.clone());
+        for since in self.changed_since.values_mut() {
+            if since.only.as_ref().is_none_or(|only| only.contains(&id)) {
+                since.before.entry(id).or_insert_with(|| before.clone());
+            }
         }
+    }
+
+    fn next_batch(&mut self) -> u64 {
+        self.batches += 1;
+        self.batches
+    }
+
+    /// A batch has been stopped before it came to these photos. What is done to them by
+    /// hand until it goes on still has to win.
+    pub fn put_off(&mut self, batch: u64, photos: &[PhotoId]) {
+        if let Some(since) = self.changed_since.get_mut(&batch) {
+            since.only = Some(photos.iter().copied().collect());
+        }
+    }
+
+    /// Nobody can go on with it any more.
+    pub fn give_up(&mut self, again: &Again) {
+        if let Some(batch) = again.wish.goes_on {
+            self.changed_since.remove(&batch);
+        }
+    }
+
+    /// Adds what has to be known about these photos if it goes on another day.
+    pub fn with_before(&self, again: Again) -> Again {
+        let since = again.wish.goes_on.and_then(|batch| self.changed_since.get(&batch));
+        let of = |id: &PhotoId| Some((*id, since?.before.get(id)?.clone()));
+        Again { before: again.photos.iter().filter_map(of).collect(), ..again }
+    }
+
+    /// The other way round, on that other day.
+    pub fn take_up(&mut self, mut again: Again) -> Again {
+        let batch = self.next_batch();
+        let only = Some(again.photos.iter().copied().collect());
+        let before = std::mem::take(&mut again.before).into_iter().collect();
+        self.changed_since.insert(batch, Since { only, before });
+        again.wish.goes_on = Some(batch);
+        again
     }
 
     /// Settings that were worked out in the background, starting from `base`.
@@ -988,7 +1021,7 @@ impl Model {
         if document.history.now != *base || !document.history.is_committed() {
             return false;
         }
-        let before = self.changed_since.get(&batch).and_then(|photos| photos.get(&id));
+        let before = self.changed_since.get(&batch).and_then(|since| since.before.get(&id));
         document.history.now = match before {
             // Masks that were made meanwhile join those that this has added.
             Some(before) => Patch::difference(before, base).carry(&new, Some(before)),
@@ -999,7 +1032,7 @@ impl Model {
             self.log.batch(batch, label).photos.push((id, at));
             self.save(id);
             self.dirty = true;
-            if let Some(arrives) = together.filter(|arrives| *arrives || !by_hand) {
+            if let Some(arrives) = together.filter(|_| !by_hand) {
                 self.library.note_look(id, arrives);
             }
         }
@@ -1009,7 +1042,9 @@ impl Model {
     /// How many photos a batch has changed. One that did nothing at all is not
     /// something to undo.
     pub fn close_batch(&mut self, batch: u64) -> usize {
-        self.changed_since.remove(&batch);
+        if self.changed_since.get(&batch).is_some_and(|since| since.only.is_none()) {
+            self.changed_since.remove(&batch);
+        }
         self.log.close(batch)
     }
 
@@ -1073,9 +1108,16 @@ impl Model {
         !self.pending.is_empty()
     }
 
-    /// The bar with things to do is over the photos.
-    pub fn has_selection_bar(&self) -> bool {
+    /// Several photos are chosen, and all of them can be seen.
+    pub fn shows_several(&self) -> bool {
         matches!(self.screen, Screen::Grid | Screen::Survey) && self.selection.len() > 1
+    }
+
+    /// The bar with things to do is over the photos. The list of actions has all of
+    /// that too, so there is no need for both.
+    pub fn has_selection_bar(&self) -> bool {
+        let is_listed = self.left_panel && self.left_tab == LeftTab::Actions;
+        self.shows_several() && !is_listed
     }
 
     /// What actions are for, in words.
@@ -1093,10 +1135,18 @@ impl Model {
             [] => "No photo".into(),
             [only] if left_out == 0 => self.name_of(*only),
             some if left_out > 0 => {
-                format!("{} of {} photos, without rejected", some.len(), some.len() + left_out)
+                format!("{}, {left_out} rejected left out", count(some.len(), "photo"))
             }
             all => format!("{} selected photos", all.len()),
         }
+    }
+}
+
+fn add_notes(notes: &mut Option<pm_catalog::Step>, more: Option<pm_catalog::Step>) {
+    match (&mut *notes, more) {
+        (Some(notes), Some(more)) => notes.append(more),
+        (_, None) => {}
+        (None, more) => *notes = more,
     }
 }
 
@@ -1117,7 +1167,7 @@ impl Model {
         if rejected < photos.len() { rejected } else { 0 }
     }
 
-    pub(super) fn is_rejected(&self, id: PhotoId) -> bool {
+    pub fn is_rejected(&self, id: PhotoId) -> bool {
         self.library.photo(id).is_some_and(|p| p.flag == Flag::Rejected)
     }
 
@@ -1221,6 +1271,8 @@ impl Model {
         self.carry_out(Wish {
             name: "Denoise removed".into(),
             prepare: false,
+            // The button says that it is for all of them.
+            skip_rejected: false,
             ..Wish::of(Step::Denoise(none))
         });
     }
@@ -1250,15 +1302,31 @@ impl Model {
         self.carry_out(Wish::of_workflow(flow, None));
     }
 
-    /// Does something once more to the photos that it went wrong for.
-    pub fn try_again(&mut self, again: super::Again) {
-        let super::Again { wish, mut photos, mut unready } = again;
+    /// Does something to the photos that it went wrong for, or that it has not come to.
+    /// Those that were rejected in the meantime are left out, as they are at the start.
+    pub fn try_again(&mut self, mut again: Again) {
         let is_live = |id: &PhotoId| self.library.photo(*id).is_some_and(|p| !p.removed);
-        photos.retain(is_live);
-        unready.retain(is_live);
-        if photos.is_empty() && unready.is_empty() {
+        again.photos.retain(is_live);
+        again.unready.retain(is_live);
+        let all = again.count();
+        if all == 0 {
             return self.say("These photos are not in the library any more");
         }
+        let mut spared = Spared::default();
+        if again.wish.skip_rejected {
+            let is_wanted = |id: &PhotoId| !self.is_rejected(*id);
+            let kept = again.photos.iter().chain(&again.unready).filter(|id| is_wanted(id)).count();
+            if kept == 0 {
+                let text = format!("{}: all of the rest have been rejected since", again.wish.name);
+                again.wish.skip_rejected = false;
+                let offer = Some(Offer::DoAnyway(Box::new(again)));
+                return self.actions.push(Action::Say { text, offer });
+            }
+            again.photos.retain(is_wanted);
+            again.unready.retain(is_wanted);
+            spared.rejected = all - kept;
+        }
+        let Again { wish, photos, unready, .. } = again;
         if !unready.is_empty() {
             // Their settings are as they should be.
             let kind = Some(wish.steps.iter().map(Step::kind).next().unwrap_or(StepKind::Denoise));
@@ -1269,20 +1337,19 @@ impl Model {
                 photos: unready,
                 reference: None,
                 prepare: true,
-                batch: 0,
+                batch: wish.goes_on.filter(|batch| self.log.has(*batch)).unwrap_or_default(),
+                goes_on: None,
                 exports: Vec::new(),
                 marks: Vec::new(),
                 seals: Vec::new(),
                 found: Arc::default(),
-                spared: Spared::default(),
-                wish: wish.clone(),
+                spared: std::mem::take(&mut spared),
+                wish: Wish { goes_on: None, ..wish.clone() },
             };
             self.actions.push(Action::Run(Box::new(run)));
         }
         if !photos.is_empty() {
-            // Chosen one by one by now, so none of them are left out.
-            let photos = Some(photos);
-            self.carry_out(Wish { photos, only_unedited: false, skip_rejected: false, ..wish });
+            self.carry_on(Wish { photos: Some(photos), ..wish }, spared);
         }
     }
 
@@ -1309,8 +1376,32 @@ impl Model {
     pub(super) fn missing_for(&self, name: &str) -> Result<Option<Skill>, String> {
         let flow = self.flow_named(name).ok_or("It is not there any more.")?;
         self.prepared(&flow.steps)?;
-        let mut skills = flow.steps.iter().flat_map(Step::skills);
-        Ok(skills.find(|s| !self.ai.has(*s)))
+        Ok(self.missing_of(&flow.steps).first().copied())
+    }
+
+    /// All the models that these steps need and that are not here.
+    fn missing_of(&self, steps: &[Step]) -> Vec<Skill> {
+        let mut missing: Vec<Skill> = Vec::new();
+        for skill in steps.iter().flat_map(Step::skills) {
+            if !self.ai.has(skill) && !missing.contains(&skill) {
+                missing.push(skill);
+            }
+        }
+        missing
+    }
+
+    /// What has to be fetched besides `skill` before `then` can be done.
+    pub(super) fn missing_besides(&self, skill: Skill, then: &Then) -> Vec<Skill> {
+        let mut missing = match then {
+            Then::Carry(wish) => self.missing_of(&wish.steps),
+            Then::Import => {
+                let name = self.import.plan.workflow.as_deref().unwrap_or_default();
+                self.flow_named(name).map_or(Vec::new(), |flow| self.missing_of(&flow.steps))
+            }
+            _ => Vec::new(),
+        };
+        missing.retain(|s| *s != skill);
+        missing
     }
 
     fn after_import(&self, name: &str, photos: Vec<PhotoId>) -> Option<Wish> {
@@ -1327,19 +1418,18 @@ impl Model {
         if self.ai.is_coming(skill) {
             return self.wait_for(skill, then);
         }
+        let Then::Carry(wish) = then else { return };
         let model = skill.model().title;
-        let text = format!("“{name}” has not been run on the new photos, as it needs “{model}”");
-        self.actions.push(Action::Say { text, offer: Some(Offer::Continue(then)) });
+        let why = format!("has not been run on the new photos, as it needs “{model}”");
+        self.actions.push(Action::PutOff(wish, why));
     }
 
     /// The same for an import that was stopped, which nobody may want it for.
     pub fn offer_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
         let arrived = count(photos.len(), "photo");
         let Some(wish) = self.after_import(name, photos) else { return };
-        let text =
-            format!("Import stopped. “{name}” has not been run on the {arrived} that arrived");
-        let offer = Some(Offer::Continue(Then::Carry(Box::new(wish))));
-        self.actions.push(Action::Say { text, offer });
+        let why = format!("has not been run on the {arrived} that arrived before it was stopped");
+        self.actions.push(Action::PutOff(Box::new(wish), why));
     }
 
     /// Opens the form for a new workflow, or for changing one.
@@ -1483,7 +1573,7 @@ impl Model {
                     more_choice: AMOUNTS.iter().position(|a| a == amount),
                     problem: match (choice, name.is_empty()) {
                         (Some(_), _) => String::new(),
-                        (None, true) => "Choose a preset.".into(),
+                        (None, true) => "Choose a preset".into(),
                         (None, false) => format!("The preset “{name}” is not there any more."),
                     },
                     ..Options::default()
@@ -1532,7 +1622,7 @@ impl Model {
             Step::Keywords(typed) => Options {
                 text: Some(typed.clone()),
                 problem: match keyword_paths(typed).is_empty() {
-                    true => "Type the keywords to add.".into(),
+                    true => "Type the keywords to add".into(),
                     false => String::new(),
                 },
                 ..Options::default()
@@ -1545,7 +1635,7 @@ impl Model {
                     choice,
                     problem: match choice {
                         Some(_) => String::new(),
-                        None => "Choose an export preset.".into(),
+                        None => "Choose an export preset".into(),
                     },
                     ..Options::default()
                 }
@@ -1609,10 +1699,10 @@ impl Model {
         let taken = others.filter(|(i, _)| Some(*i) != form.at).any(|(_, f)| f.name == name);
         let mut wrong = steps.iter().map(|s| self.step_options(s).problem).enumerate();
         match wrong.find(|(_, problem)| !problem.is_empty()) {
-            _ if steps.is_empty() => "Add at least one step.".into(),
+            _ if steps.is_empty() => "Add at least one step".into(),
             Some((at, problem)) => format!("Step {}: {problem}", at + 1),
-            None if name.is_empty() => "Give the workflow a name.".into(),
-            None if taken => "Another workflow has this name.".into(),
+            None if name.is_empty() => "Give the workflow a name".into(),
+            None if taken => "Another workflow has this name".into(),
             None => String::new(),
         }
     }

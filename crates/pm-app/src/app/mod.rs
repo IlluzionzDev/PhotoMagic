@@ -464,10 +464,7 @@ impl App {
         crash::drawn_by(format!("{} with {:?} {}", info.name, info.backend, info.driver_info));
         // Kept until it has been seen, unless there is worse news.
         if let Some(report) = crash::began(&start.data) {
-            app.say("PhotoMagic did not close properly last time. Your work is saved.", false);
-            if let Some(status) = &mut app.status {
-                (status.offer, status.until) = (Some(Offer::ShowProblem(report)), None);
-            }
+            app.cut_off(report);
         }
         if let Some(notice) = notice {
             app.say(notice, true);
@@ -686,6 +683,7 @@ impl App {
                     self.surface.configure(&self.gpu.device, &self.config);
                     self.ui_texture = ui_texture(&self.gpu, (size.width, size.height));
                     self.ui_window.resized(size.width, size.height);
+                    self.fit_width();
                 }
             }
             // Nothing reached the screen while the window was hidden.
@@ -760,8 +758,15 @@ impl App {
         self.model.borrow_mut().dirty = true;
     }
 
+    /// Tells the panels how much room there is.
+    fn fit_width(&mut self) {
+        let width = self.config.width as f32 / self.ui_window.scale();
+        self.model.borrow_mut().fit_width(width);
+    }
+
     fn sync(&mut self) {
         self.inform();
+        self.fit_width();
         self.model.borrow_mut().read_quick();
         // The control that had the keyboard may be gone, or hidden.
         if !self.ui_window.has_keyboard() {

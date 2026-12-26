@@ -4,7 +4,7 @@ use pm_catalog::{Field, Rule, Rules};
 use pm_export::{Existing, ExportOptions};
 
 use super::*;
-use crate::model::workflows::{Step, StepKind, Workflow};
+use crate::model::workflows::{Run, Step, StepKind, Wish, Workflow};
 
 fn all_models() -> Vec<pm_ai::Skill> {
     pm_ai::Models::all().iter().map(|known| known.skill).collect()
@@ -75,7 +75,7 @@ fn rejected_photos_are_left_alone_unless_nothing_else_is_selected() {
     let mut m = several();
     reject(&mut m, 1);
     reject(&mut m, 3);
-    assert_eq!(m.scope(), "3 of 5 photos, without rejected");
+    assert_eq!(m.scope(), "3 photos, 2 rejected left out");
     m.edit_all(&Change::Nudge(Slider::Exposure, 1.0));
     m.finish_pending();
     assert_eq!(edited(&m), [0, 2, 4]);
@@ -170,7 +170,7 @@ fn an_export_never_takes_the_place_of_another_photo() {
         for (id, name) in these.iter().zip(&names) {
             let path = folder.join(format!("{name}.jpg"));
             std::fs::write(&path, "").unwrap();
-            m.library.note_made(&path, *id, 0, pattern(options));
+            m.library.note_made(&path, *id, 0, (pattern(options), "JPEG"));
         }
         names
     };
@@ -260,7 +260,11 @@ fn an_import_only_starts_once_its_workflow_can_be_run() {
     m.confirm_import();
     assert!(!has_started(&m) && m.holds_import());
     let Some(Dialog::GetModel(skill)) = m.dialog else { panic!("it asks for the model") };
+    // Finding someone takes two of them, and nobody is there to ask for the second.
+    let also = m.needed_with(skill);
+    assert_eq!(also.len(), 1);
     m.get_model(skill);
+    assert!(m.ai.is_coming(skill) && m.ai.is_coming(also[0]));
     m.import_meanwhile();
     assert!(has_started(&m) && m.dialog.is_none());
     // The photos are there before the model is, so the workflow waits for it.
@@ -268,8 +272,11 @@ fn an_import_only_starts_once_its_workflow_can_be_run() {
     let new = m.photos[..2].to_vec();
     m.run_after_import("First", new.clone());
     assert!(m.dialog.is_none() && m.actions.is_empty());
-    m.ai.ready = all_models();
+    m.ai.ready = vec![skill];
     m.model_arrived(skill, None);
+    assert!(m.dialog.is_none() && m.actions.is_empty(), "it waits for the other one");
+    m.ai.ready = all_models();
+    m.model_arrived(also[0], None);
     let run = m.actions.iter().find_map(|a| match a {
         Action::Run(run) => Some(run),
         _ => None,
@@ -336,4 +343,149 @@ fn what_an_action_did_can_be_taken_away_from_all_of_them() {
     m.take_away(StepKind::LiftSubject);
     let (text, offer) = said(&mut m);
     assert!(text.contains("nothing to change") && offer.is_none(), "{text}");
+}
+
+fn the_run(m: &mut Model) -> Run {
+    let runs = std::mem::take(&mut m.actions).into_iter().filter_map(|a| match a {
+        Action::Run(run) => Some(*run),
+        _ => None,
+    });
+    let runs: Vec<Run> = runs.collect();
+    let [run] = &runs[..] else { panic!("{} runs", runs.len()) };
+    run.clone()
+}
+
+/// What the background would do when it comes to a photo.
+fn brighten(m: &mut Model, run: &Run, index: usize, by: f32) {
+    let id = m.photos[index];
+    let base = m.settings_for(id).unwrap();
+    let new = Settings { exposure: by, contrast: 5.0, ..base.clone() };
+    assert!(m.worked_out(run.batch, &run.name, id, &base, new, run.together()));
+}
+
+/// A job of five photos that was stopped after the first one, as it was left over.
+fn stopped() -> (Model, Run, Again) {
+    let mut m = several();
+    press(&mut m, "Cmd+U");
+    let run = the_run(&mut m);
+    brighten(&mut m, &run, 0, 0.5);
+    // The second is worked on by hand while it is still going on.
+    let by_hand = |s: &mut Settings| s.exposure = -1.0;
+    go(&mut m, 1);
+    m.edit("Exposure", "", by_hand);
+    let left = m.photos[1..].to_vec();
+    m.put_off(run.batch, &left);
+    assert_eq!(m.close_batch(run.batch), 1);
+    // And the third after that.
+    go(&mut m, 2);
+    m.edit("Exposure", "", by_hand);
+    let wish = Wish { goes_on: Some(run.batch), ..run.wish.clone() };
+    (m, run, Again { wish, photos: left, ..Again::default() })
+}
+
+#[test]
+fn the_rest_of_a_job_respects_what_was_done_in_the_meantime() {
+    let (mut m, first, again) = stopped();
+    reject(&mut m, 4);
+    m.show_screen(Screen::Grid);
+    m.try_again(again);
+    let run = the_run(&mut m);
+    assert_eq!((run.photos.len(), run.spared.rejected), (3, 1));
+    assert_eq!(run.batch, first.batch, "all of it is one thing to undo");
+    (1..4).for_each(|i| brighten(&mut m, &run, i, 0.5));
+    assert_eq!(m.close_batch(run.batch), 4);
+    let exposures = |m: &Model| [0, 1, 2, 3, 4].map(|i| of(m, i).exposure);
+    assert_eq!(exposures(&m)[..4], [0.5, -1.0, -1.0, 0.5], "what was done by hand has won");
+    assert_eq!((of(&m, 1).contrast, of(&m, 4).contrast), (5.0, 0.0), "all else has arrived");
+    m.undo_batch(run.batch);
+    assert_eq!(exposures(&m)[..4], [0.0, -1.0, -1.0, 0.0]);
+    assert_eq!(of(&m, 1).contrast, 0.0);
+}
+
+#[test]
+fn the_rest_of_a_job_can_wait_until_another_day() {
+    let (mut m, _, again) = stopped();
+    let text = serde_json::to_vec(&m.with_before(again)).unwrap();
+    let again: Again = serde_json::from_slice(&text).unwrap();
+    assert_eq!((again.before.len(), again.wish.goes_on), (2, None));
+    // By then nobody can undo it any more, and numbers start afresh.
+    m.log = Default::default();
+    let again = m.take_up(again);
+    m.try_again(again);
+    let run = the_run(&mut m);
+    (1..5).for_each(|i| brighten(&mut m, &run, i, 0.5));
+    let exposures = [0, 1, 2, 3, 4].map(|i| of(&m, i).exposure);
+    assert_eq!(exposures, [0.5, -1.0, -1.0, 0.5, 0.5]);
+}
+
+#[test]
+fn a_rest_that_was_rejected_is_only_done_if_somebody_insists() {
+    let (mut m, _, again) = stopped();
+    (1..5).for_each(|i| reject(&mut m, i));
+    m.try_again(again);
+    let (text, offer) = said(&mut m);
+    assert!(text.contains("rejected"), "{text}");
+    let Some(Offer::DoAnyway(again)) = offer else { panic!("{text}") };
+    m.try_again(*again);
+    assert_eq!(the_run(&mut m).photos.len(), 4);
+}
+
+#[test]
+fn undo_takes_back_an_edit_even_if_it_went_to_no_other_photo() {
+    let mut m = several();
+    m.edit_all(&Change::Nudge(Slider::Contrast, 10.0));
+    m.finish_pending();
+    (1..5).for_each(|i| reject(&mut m, i));
+    m.show_screen(Screen::Develop);
+    ready(&mut m);
+    m.selection = (0..5).collect();
+    m.auto_sync = true;
+    m.row_type(row(Slider::Exposure), "1");
+    m.finish_pending();
+    assert_eq!((of(&m, 0).exposure, of(&m, 1).exposure), (1.0, 0.0));
+    press(&mut m, "Cmd+Z");
+    assert_eq!((of(&m, 0).exposure, of(&m, 0).contrast), (0.0, 10.0));
+    assert_eq!(of(&m, 1).contrast, 10.0, "the others have nothing to do with it");
+}
+
+#[test]
+fn taking_a_bulk_edit_back_makes_no_photo_precious() {
+    let mut m = several();
+    m.edit_all(&Change::Nudge(Slider::Exposure, 1.0));
+    m.finish_pending();
+    press(&mut m, "Cmd+A");
+    m.act_on_photos(Step::BlackAndWhite);
+    m.finish_pending();
+    let precious = |m: &Model| (0..5).filter(|i| m.is_worked_on(m.photos[*i])).count();
+    press(&mut m, "Cmd+Z");
+    assert!(!of(&m, 3).monochrome && of(&m, 3).exposure == 1.0);
+    assert_eq!(precious(&m), 0);
+    press(&mut m, "Cmd+Shift+Z");
+    assert!(of(&m, 3).monochrome);
+    assert_eq!(precious(&m), 0);
+}
+
+#[test]
+fn a_kind_goes_back_to_the_folder_it_had_among_others() {
+    let folder = std::env::temp_dir().join(format!("photomagic-kinds-{}", std::process::id()));
+    let mut m = several();
+    let name = m.exports.presets[1].name.clone();
+    let own = folder.join(&name);
+    std::fs::create_dir_all(&own).unwrap();
+    m.export.folder = Some(folder.clone());
+    m.export_scope = ExportScope::SelectedPhotos;
+    m.choose_export_preset(1);
+    assert_eq!(m.export.subfolder, "");
+    let file = own.join("one.jpg");
+    std::fs::write(&file, "").unwrap();
+    m.library.note_made(&file, m.photos[0], 0, ("{name}", "JPEG, full size"));
+    m.choose_export_preset(1);
+    assert_eq!(m.export.subfolder, name);
+
+    // What is there may be something else than what is about to be made.
+    let there = ExportOptions { existing: Existing::Ask, naming: "one".into(), ..m.export.clone() };
+    let batch = m.export_batch(&[m.photos[0]], vec![there]);
+    assert_eq!(m.in_the_way(&batch), 1);
+    assert_eq!(m.made_otherwise(&batch), Some((1, "JPEG, full size".into())));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

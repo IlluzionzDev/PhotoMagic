@@ -13,7 +13,7 @@ use slint::platform::Key;
 use winit::window::Fullscreen;
 
 use super::App;
-use crate::model::{Action, Dialog, ImportFolder, Model, Offer, Tool};
+use crate::model::{Action, Dialog, ImportFolder, Model, Offer, Then, Tool};
 use crate::{folders, ui};
 
 /// Files that hold presets or profiles.
@@ -285,6 +285,10 @@ impl App {
                 self.model.borrow_mut().ai.saved = 0;
             }
             Action::Warn(text) => self.say(text, true),
+            Action::PutOff(wish, why) => {
+                let (name, offer) = (wish.name.clone(), Offer::Continue(Then::Carry(wish)));
+                self.put_off(&name, &why, offer);
+            }
             Action::Say { text, offer } => {
                 self.say(text, false);
                 if let Some(status) = &mut self.status {
@@ -302,7 +306,11 @@ impl App {
     }
 
     pub(super) fn take(&mut self, offer: Offer) {
-        if matches!(offer, Offer::GoOn(_) | Offer::DoRest(_) | Offer::TryAgain(_)) {
+        let once = matches!(
+            offer,
+            Offer::GoOn(_) | Offer::DoRest(_) | Offer::TryAgain(_) | Offer::Continue(_)
+        );
+        if once {
             self.withdraw(&offer);
         }
         match offer {

@@ -103,6 +103,11 @@ impl ExportList {
 
 /// Files of several kinds in one folder would only differ by a number at the end
 /// of their names. So each kind gets a folder inside, named after its preset.
+fn folder_for(name: &str) -> String {
+    name.replace(['/', '\\', ':'], "-")
+}
+
+/// Gives each its own, where several would share one.
 pub fn keep_apart(presets: &mut [ExportPreset]) {
     let place =
         |p: &ExportPreset| (p.options.folder.clone(), p.options.subfolder.trim().to_owned());
@@ -110,7 +115,7 @@ pub fn keep_apart(presets: &mut [ExportPreset]) {
     for (i, preset) in presets.iter_mut().enumerate() {
         let is_shared = places.iter().enumerate().any(|(j, p)| j != i && *p == places[i]);
         if is_shared {
-            let name = preset.name.replace(['/', '\\', ':'], "-");
+            let name = folder_for(&preset.name);
             preset.options.subfolder = match places[i].1.as_str() {
                 "" => name,
                 inside => format!("{inside}/{name}"),
@@ -153,7 +158,7 @@ pub fn pattern(options: &ExportOptions) -> &str {
 }
 
 /// Such as `JPEG, quality 90, long edge 2048 px`.
-fn describe(options: &ExportOptions) -> String {
+pub fn describe(options: &ExportOptions) -> String {
     let mut parts = vec![options.format.label().to_owned()];
     if options.format.has_quality() {
         parts.push(format!("quality {}", options.quality));
@@ -266,9 +271,25 @@ impl Model {
             // The form is not there, and ticks are easily lost otherwise.
             return self.exports.tick(index);
         }
-        let folder = preset.options.folder.clone().or_else(|| self.export.folder.take());
-        self.export = ExportOptions { folder, ..preset.options.clone() };
-        self.exports.chosen = Some(preset.name.clone());
+        let (name, mut options) = (preset.name.clone(), preset.options.clone());
+        options.folder = options.folder.or_else(|| self.export.folder.take());
+        // Together with other kinds it had a folder of its own, where its files are.
+        let own = folder_for(&name);
+        if let Some(folder) =
+            options.folder.as_ref().filter(|_| options.subfolder.trim().is_empty())
+        {
+            let folder = folder.join(&own);
+            let is_in = |made: &pm_catalog::Exported| {
+                let path = Path::new(&*made.path);
+                path.parent() == Some(&folder) && path.exists()
+            };
+            let photos = self.photos_to_export(self.export_scope);
+            if photos.iter().any(|id| self.library.files_made(*id).any(is_in)) {
+                options.subfolder = own;
+            }
+        }
+        self.export = options;
+        self.exports.chosen = Some(name);
         self.export_form += 1;
     }
 
@@ -363,6 +384,24 @@ impl Model {
                 .count()
         };
         batch.names.iter().map(there).sum()
+    }
+
+    /// How many of those were made in another way, and how the first of them was.
+    pub fn made_otherwise(&self, batch: &ExportBatch) -> Option<(usize, String)> {
+        let kinds = batch.outputs.iter().map(|options| describe(options)).collect::<Vec<_>>();
+        let others = |(id, names): (&PhotoId, &Vec<String>)| {
+            let source = self.library.path(*id);
+            let files = batch.outputs.iter().zip(names).zip(&kinds);
+            let of = |((options, name), kind): ((&Arc<ExportOptions>, &String), &String)| {
+                let path = wanted_path(source.as_ref()?, name, options).filter(|p| p.exists())?;
+                let made = &self.library.made_as(&path)?.kind;
+                (options.existing == Existing::Ask && **made != **kind).then(|| made.to_string())
+            };
+            files.filter_map(of).collect::<Vec<_>>()
+        };
+        let mut others: Vec<_> = batch.names.iter().flat_map(others).collect();
+        others.sort();
+        Some((others.len(), others.into_iter().next()?))
     }
 
     /// Exports photos, reading the edits of any that have not been opened yet.

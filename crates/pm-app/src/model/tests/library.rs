@@ -140,6 +140,56 @@ fn each_panel_can_be_hidden_by_itself() {
 }
 
 #[test]
+fn the_photos_get_the_room_of_a_panel_in_a_small_window() {
+    let mut m = grid();
+    let shown = |m: &Model| (m.left_panel, m.right_panel);
+    m.fit_width(1280.0);
+    m.fit_width(900.0);
+    assert_eq!(shown(&m), (false, true));
+    m.fit_width(880.0);
+    press(&mut m, "Tab");
+    press(&mut m, "Tab");
+    assert_eq!(shown(&m), (false, true));
+    m.fit_width(1280.0);
+    assert_eq!(shown(&m), (true, true), "it comes back with the room");
+    // Whoever wants it anyway gets it, and whoever has closed it does not.
+    m.fit_width(900.0);
+    press(&mut m, "F8");
+    m.fit_width(880.0);
+    assert_eq!(shown(&m), (true, true));
+    press(&mut m, "F8");
+    m.fit_width(1280.0);
+    assert_eq!(shown(&m), (false, true));
+}
+
+#[test]
+fn undo_says_what_it_would_take_back() {
+    let mut m = grid();
+    assert_eq!((m.next_step(false), m.next_step(true)), (None, None));
+    press(&mut m, "3");
+    let rated = m.next_step(false).expect("the stars can be taken back");
+    press(&mut m, "Cmd+Z");
+    assert_eq!((m.next_step(false), m.next_step(true)), (None, Some(rated)));
+    m.show_screen(Screen::Develop);
+    m.row_type(row(Slider::Exposure), "1");
+    assert_eq!(m.next_step(false).as_deref(), Some("Exposure"));
+    press(&mut m, "Cmd+Z");
+    assert_eq!((m.next_step(false), m.next_step(true).as_deref()), (None, Some("Exposure")));
+}
+
+#[test]
+fn the_list_of_actions_takes_the_place_of_the_bar() {
+    let mut m = grid();
+    m.selection = [0, 1].into();
+    m.left_tab = LeftTab::Library;
+    assert!(m.has_selection_bar());
+    m.left_tab = LeftTab::Actions;
+    assert!(m.shows_several() && !m.has_selection_bar());
+    m.left_panel = false;
+    assert!(m.has_selection_bar());
+}
+
+#[test]
 fn copying_again_takes_the_same_settings_without_asking() {
     let mut m = model();
     m.row_type(row(Slider::Exposure), "1");

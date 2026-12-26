@@ -68,6 +68,8 @@ pub(super) struct Batch {
     pub name: String,
     /// Ratings, labels and so on that changed along with them.
     pub notes: Option<Step>,
+    /// It is part of an import.
+    pub arrives: bool,
     /// With the step that each is at.
     pub photos: Vec<(PhotoId, usize)>,
 }
@@ -78,6 +80,15 @@ impl Batch {
         let edited = self.photos.iter().map(|(id, _)| *id);
         edited.chain(self.notes.iter().flat_map(Step::photos)).collect()
     }
+}
+
+/// Photos that were changed by hand while a batch was still to come to them, as they
+/// were before that.
+#[derive(Debug, Default)]
+pub(super) struct Since {
+    /// Once the batch has been stopped, the ones that it has not come to.
+    pub only: Option<HashSet<PhotoId>>,
+    pub before: HashMap<PhotoId, Settings>,
 }
 
 #[derive(Debug, Default)]
@@ -116,6 +127,14 @@ impl Log {
             Done::Together(batch) => batch,
             _ => unreachable!("only batches are found"),
         }
+    }
+
+    /// The batch of this number becomes the latest, as there is more to come of it.
+    pub fn go_on(&mut self, number: u64, name: &str) -> &mut Batch {
+        if let Some(batch) = self.take(number) {
+            self.add(batch);
+        }
+        self.batch(number, name)
     }
 
     /// Takes a batch out of the list.
@@ -942,6 +961,26 @@ impl Model {
         self.retrace(true);
     }
 
+    /// What would be taken back, or done again. None if there is nothing of the kind.
+    pub fn next_step(&self, redo: bool) -> Option<String> {
+        let of_photo = |id: &PhotoId| {
+            let history = &self.documents.get(id)?.history;
+            let step = history.steps().get(history.position() + usize::from(redo));
+            step.filter(|_| redo || history.position() > 0).map(|step| step.label.clone())
+        };
+        let last = if redo { self.log.undone.last() } else { self.log.done.last() };
+        match last {
+            Some(Done::Library(step)) => Some(step.label.clone()),
+            Some(Done::Together(batch)) => {
+                let photos = count(batch.changed().len(), "photo");
+                Some(format!("{}, {photos}", batch.name))
+            }
+            Some(Done::Edit(id)) => Some(of_photo(id).unwrap_or_default()),
+            None if self.screen == Screen::Develop => self.current().and_then(|id| of_photo(&id)),
+            None => None,
+        }
+    }
+
     fn retrace(&mut self, redo: bool) {
         self.finish_drag();
         self.finish_pending();
@@ -978,7 +1017,12 @@ impl Model {
             return false;
         };
         batch.photos.retain(|p| *p != step);
-        self.retrace_done(Done::Edit(id), false, true)
+        let (arrives, by_hand) = (batch.arrives, self.is_worked_on(id));
+        let done = self.retrace_done(Done::Edit(id), false, true);
+        if !by_hand {
+            self.library.note_look(id, arrives);
+        }
+        done
     }
 
     /// Does one thing the other way round, and keeps how to do it again. False
@@ -997,19 +1041,19 @@ impl Model {
                 self.say(format!("{verb}: {}{}", back.label, self.whose(&changed)));
                 moved = Some(Done::Library(back));
             }
-            Done::Together(Batch { number, name, notes, photos }) => {
+            Done::Together(Batch { number, name, notes, arrives, photos }) => {
                 // Whatever is still to come of it in the background is off.
                 self.taken_back.push(number);
                 self.changed_since.remove(&number);
                 let mut kept: HashSet<PhotoId> = photos.iter().map(|(id, _)| *id).collect();
-                let photos = self.retrace_all(photos, step);
+                let photos = self.retrace_all(photos, step, arrives);
                 photos.iter().for_each(|(id, _)| _ = kept.remove(id));
                 // They keep their stars and labels as well.
                 let notes = notes.map(|mut notes| {
                     notes.leave_out(&kept);
                     self.library.swap(notes)
                 });
-                let batch = Batch { number, name, notes, photos };
+                let batch = Batch { number, name, notes, arrives, photos };
                 changed = batch.changed();
                 let since = match kept.len() {
                     1 => "it was edited since",
@@ -1108,13 +1152,18 @@ impl Model {
         &mut self,
         photos: Vec<(PhotoId, usize)>,
         step: fn(&mut History) -> bool,
+        arrives: bool,
     ) -> Vec<(PhotoId, usize)> {
         let mut moved = Vec::new();
         for (id, at) in photos {
+            let by_hand = self.is_worked_on(id);
             let Some(document) = self.documents.get_mut(&id) else { continue };
             if document.history.position() == at && step(&mut document.history) {
                 moved.push((id, document.history.position()));
                 self.save(id);
+                if !by_hand {
+                    self.library.note_look(id, arrives);
+                }
             }
         }
         moved

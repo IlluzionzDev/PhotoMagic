@@ -317,6 +317,7 @@ impl Shelf {
         let mut summary = String::new();
         let ticked = import.ticked.len();
         importing.set_has_known(known > 0);
+        importing.set_alone(import.alone().is_some());
         importing.set_ticks(import.ticks().map_or(-1, |t| t as i32));
         importing.set_button(match ticked {
             0 => "Import".into(),
@@ -482,6 +483,7 @@ impl Shelf {
                 dialogs.set_report_undoes(undo.is_some_and(|o| model.still_offers(&o)));
                 dialogs.set_report_selects(!report.photos.is_empty());
                 dialogs.set_report_retries(!report.again.is_empty());
+                dialogs.set_report_stopped(report.stopped);
                 dialogs.set_current(ui::Dialog::Report);
             }
             Some(Dialog::Problem(text)) => {

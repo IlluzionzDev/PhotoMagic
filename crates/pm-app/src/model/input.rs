@@ -1018,7 +1018,10 @@ impl Model {
             C::ZoomFit if still => self.zoom_to(None, [0.0, 0.0]),
             C::FullScreen => self.actions.push(Action::FullScreen),
             C::SidePanels => self.show_panels(!(self.left_panel || self.right_panel)),
-            C::LeftPanel => self.left_panel = !self.left_panel,
+            C::LeftPanel => {
+                self.left_panel = !self.left_panel;
+                self.makes_room = false;
+            }
             C::RightPanel => self.right_panel = !self.right_panel,
             C::AllPanels => {
                 self.bars = !self.bars;
@@ -1113,13 +1116,30 @@ impl Model {
         self.dirty = true;
     }
 
+    /// The window is this wide now, in units of the interface. Between two panels a
+    /// small one would leave hardly any room for the photos.
+    pub fn fit_width(&mut self, width: f32) {
+        const NARROW: f32 = 1000.0;
+        let is_narrow = width < NARROW;
+        if self.is_narrow == is_narrow {
+            return;
+        }
+        self.is_narrow = is_narrow;
+        if is_narrow {
+            self.makes_room = std::mem::take(&mut self.left_panel);
+        } else if std::mem::take(&mut self.makes_room) {
+            self.left_panel = true;
+        }
+        self.dirty = true;
+    }
+
     fn show_left(&mut self, tab: LeftTab) {
         self.left_tab = tab;
-        self.left_panel = true;
+        (self.left_panel, self.makes_room) = (true, false);
         self.bars = true;
     }
 
     fn show_panels(&mut self, on: bool) {
-        (self.left_panel, self.right_panel) = (on, on);
+        (self.left_panel, self.right_panel) = (on && !self.makes_room, on);
     }
 }

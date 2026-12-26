@@ -174,7 +174,7 @@ impl Filter {
                 && (fine || soft || self.closed_eyes && file.has_closed_eyes())
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
-                && self.edited.is_none_or(|e| e == (photo.look != 0))
+                && self.edited.is_none_or(|e| e == photo.is_changed())
                 && match (self.exported, library.export_state(photo)) {
                     (None, _) => true,
                     (Some(ExportState::Done), state) => state != ExportState::Never,

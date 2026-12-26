@@ -93,15 +93,20 @@ component Way inherits Rectangle {
     in property <string> icon;
     in property <string> title;
     in property <string> about;
+    // Where most should start.
+    in property <bool> first;
     callback clicked;
     height: 58px;
     border-radius: Theme.corner;
-    background: touch.has-hover ? Theme.strong : Theme.hover;
+    border-width: root.first ? 1px : 0px;
+    border-color: Theme.accent;
+    background: root.first ? (touch.has-hover ? Theme.accent-soft.with-alpha(0.26) : Theme.accent-soft)
+        : touch.has-hover ? Theme.strong : Theme.hover;
     accessible-role: button;
     accessible-label: root.title;
     accessible-description: root.about;
     accessible-action-default => { root.clicked(); }
-    Icon { x: 17px; path: root.icon; size: 22px; colour: touch.has-hover ? Theme.accent : Theme.text; }
+    Icon { x: 17px; path: root.icon; size: 22px; colour: touch.has-hover || root.first ? Theme.accent : Theme.text; }
     Text { x: 56px; y: 12px; text: root.title; color: Theme.bright; font-weight: 600; }
     Text { x: 56px; y: 31px; text: root.about; color: Theme.quiet; }
     touch := TouchArea {
@@ -117,7 +122,18 @@ export component WelcomeDialog inherits Sheet {
     content := VerticalLayout {
         padding: 20px;
         spacing: 10px;
-        Text { text: "Welcome to PhotoMagic"; color: Theme.bright; font-size: Theme.head; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 12px;
+            Image { source: @image-url("../../../assets/icon/photomagic.png"); width: 44px; height: 44px; }
+            Text {
+                horizontal-stretch: 1;
+                text: "Welcome to PhotoMagic";
+                color: Theme.bright;
+                font-size: Theme.head;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
         Text {
             text: "Your original photos are never changed. Everything you do is saved at once, and exports make new files.";
             color: Theme.text;
@@ -126,6 +142,7 @@ export component WelcomeDialog inherits Sheet {
         Way {
             icon: Icons.folder;
             title: "Open a folder";
+            first: true;
             about: "The photos stay where they are";
             clicked => { Helping.open-folder(); }
         }
@@ -148,9 +165,16 @@ export component WelcomeDialog inherits Sheet {
         }
         HorizontalLayout {
             spacing: 4px;
-            TextButton { text: "Read the first steps"; clicked => { Helping.read-help(); } }
+            // Its words start where everything above does.
+            Rectangle {
+                width: steps.width - 12px;
+                steps := TextButton { x: -12px; text: "Read the first steps"; clicked => { Helping.read-help(); } }
+            }
             Rectangle { horizontal-stretch: 1; }
-            TextButton { text: "Look around first"; clicked => { Helping.close(); } }
+            Rectangle {
+                width: around.width - 12px;
+                around := TextButton { x: 0px; text: "Look around first"; clicked => { Helping.close(); } }
+            }
         }
     }
 }

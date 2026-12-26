@@ -23,7 +23,8 @@ use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
 use crate::model::{
-    Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish, pattern,
+    Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish,
+    describe, pattern,
 };
 
 /// How the current batch of exports is going. Counted in files, of which there
@@ -62,15 +63,22 @@ struct Due {
     /// Which of its files each photo is without, also if that is because they could
     /// not be made.
     left: HashMap<PhotoId, Vec<usize>>,
+    /// Rejected photos are not wanted.
+    skip_rejected: bool,
 }
 
 impl Due {
-    fn new(batch: Arc<ExportBatch>, photos: &[PhotoId], run: Option<Arc<Run>>) -> Self {
+    fn new(
+        batch: Arc<ExportBatch>,
+        photos: &[PhotoId],
+        run: Option<Arc<Run>>,
+        skip_rejected: bool,
+    ) -> Self {
         let photos: Vec<_> =
             photos.iter().copied().filter(|id| batch.names.contains_key(id)).collect();
         let all: Vec<usize> = (0..batch.outputs.len()).collect();
         let left = photos.iter().map(|id| (*id, all.clone())).collect();
-        Self { batch, run, photos, left }
+        Self { batch, run, photos, left, skip_rejected }
     }
 
     /// What it takes to make the files that are missing. Photos that are without the
@@ -96,7 +104,12 @@ impl Due {
             let run = self.run.as_ref();
             let name = run.map_or("Export".into(), |run| run.name.clone());
             let seals = run.map_or(Vec::new(), |run| run.seals.clone());
-            Again { wish: Wish::of_rest(name, seals, planned), photos, unready: Vec::new() }
+            let wish = Wish {
+                goes_on: run.map(|run| run.batch).filter(|batch| *batch != 0),
+                skip_rejected: self.skip_rejected,
+                ..Wish::of_rest(name, seals, planned)
+            };
+            Again { wish, photos, ..Again::default() }
         };
         groups.into_iter().map(again).collect()
     }
@@ -185,20 +198,26 @@ impl App {
     /// Whether to go on, and what to do with files that are there already.
     fn ask_about_existing(&self, batch: &mut ExportBatch) -> bool {
         let there = self.model.borrow().in_the_way(batch);
+        let others = self.model.borrow().made_otherwise(batch);
         let mut answer = Existing::Rename;
         // Nobody is there to answer in a self-test.
         if there > 0 && !self.is_tested {
             const BOTH: &str = "Keep both";
             const REPLACE: &str = "Replace";
             const CANCEL: &str = "Cancel";
+            let others = match others {
+                None => String::new(),
+                Some((n, kind)) if n == there => format!("They were made differently: {kind}. "),
+                Some((n, kind)) => format!("{n} of them were made differently: {kind}. "),
+            };
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(format!("{} there already", files(there)))
-                .set_description(
-                    "Keep both by adding a number to the new names, or replace the old files? \
-                     Files that were made from other photos are never replaced. \
-                     To skip these photos, cancel and choose so under “If it exists”.",
-                )
+                .set_description(format!(
+                    "{others}Keep both by adding a number to the new names, or replace the old \
+                     files? Files that were made from other photos are never replaced. \
+                     To skip these photos, cancel and choose so under “If it exists”."
+                ))
                 .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
                     BOTH.into(),
                     REPLACE.into(),
@@ -246,7 +265,8 @@ impl App {
         self.start_batch();
         self.exports.spared.rejected += rejected;
         let batch = Arc::new(batch);
-        self.exports.due.push(Due::new(batch.clone(), &photos, None));
+        let skips = !photos.iter().any(|id| self.model.borrow().is_rejected(*id));
+        self.exports.due.push(Due::new(batch.clone(), &photos, None, skips));
         self.work_changed();
         {
             let mut model = self.model.borrow_mut();
@@ -284,7 +304,8 @@ impl App {
         self.start_batch();
         self.exports.spared.rejected += run.spared.rejected;
         self.exports.spared.edited += run.spared.edited;
-        self.exports.due.push(Due::new(batch.clone(), photos, Some(run.clone())));
+        let skips = run.wish.skip_rejected;
+        self.exports.due.push(Due::new(batch.clone(), photos, Some(run.clone()), skips));
         self.work_changed();
         self.model.borrow_mut().export_photos(photos, batch);
     }
@@ -308,9 +329,12 @@ impl App {
 
     pub(super) fn export_photo(&mut self, photo: PhotoId, batch: &ExportBatch, first: bool) {
         let model = self.model.borrow();
-        let Some(source) = model.library.path(photo) else { return };
-        let Some(content) = model.library.file_of(photo).map(|f| f.facts.content) else { return };
         let Some(names) = batch.names.get(&photo) else { return };
+        let content = model.library.file_of(photo).map(|f| f.facts.content);
+        let (Some(source), Some(content)) = (model.library.path(photo), content) else {
+            drop(model);
+            return self.not_exported(photo, names.len(), "it is not in the library any more");
+        };
         let outputs = batch.outputs.iter().zip(names);
         let outputs: Vec<_> = outputs
             .map(|(options, name)| Output { name: name.clone(), options: options.clone() })
@@ -318,7 +342,10 @@ impl App {
         let about = model.about(photo);
         let look = model.library.photo(photo).map_or(0, |p| p.look);
         drop(model);
-        let Some(settings) = self.model.borrow_mut().settings_for(photo) else { return };
+        let settings = self.model.borrow_mut().settings_for(photo);
+        let Some(settings) = settings else {
+            return self.not_exported(photo, names.len(), "its edit cannot be read");
+        };
         // Only copies of the photo itself have their edit next to them.
         let copied = outputs.iter().find(|o| !o.options.format.is_drawn());
         let sidecar = copied.and_then(|output| {
@@ -363,6 +390,17 @@ impl App {
         if first { exporter.add_first(job) } else { exporter.add(job) }
     }
 
+    /// Counts the files of a photo that cannot even be begun.
+    fn not_exported(&mut self, photo: PhotoId, files: usize, why: &str) {
+        let name = self.model.borrow().name_of(photo);
+        self.exports.failures.extend((0..files).map(|_| format!("{name}: {why}")));
+        self.exports.failed.push(photo);
+        self.exports.total += files;
+        self.exports.done += files;
+        self.exports.several |= files > 1;
+        self.finish_exports();
+    }
+
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
         self.assist.export = 0.0;
@@ -383,7 +421,8 @@ impl App {
                         let library = &mut self.model.borrow_mut().library;
                         // So that it is not taken for a new photo in the library.
                         library.note_export(&path);
-                        library.note_made(&path, photo, look, pattern(&outcome.options));
+                        let made = (pattern(&outcome.options), &*describe(&outcome.options));
+                        library.note_made(&path, photo, look, made);
                     }
                 }
                 match &outcome.options.afterwards {
@@ -480,7 +519,10 @@ impl App {
             let text = format!("{about}. {first}");
             let title = format!("{failed} of {} could not be exported", files(done));
             let photos = self.exports.failed.clone();
-            let report = Report { photos, again: rest, ..Report::new(title, failures.clone()) };
+            let stopped =
+                self.exports.stopped && rest.iter().map(Again::count).sum::<usize>() > photos.len();
+            let again = Report { photos, again: rest, ..Report::new(title, failures.clone()) };
+            let report = Report { stopped, ..again };
             let offer = Some(Offer::Report(report.clone()));
             self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, offer.clone());
             self.status = Some(Status { text, is_problem: true, until: None, offer });
@@ -548,7 +590,7 @@ mod tests {
             outputs: vec![Arc::default(), Arc::default()],
             names: photos.iter().map(names).collect(),
         });
-        let due = vec![Due::new(batch.clone(), &photos, None)];
+        let due = vec![Due::new(batch.clone(), &photos, None, true)];
         (Exports { due, ..Exports::default() }, batch)
     }
 

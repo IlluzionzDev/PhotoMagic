@@ -637,6 +637,10 @@ impl Model {
     }
 
     fn change_one(&mut self, id: PhotoId, batch: u64, change: &Change) {
+        if let Change::Export(batch) = change {
+            // If its edit cannot be read, that is said along with what became of the others.
+            return self.actions.push(Action::ExportPhoto(id, batch.clone()));
+        }
         if !self.load_document(id) {
             return self.unread.push(id);
         }
@@ -674,18 +678,18 @@ impl Model {
                 let new = deeds.iter().fold(now, |now, deed| deed.apply(&now, shot, None, None));
                 (label.clone(), new)
             }
-            Change::Export(batch) => {
-                return self.actions.push(Action::ExportPhoto(id, batch.clone()));
-            }
+            Change::Export(_) => return,
         };
         let before = std::mem::replace(&mut document.history.now, new);
         if document.history.commit(&label, "", false) {
             let at = document.history.position();
-            self.log.batch(batch, &change.name()).photos.push((id, at));
+            let batch = self.log.batch(batch, &change.name());
+            batch.photos.push((id, at));
+            let arrives = batch.arrives;
             self.keep_from_batches(id, &before);
             self.save(id);
             if !by_hand {
-                self.library.note_look(id, false);
+                self.library.note_look(id, arrives);
             }
         }
     }
@@ -710,15 +714,18 @@ impl Model {
         }
         let here = self.open_document().map(|d| d.history.position());
         // All of them become one step to undo.
-        if matches!(self.log.done.last(), Some(Done::Edit(_))) {
-            self.log.done.pop();
-        }
+        let own = self.log.done.pop_if(|d| matches!(d, Done::Edit(_)));
+        let next = self.batches + 1;
         let before = Some(Arc::new(before.clone()));
         self.change_many(&others, &Change::Patch { label: label.into(), patch, before });
         self.finish_pending();
         let id = self.current();
-        if let Some(Done::Together(batch)) = self.log.done.last_mut() {
-            batch.photos.extend(id.zip(here));
+        match self.log.done.last_mut() {
+            Some(Done::Together(batch)) if batch.number == next => {
+                batch.photos.extend(id.zip(here));
+            }
+            // The others are rejected or were like this already.
+            _ => self.log.done.extend(own),
         }
     }
 }

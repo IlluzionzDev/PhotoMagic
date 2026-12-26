@@ -171,7 +171,10 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let below = s * clamp(min(place.w / (147.0 * s), place.z / (98.0 * s)), 0.55, 1.0);
     let on_it = s * clamp(in.place.w / (115.0 * s), 0.5, 0.8);
     // With five stars, a flag and a label have to fit in next to them.
-    let needed = 12.0 * f32(stars) + select(0.0, 16.0, flag != 0u) + select(0.0, 18.0, has_tag) + 8.0;
+    // On a narrow picture a number and one star say the same.
+    let brief = compact && place.z < 62.0 * s && stars > 1u;
+    let for_stars = select(12.0 * f32(stars), 21.0, brief);
+    let needed = for_stars + select(0.0, 16.0, flag != 0u) + select(0.0, 18.0, has_tag) + 8.0;
     let unit = select(below, min(on_it, place.z / needed), compact);
     // What else is there goes above them.
     let lift = select(0.0, 16.0 * unit, compact && is_marked);
@@ -283,7 +286,10 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let slot = 12.0 * unit;
     let which = clamp(round(at_stars.x / slot), 0.0, 4.0);
     let from_star = at_stars - vec2f(which * slot, 0.0);
-    if u32(which) < stars {
+    if brief {
+        let number = digit(at_stars + vec2f(0.4, 0.0) * unit, stars, vec2f(2.3, 4.0) * unit, 0.8 * unit);
+        colour = over(colour, mark_ink, cover(min(number, star(at_stars - vec2f(10.4 * unit, 0.0), 5.2 * unit))));
+    } else if u32(which) < stars {
         colour = over(colour, mark_ink, cover(star(from_star, 5.2 * unit)));
     } else if open && !compact {
         colour = over(colour, mark_ink, cover(length(from_star) - 1.1 * unit) * 0.45);

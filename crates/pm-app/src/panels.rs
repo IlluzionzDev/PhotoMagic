@@ -197,7 +197,7 @@ impl Panels {
         // Several are selected, so one name would say little. In the survey it says
         // which of them the stars are for.
         let named = model.screen == Screen::Survey
-            || model.screen != Screen::Import && !model.has_selection_bar();
+            || model.screen != Screen::Import && !model.shows_several();
         let name = match model.screen {
             Screen::Import => model.import.at.and_then(|at| model.import.found.get(at)),
             _ => None,

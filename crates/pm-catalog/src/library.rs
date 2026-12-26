@@ -217,6 +217,8 @@ pub struct Exported {
     pub look: u64,
     /// The pattern that its name was made from.
     pub naming: Arc<str>,
+    /// What was made of it, such as a JPEG of some size, in words.
+    pub kind: Arc<str>,
     pub at: i64,
 }
 
@@ -230,6 +232,15 @@ pub enum ExportState {
 }
 
 impl Photo {
+    /// Whether its settings are others than those it came with.
+    pub fn is_changed(&self) -> bool {
+        self.is_change(self.look)
+    }
+
+    fn is_change(&self, look: u64) -> bool {
+        look != 0 && look != self.arrived
+    }
+
     pub fn new(id: PhotoId, file: FileId) -> Self {
         Self {
             id,
@@ -543,10 +554,12 @@ impl Library {
         }
     }
 
-    /// Remembers which photo a file was made from, and how it looked then.
-    pub fn note_made(&mut self, path: &Path, photo: PhotoId, look: u64, naming: &str) {
-        let (path, naming) = (path.to_string_lossy().into(), self.name(naming));
-        let exported = Exported { path, photo, look, naming, at: time::now() };
+    /// Remembers which photo a file was made from, how it looked then, and by which
+    /// pattern and as what the file was made.
+    pub fn note_made(&mut self, path: &Path, photo: PhotoId, look: u64, made: (&str, &str)) {
+        let path = path.to_string_lossy().into();
+        let (naming, kind) = (self.name(made.0), self.name(made.1));
+        let exported = Exported { path, photo, look, naming, kind, at: time::now() };
         self.writes.push(Write::Exported(exported.clone()));
         self.load_exported(exported);
         self.revision += 1;
@@ -1070,6 +1083,7 @@ impl Library {
         let Some(photo) = self.photos.get_mut(&id) else { return };
         photo.made = photo.look;
         if arrives {
+            self.revision += u64::from(photo.is_changed());
             photo.arrived = photo.look;
         }
         self.writes.push(Write::Photo(Box::new(photo.clone())));
@@ -1078,8 +1092,8 @@ impl Library {
     /// A photo's settings have changed.
     pub fn save_edit(&mut self, id: PhotoId, look: u64, edit: Edit, history: HistoryRecord) {
         let Some(photo) = self.photos.get_mut(&id) else { return };
-        // What is listed can depend on whether there is an edit at all.
-        let is_new = !photo.saved || (photo.look != 0) != (look != 0);
+        // What is listed can depend on whether anyone has changed it.
+        let is_new = !photo.saved || photo.is_changed() != photo.is_change(look);
         // Or on whether it was exported like this.
         let exported = self.last_exported.get(&id);
         let is_outdated = exported.is_some_and(|e| (*e == photo.look) != (*e == look));

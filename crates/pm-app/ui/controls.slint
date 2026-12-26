@@ -88,7 +88,7 @@ export component PanelTitle inherits Rectangle {
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
     Text {
-        x: 14px;
+        x: 12px;
         text: root.text;
         color: Theme.quiet;
         font-size: Theme.small;
@@ -131,7 +131,7 @@ export component TextButton inherits Rectangle {
     width: root.only-icon ? root.height + (compact ? 0px : 2px) : side * 2 + picture + between + words + tail;
     height: compact ? 24px : 28px;
     border-radius: Theme.corner;
-    background: !enabled ? (primary ? Theme.hover : transparent)
+    background: !enabled ? (primary || active ? Theme.hover : transparent)
         : primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
         : active ? (touch.has-hover ? Theme.strong : Theme.chosen)
         : touch.has-hover ? Theme.hover
@@ -484,7 +484,7 @@ export global Rows {
 export component AdjustmentSlider inherits Rectangle {
     in property <SliderRow> data;
 
-    private property <length> inset: 14px;
+    private property <length> inset: 12px;
     private property <length> span: self.width - 2 * inset;
     private property <length> handle: inset + span * data.position;
     private property <length> zero: inset + span * data.origin;
@@ -509,8 +509,8 @@ export component AdjustmentSlider inherits Rectangle {
     }
 
     if data.selected: Rectangle {
-        x: 8px;
-        width: parent.width - 16px;
+        x: 6px;
+        width: parent.width - 12px;
         border-radius: Theme.corner;
         background: Theme.hover;
     }
@@ -591,7 +591,7 @@ export component AdjustmentSlider inherits Rectangle {
         }
     }
     if root.typing: Rectangle {
-        x: root.width - self.width - 8px;
+        x: root.width - self.width - 6px;
         y: 0px;
         width: 64px;
         height: 19px;
@@ -812,7 +812,7 @@ export component Choice inherits Rectangle {
 export component Tabs inherits Rectangle {
     in property <[string]> names;
     in property <int> current;
-    in property <length> inset: 8px;
+    in property <length> inset: 12px;
     in property <bool> in-dialog;
     callback chosen(int);
     height: 34px;
@@ -908,7 +908,7 @@ export component PartHeader inherits Rectangle {
     touch := TouchArea { clicked => { root.toggle(); } }
     Reach { ring-radius: 0px; used => { root.toggle(); } }
     title := Text {
-        x: 14px;
+        x: 12px;
         text: root.text;
         color: root.open || touch.has-hover ? Theme.bright : Theme.text;
         font-weight: 600;
@@ -922,7 +922,7 @@ export component PartHeader inherits Rectangle {
         background: Theme.text;
     }
     clear := TextButton {
-        x: parent.width - self.width - 32px;
+        x: parent.width - self.width - 28px;
         visible: root.touched && (touch.has-hover || self.hovered || Keys.walking);
         icon: Icons.reset;
         compact: true;
@@ -930,7 +930,7 @@ export component PartHeader inherits Rectangle {
         clicked => { root.reset(); }
     }
     Icon {
-        x: parent.width - self.width - 13px;
+        x: parent.width - self.width - 10px;
         path: root.open ? Icons.down : Icons.right;
         size: 13px;
         colour: touch.has-hover ? Theme.bright : Theme.quiet;

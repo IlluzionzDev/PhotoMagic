@@ -693,7 +693,12 @@ fn what_went_wrong_is_tried_again_only_where_it_did() {
     // By then something else is selected.
     m.selection = [4].into();
     m.index = 4;
-    let again = Again { wish: run.wish.clone(), photos: vec![failed], unready: vec![unready] };
+    let again = Again {
+        wish: run.wish.clone(),
+        photos: vec![failed],
+        unready: vec![unready],
+        ..Again::default()
+    };
     let text = serde_json::to_vec(&again).unwrap();
     assert_eq!(serde_json::from_slice::<Again>(&text).unwrap(), again, "it can be kept");
     let report = Report { again: vec![again], ..Report::new("Oh", vec![]) };
@@ -731,7 +736,7 @@ fn the_rest_of_an_export_keeps_its_names_and_only_then_marks_the_photos() {
     let names = photos.iter().map(|id| (*id, vec![format!("holiday-{}", id.0)])).collect();
     let planned = Planned { outputs: vec![ExportOptions::default()], names };
     let wish = Wish::of_rest("Deliver".into(), vec![Step::Label(Label::Green)], planned.clone());
-    let again = Again { wish, photos: photos.clone(), unready: Vec::new() };
+    let again = Again { wish, photos: photos.clone(), ..Again::default() };
     let text = serde_json::to_vec(&again).unwrap();
     let again: Again = serde_json::from_slice(&text).unwrap();
     let last = m.last_name();

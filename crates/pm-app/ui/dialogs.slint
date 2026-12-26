@@ -93,6 +93,8 @@ export global Dialogs {
     in property <bool> report-selects;
     callback select-reported;
     in property <bool> report-retries;
+    // It was stopped, so there are others that nothing has been done to.
+    in property <bool> report-stopped;
     callback try-again;
 
     in property <string> problem;
@@ -491,7 +493,7 @@ component Report inherits Sheet {
             }
             Rectangle { }
             if Dialogs.report-retries: TextButton {
-                text: "Try again";
+                text: Dialogs.report-stopped ? "Do the rest" : "Try again";
                 active: true;
                 clicked => { Dialogs.try-again(); }
             }

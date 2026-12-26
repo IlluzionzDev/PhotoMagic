@@ -406,8 +406,8 @@ component SearchPill inherits Rectangle {
     height: 28px;
     border-radius: Theme.corner;
     border-width: 1px;
-    border-color: touch.has-hover ? Theme.edge : Theme.line;
-    background: touch.has-hover ? Theme.hover : Theme.sunken;
+    border-color: touch.has-hover ? Theme.rim : Theme.line;
+    background: Theme.field;
     accessible-role: button;
     accessible-label: "Find a command";
     accessible-action-default => { Commands.run("Palette"); }
@@ -654,8 +654,18 @@ export component App inherits Window {
                     spacing: 2px;
                     // First, as it changes its width.
                     ActivityButton { }
-                    CommandButton { icon: Icons.undo; command: "Undo"; enabled: root.screen != 5; }
-                    CommandButton { icon: Icons.redo; command: "Redo"; enabled: root.screen != 5; }
+                    CommandButton {
+                        icon: Icons.undo;
+                        command: "Undo";
+                        about: Flow.undo-name;
+                        enabled: Flow.can-undo && root.screen != 5;
+                    }
+                    CommandButton {
+                        icon: Icons.redo;
+                        command: "Redo";
+                        about: Flow.redo-name;
+                        enabled: Flow.can-redo && root.screen != 5;
+                    }
                     Rectangle { width: 6px; }
                     CommandButton { icon: Icons.import; text: "Import"; active: root.screen == 5; command: "Import"; }
                     Rectangle { width: 2px; }
@@ -761,8 +771,18 @@ export component App inherits Window {
                     tint: root.left-panel ? Theme.text : Theme.quiet;
                     command: "LeftPanel";
                 }
+                // Back from one photo to all of them.
+                all := CommandButton {
+                    x: 8px;
+                    visible: root.screen == 5 && root.import-alone;
+                    icon: Icons.grid;
+                    text: "All photos";
+                    compact: true;
+                    active: true;
+                    command: "Library";
+                }
                 HorizontalLayout {
-                    x: root.screen == 5 ? 14px : 42px;
+                    x: all.visible ? all.x + all.width + 10px : root.screen == 5 ? 14px : 42px;
                     width: (root.screen == 5 ? tools.x : marks.x) - self.x - 14px;
                     spacing: 10px;
                     alignment: start;

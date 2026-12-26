@@ -67,8 +67,8 @@ export global Flow {
 
     // The bar over the selected photos.
     in property <bool> has-bar;
-    // The list of actions is open beside it, and has all the rest.
-    in property <bool> is-brief;
+    // More than one photo is selected.
+    in property <bool> has-selection;
     // Where in the window the menus with presets and workflows open.
     callback preset-menu(length, length);
     callback run-menu(length, length);
@@ -78,6 +78,11 @@ export global Flow {
     // What is going on.
     in property <[JobRow]> jobs;
     in property <bool> is-open;
+    // What would be taken back or done again. Some have no name.
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> undo-name;
+    in property <string> redo-name;
     in property <int> going;
     in property <float> share;
     in property <string> summary;
@@ -155,15 +160,15 @@ component Tile inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { Commands.run(root.command); }
     Icon {
-        x: 9px;
+        x: 8px;
         path: root.icon;
         size: 16px;
         colour: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
     }
     whole := Text { visible: false; text: root.text; }
     Text {
-        x: 31px;
-        width: parent.width - 33px;
+        x: 28px;
+        width: parent.width - 29px;
         text: whole.preferred-width > self.width ? root.short : root.text;
         overflow: elide;
         color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
@@ -185,8 +190,8 @@ component Tile inherits Rectangle {
 }
 
 component TileRow inherits HorizontalLayout {
-    padding-left: 8px;
-    padding-right: 8px;
+    padding-left: 12px;
+    padding-right: 12px;
     padding-bottom: 4px;
     spacing: 4px;
 }
@@ -207,29 +212,40 @@ export component ActionsPanel inherits Rectangle {
             alignment: start;
             // What all of this is for comes first.
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: 12px;
+                padding-right: 12px;
                 Rectangle {
                     height: root.has-switch ? 54px : 28px;
                     Icon {
-                        x: 6px;
+                        x: 0px;
                         y: 5px;
                         path: Flow.count > 1 ? Icons.photos : Icons.photo;
                         colour: Theme.quiet;
                     }
                     Text {
-                        x: 29px;
+                        x: 23px;
                         y: 5px;
-                        width: parent.width - 35px;
+                        width: parent.width - self.x - (none.visible ? 22px : 0px);
                         text: Flow.scope;
                         color: Flow.count > 1 ? Theme.bright : Theme.text;
                         overflow: elide;
                     }
+                    // The bar over the photos, which has this too, is not there meanwhile.
+                    none := TextButton {
+                        x: parent.width - self.width + 5px;
+                        y: 1px;
+                        visible: Flow.has-selection;
+                        icon: Icons.cross;
+                        compact: true;
+                        tint: Theme.quiet;
+                        tip: Commands.tip("SelectNone", Commands.version);
+                        clicked => { Commands.run("SelectNone"); }
+                    }
                     if root.has-switch: Switch {
-                        x: 6px;
+                        x: 0px;
                         y: 26px;
                         height: 24px;
-                        width: parent.width - 12px;
+                        width: parent.width;
                         text: Flow.widen;
                         tip: Commands.tip("AutoSync", Commands.version);
                         on: Flow.is-wide;
@@ -264,7 +280,7 @@ export component ActionsPanel inherits Rectangle {
                 Tile { text: "Do it again"; icon: Icons.sync; command: "RepeatLast"; enabled: Flow.last != "" && root.any; }
             }
             HorizontalLayout {
-                padding-right: 8px;
+                padding-right: 7px;
                 PanelTitle { text: "Workflows"; horizontal-stretch: 1; }
                 VerticalLayout {
                     alignment: center;
@@ -272,8 +288,8 @@ export component ActionsPanel inherits Rectangle {
                 }
             }
             if Flow.workflows.length == 0: HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
+                padding-left: 12px;
+                padding-right: 12px;
                 Text {
                     text: "A workflow does several things in a row, to as many photos as you like.";
                     color: Theme.quiet;
@@ -286,8 +302,8 @@ export component ActionsPanel inherits Rectangle {
                 accessible-role: list-item;
                 accessible-label: flow.name;
                 Rectangle {
-                    x: 8px;
-                    width: parent.width - 16px;
+                    x: 6px;
+                    width: parent.width - 12px;
                     border-radius: Theme.corner;
                     background: line.hovered ? Theme.hover : transparent;
                 }
@@ -305,37 +321,37 @@ export component ActionsPanel inherits Rectangle {
                 }
                 Reach { ring-radius: 0px; used => { Flow.run-workflow(index); } }
                 Icon {
-                    x: 16px;
+                    x: 12px;
                     path: line.hovered && root.any ? Icons.play : Icons.workflow;
                     size: 18px;
                     colour: !root.any ? Theme.faint : line.hovered ? Theme.accent : Theme.quiet;
                 }
                 Text {
-                    x: 44px;
+                    x: 40px;
                     y: 7px;
-                    width: parent.width - self.x - (line.hovered ? 42px : flow.keys != "" ? 50px : 14px);
+                    width: parent.width - self.x - (line.hovered ? 38px : flow.keys != "" ? 48px : 12px);
                     text: flow.name;
                     color: !root.any ? Theme.faint : line.hovered ? Theme.bright : Theme.text;
                     overflow: elide;
                 }
                 Text {
-                    x: 44px;
+                    x: 40px;
                     y: 24px;
-                    width: parent.width - self.x - (line.hovered ? 42px : 14px);
+                    width: parent.width - self.x - (line.hovered ? 38px : 12px);
                     text: flow.about;
                     color: root.any ? Theme.quiet : Theme.faint;
                     font-size: Theme.small;
                     overflow: elide;
                 }
                 if flow.keys != "" && !line.hovered: Text {
-                    x: parent.width - self.width - 14px;
+                    x: parent.width - self.width - 12px;
                     y: 8px;
                     text: flow.keys;
                     color: Theme.hint;
                     font-size: Theme.small;
                 }
                 more := TextButton {
-                    x: parent.width - self.width - 11px;
+                    x: parent.width - self.width - 7px;
                     visible: line.hovered;
                     icon: Icons.dots;
                     name: "More about " + flow.name;
@@ -386,8 +402,7 @@ export component SelectionBar inherits Rectangle {
             Text { text: Flow.selected; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
             if !root.tiny: Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
         }
-        // The list of actions beside it has the rest.
-        if !Flow.is-brief: HorizontalLayout {
+        HorizontalLayout {
             spacing: 2px;
             Gap { }
             Rectangle { width: 4px; }

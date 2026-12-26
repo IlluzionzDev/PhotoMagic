@@ -24,6 +24,8 @@ export global AiModels {
     in property <[AiRow]> rows;
     // The one that is being asked for.
     in property <AiRow> wanted;
+    // What else has to be downloaded for the same thing.
+    in property <string> also;
     // How much room results take up on the disk.
     in property <string> saved;
     in property <bool> has-saved;
@@ -50,7 +52,8 @@ export component GetModelDialog inherits Sheet {
         Text {
             text: (AiModels.holds-import ? "The workflow that comes after the import uses a tool that " : "This tool ")
                 + AiModels.wanted.about + ". It needs a trained model of " + AiModels.wanted.size
-                + ", which is downloaded once and then works without the internet.";
+                + ", which is downloaded once and then works without the internet."
+                + (AiModels.also == "" ? "" : " It also needs " + AiModels.also + ", which comes along.");
             color: Theme.text;
             wrap: word-wrap;
         }

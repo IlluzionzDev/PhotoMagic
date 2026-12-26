@@ -54,7 +54,7 @@ pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::{INTERFACE_SIZES, Item, ItemKind};
 use dialogs::{Palette, ShortcutEditor};
-pub use exports::{ExportBatch, ExportList, Planned, pattern};
+pub use exports::{ExportBatch, ExportList, Planned, describe, pattern};
 pub use import::{Candidate, ImportFolder, ImportScreen, Ticks};
 use input::Carry;
 pub use input::Held;
@@ -177,6 +177,9 @@ pub enum Action {
     UndoTask(i32),
     /// Clear what has ended out of the list.
     ForgetTasks,
+    /// Tell why something was not done by itself, with a way to do it. It stays in the
+    /// list, as nobody may have been there to see it.
+    PutOff(Box<Wish>, String),
     /// Stop whatever is going on in the background.
     StopActivity,
     /// Download a trained model, stop doing so, or delete it.
@@ -213,6 +216,8 @@ pub struct Report {
     /// The photos that it is about, to look at them.
     pub photos: Vec<PhotoId>,
     pub again: Vec<Again>,
+    /// It was stopped as well, so there is more to do than what went wrong.
+    pub stopped: bool,
 }
 
 impl Report {
@@ -222,13 +227,19 @@ impl Report {
 }
 
 /// What it takes to try something once more.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Again {
     pub wish: Wish,
     /// Those that nothing was done to.
     pub photos: Vec<PhotoId>,
     /// Those that only wait for a model.
     pub unready: Vec<PhotoId>,
+    /// Those that somebody has worked on since it began, as they were before that.
+    #[serde(default)]
+    pub before: Vec<(PhotoId, Settings)>,
+    /// Somebody stopped it, so nobody has to be asked about it.
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 impl Again {
@@ -504,7 +515,7 @@ pub struct Model {
     pub taken_back: Vec<u64>,
     /// For each batch that is still being worked out: photos that were changed
     /// after it was asked for, with the settings from before that.
-    changed_since: BTreeMap<u64, HashMap<PhotoId, Settings>>,
+    changed_since: BTreeMap<u64, library::Since>,
     last_action: Option<Last>,
     pub workflows: WorkflowList,
     pub workflow_form: WorkflowForm,
@@ -557,6 +568,10 @@ pub struct Model {
 
     pub left_tab: LeftTab,
     pub left_panel: bool,
+    /// The window is so small that the photos need the room of the panel on the left.
+    is_narrow: bool,
+    /// So it is hidden until there is room again, or somebody asks for it.
+    makes_room: bool,
     pub right_panel: bool,
     /// The bars along the top and bottom.
     pub bars: bool,
@@ -737,6 +752,8 @@ impl Model {
             keymap,
             left_tab: LeftTab::default(),
             left_panel: true,
+            is_narrow: false,
+            makes_room: false,
             right_panel: true,
             bars: true,
             light_theme: false,
@@ -869,7 +886,7 @@ impl Model {
 
     /// Edited photos in the order they appear.
     pub fn edited(&self) -> Vec<PhotoId> {
-        self.photos.iter().copied().filter(|id| self.is_edited(*id)).collect()
+        self.photos.iter().copied().filter(|id| self.is_changed(*id)).collect()
     }
 
     /// Changes the current photo without finishing the step.

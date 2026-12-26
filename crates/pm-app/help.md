@@ -49,7 +49,7 @@ Is everything too small? {LargerInterface} and {SmallerInterface} change the siz
 - {Red} to {Blue} give a coloured label.
 - Hold Shift as well to go on to the next photo, or press {AutoAdvance} to always do so.
 - {Survey} shows the selected photos side by side. {TakeOut} takes the current one out, until the best is left.
-- {Collect} puts a photo into the target collection. The menu of any collection can make it the target.
+- {Collect} puts a photo into the quick collection, or takes it out. The menu of any other collection can make this shortcut go there.
 - {FilterBar} shows the filter bar, for example for photos with four stars or more. “State” finds what has not been edited or exported yet, or was changed since.
 - {Stack} puts photos that belong together into a stack.
 

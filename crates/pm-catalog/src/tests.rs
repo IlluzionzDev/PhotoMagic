@@ -831,12 +831,12 @@ fn it_is_known_what_was_exported_and_what_has_changed_since() {
     brighter(&mut l, photos[1], 1.0);
     for (i, name) in ["One.jpg", "two.jpg", "three.jpg"].into_iter().enumerate() {
         let look = l.photo(photos[i]).unwrap().look;
-        l.note_made(&Path::new("/out").join(name), photos[i], look, "{name}");
+        l.note_made(&Path::new("/out").join(name), photos[i], look, ("{name}", "JPEG"));
     }
     brighter(&mut l, photos[1], 2.0);
     // This file took the place of the first one.
     let look = l.photo(photos[3]).unwrap().look;
-    l.note_made(Path::new("/out/one.jpg"), photos[3], look, "{name}");
+    l.note_made(Path::new("/out/one.jpg"), photos[3], look, ("{name}", "JPEG"));
     let opened = open(&scratch.0);
     opened.catalog.write(std::mem::take(&mut l.writes));
     drop(opened);

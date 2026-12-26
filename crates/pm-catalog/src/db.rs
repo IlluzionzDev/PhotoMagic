@@ -72,7 +72,7 @@ ALTER TABLE photos ADD COLUMN arrived INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE photos ADD COLUMN made INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE exported(
     path TEXT PRIMARY KEY, photo INTEGER NOT NULL, look INTEGER NOT NULL,
-    naming TEXT NOT NULL, at INTEGER NOT NULL
+    naming TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 ";
 
@@ -251,18 +251,23 @@ pub fn load(connection: &Connection) -> Result<Library> {
         l.keywords.insert(id, Keyword { id, parent, name: r.get(2)?, synonyms });
         Ok(())
     })?;
-    each(connection, "SELECT path, photo, look, naming, at FROM exported ORDER BY at", |r| {
-        let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
-        let naming = l.name(text(3)?);
-        l.load_exported(Exported {
-            path: text(0)?.into(),
-            photo: PhotoId(r.get(1)?),
-            look: r.get::<_, i64>(2)? as u64,
-            naming,
-            at: r.get(4)?,
-        });
-        Ok(())
-    })?;
+    each(
+        connection,
+        "SELECT path, photo, look, naming, kind, at FROM exported ORDER BY at",
+        |r| {
+            let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
+            let (naming, kind) = (l.name(text(3)?), l.name(text(4)?));
+            l.load_exported(Exported {
+                path: text(0)?.into(),
+                photo: PhotoId(r.get(1)?),
+                look: r.get::<_, i64>(2)? as u64,
+                naming,
+                kind,
+                at: r.get(5)?,
+            });
+            Ok(())
+        },
+    )?;
     each(connection, "SELECT id FROM open_stacks", |r| {
         l.open_stacks.insert(StackId(r.get(0)?));
         Ok(())
@@ -409,8 +414,8 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
             params![id.0, content.0, l.version, l.sharp, l.faces, l.closed, l.look],
         ),
         Write::Exported(e) => run(
-            "REPLACE INTO exported VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![e.path, e.photo.0, e.look as i64, e.naming, e.at],
+            "REPLACE INTO exported VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![e.path, e.photo.0, e.look as i64, e.naming, e.kind, e.at],
         ),
         Write::Setting(key, value) => {
             run("REPLACE INTO settings VALUES(?1, ?2)", params![key, value])

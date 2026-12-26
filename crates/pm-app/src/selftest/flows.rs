@@ -196,6 +196,16 @@ fn cut_short(app: &mut App) -> Result<()> {
     settle(app)?;
     let before = edited(app);
 
+    // The next time there is nothing in the list yet. What is left goes last.
+    app.ui.global::<ui::Flow>().invoke_clear_finished();
+    app.act()?;
+    settle(app)?;
+    ensure!(jobs(app).len() == 1, "{} lines in the list", jobs(app).len());
+    app.ui.global::<ui::Flow>().invoke_clear_finished();
+    app.act()?;
+    settle(app)?;
+    let last: Vec<_> = jobs(app).iter().map(|j| format!("{}: {}", j.name, j.about)).collect();
+    ensure!(last.is_empty(), "the list cannot be cleared: {last:?}");
     app.offer_left_over();
     settle(app)?;
     let status = app.ui.get_status();

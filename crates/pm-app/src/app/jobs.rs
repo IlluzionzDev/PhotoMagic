@@ -18,7 +18,7 @@ use super::{App, Message};
 use crate::crash;
 use crate::flow::{Picture, State, Task, count, time_left};
 use crate::model::{
-    Again, Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind, Wish,
+    Again, Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, Spared, StepKind, Wish,
 };
 
 /// Photos whose settings are worked out at the same time. Reading a file and
@@ -65,6 +65,8 @@ struct Job {
     failed: HashSet<PhotoId>,
     /// These are, but a model could not do its part.
     unready: Vec<PhotoId>,
+    /// How many were rejected before it came to them.
+    rejected: usize,
     paused: bool,
     stop: Arc<AtomicBool>,
     export: Option<Arc<ExportBatch>>,
@@ -110,20 +112,22 @@ impl Job {
     /// What would be lost if it ended here.
     fn left(&self) -> Vec<Again> {
         let run = &self.run;
-        let wish = Wish { reference: run.reference, ..run.wish.clone() };
+        let goes_on = Some(run.batch).filter(|batch| *batch != 0);
+        let wish = Wish { reference: run.reference, goes_on, ..run.wish.clone() };
         let to_edit: Vec<PhotoId> = self.editing.iter().chain(&self.to_edit).copied().collect();
         let mut left = Vec::new();
         if self.export.is_some() {
             // Those that are done with still wait for their files.
             let is_done = |id: &PhotoId| !to_edit.contains(id) && !self.failed.contains(id);
             let done: Vec<PhotoId> = run.photos.iter().copied().filter(is_done).collect();
-            left.push(Again { wish: wish.clone().only_files(), photos: done, unready: Vec::new() });
+            let wish = wish.clone().only_files();
+            left.push(Again { wish, photos: done, ..Again::default() });
         }
         let unready = match self.gathers {
             true => run.photos.clone(),
             false => self.helped.iter().chain(&self.to_prepare).copied().collect(),
         };
-        left.push(Again { wish, photos: to_edit, unready });
+        left.push(Again { wish, photos: to_edit, unready, ..Again::default() });
         left.retain(|again| again.count() > 0);
         left
     }
@@ -150,6 +154,17 @@ pub(super) struct Ended {
     offer: Option<Offer>,
     /// What can be taken back besides, if the offer is about something else.
     undo: Option<u64>,
+}
+
+impl Ended {
+    /// What there still is to do of it.
+    fn left(&self) -> &[Again] {
+        match &self.offer {
+            Some(Offer::GoOn(left) | Offer::DoRest(left)) => left,
+            Some(Offer::Report(report)) if report.stopped => &report.again,
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -265,6 +280,8 @@ fn took(began: Instant) -> String {
 
 /// Where work is noted that was cut short.
 const LEFT: &str = "unfinished.json";
+/// What it is called the next time.
+const CUT_SHORT: &str = "Cut short last time";
 /// How often that is written while something is going on.
 const NOTED_EVERY: Duration = Duration::from_secs(3);
 
@@ -273,12 +290,13 @@ impl App {
     /// What the background is still at, and what nobody has gone on with yet.
     pub fn left_over(&self) -> Vec<Again> {
         let going = self.jobs.all.iter().flat_map(Job::left);
-        let waiting = self.jobs.ended.iter().filter_map(|e| match &e.offer {
-            Some(Offer::GoOn(left)) => Some(left.clone()),
-            _ => None,
+        let waiting = self.jobs.ended.iter().flat_map(|e| {
+            let stopped = !matches!(e.offer, Some(Offer::GoOn(_)));
+            e.left().iter().map(move |again| Again { stopped, ..again.clone() })
         });
         let files = if self.is_exporting() { self.exports.rest() } else { Vec::new() };
-        going.chain(files).chain(waiting.flatten()).collect()
+        let model = self.model.borrow();
+        going.chain(files).chain(waiting).map(|again| model.with_before(again)).collect()
     }
 
     /// Something of it has begun, is done or was given up.
@@ -320,17 +338,57 @@ impl App {
             let _ = std::fs::remove_file(&path);
             return;
         }
+        let take_up = |again| self.model.borrow_mut().take_up(again);
+        let (stopped, left): (Vec<_>, Vec<_>) =
+            left.into_iter().map(take_up).partition(|again| again.stopped);
+        // What was stopped is in the list, for whoever thinks of it.
+        for parts in stopped.chunk_by(|a, b| a.wish.name == b.wish.name) {
+            let count = count(parts.iter().map(Again::count).sum(), "photo");
+            let (name, about) = (parts[0].wish.name.clone(), format!("Stopped, {count} left"));
+            let offer = Some(Offer::DoRest(parts.to_vec()));
+            self.ended(JOBS, Picture::Workflow, name, about, false, offer);
+        }
+        if left.is_empty() {
+            return;
+        }
         let about = |a: &Again| format!("{}, {} left", a.wish.name, count(a.count(), "photo"));
         let about = left.iter().map(about).collect::<Vec<_>>().join("; ");
-        let (name, offer) = ("Cut short last time".to_owned(), Offer::GoOn(left));
+        let (name, offer) = (CUT_SHORT.to_owned(), Offer::GoOn(left));
         let text = format!("{name}: {about}");
         self.ended(JOBS, Picture::Workflow, name, about, false, Some(offer.clone()));
         self.offer(text, offer);
     }
 
+    /// The app ended by itself the last time. What was going on then matters more than
+    /// why, which stays in the list.
+    pub(super) fn cut_off(&mut self, report: String) {
+        let text = "PhotoMagic did not close properly last time. Your work is saved.";
+        let (name, about) = ("PhotoMagic did not close properly", "Your work is saved");
+        let offer = Offer::ShowProblem(report);
+        let left = self.status.take_if(|s| matches!(s.offer, Some(Offer::GoOn(_))));
+        self.ended(JOBS, Picture::Workflow, name.into(), about.into(), true, Some(offer.clone()));
+        match left {
+            Some(left) => {
+                let rest = left.text.strip_prefix(CUT_SHORT).unwrap_or(&left.text).to_owned();
+                self.say(format!("{text} This was cut short{rest}"), false);
+                if let Some(status) = &mut self.status {
+                    (status.offer, status.until) = (left.offer, None);
+                }
+            }
+            None => {
+                self.offer(text, offer);
+                if let Some(status) = &mut self.status {
+                    status.until = None;
+                }
+            }
+        }
+    }
+
     /// The same offer can be in the list and next to the message, but nobody wants
-    /// it twice.
+    /// it twice. What there is more to come of has a new line in the list.
     pub(super) fn withdraw(&mut self, offer: &Offer) {
+        let goes_on = matches!(offer, Offer::GoOn(_) | Offer::DoRest(_) | Offer::Continue(_));
+        self.jobs.ended.retain(|e| !goes_on || e.offer.as_ref() != Some(offer));
         for ended in &mut self.jobs.ended {
             ended.offer.take_if(|o| o == offer);
         }
@@ -351,10 +409,10 @@ impl App {
             };
             let Some(batch) = batch else {
                 // After an import nobody may have been there to see why.
-                let text = format!("“{}” was not run, as its export was cancelled", run.name);
                 let photos = run.photos.clone();
-                let again = Again { wish: run.wish, photos, unready: Vec::new() };
-                return self.offer(text, Offer::TryAgain(Box::new(again)));
+                let again = Again { wish: run.wish, photos, ..Again::default() };
+                let offer = Offer::TryAgain(Box::new(again));
+                return self.put_off(&run.name, "was not run, as its export was cancelled", offer);
             };
             export = Some(batch);
             run = self.model.borrow_mut().begin(run);
@@ -396,6 +454,7 @@ impl App {
             failures: Vec::new(),
             failed: HashSet::new(),
             unready: Vec::new(),
+            rejected: 0,
             paused: false,
             stop: Arc::default(),
             export,
@@ -465,6 +524,13 @@ impl App {
                         job.to_prepare.push_back(*id);
                     }
                 }
+            }
+            for job in self.jobs.all.iter_mut().filter(|j| j.run.wish.skip_rejected) {
+                // Nobody wants to wait for what they have rejected since.
+                let waiting = job.to_edit.len() + job.to_prepare.len();
+                job.to_edit.retain(|id| !model.is_rejected(*id));
+                job.to_prepare.retain(|id| !model.is_rejected(*id));
+                job.rejected += waiting - job.to_edit.len() - job.to_prepare.len();
             }
             let going: usize = self.jobs.all.iter().map(|j| j.editing.len()).sum();
             for _ in going..AT_ONCE {
@@ -655,7 +721,16 @@ impl App {
         self.work_changed();
         let rest = if stopped { job.left() } else { Vec::new() };
         let run = job.run.clone();
-        let changed = self.model.borrow_mut().close_batch(run.batch);
+        // None of the photos waited for a change, only for a model.
+        let is_changed = job.to_edit.is_empty() && job.editing.is_empty();
+        let changed = {
+            let mut model = self.model.borrow_mut();
+            let mut waits = rest.iter().flat_map(|a| &a.photos).copied().peekable();
+            if waits.peek().is_some() {
+                model.put_off(run.batch, &waits.collect::<Vec<_>>());
+            }
+            model.close_batch(run.batch)
+        };
         let failed = job.failures.len();
         let mut about = match changed {
             0 => "Nothing was changed".into(),
@@ -665,7 +740,10 @@ impl App {
         if stopped {
             let done = match changed {
                 0 if job.ready == 0 => "Stopped before anything was changed".to_owned(),
-                0 => format!("Stopped. {} ready", count(job.ready, "photo")),
+                _ if is_changed && job.ready == 0 => "Stopped before any was ready".to_owned(),
+                n if n == 0 || is_changed => {
+                    format!("Stopped. {} ready", count(job.ready, "photo"))
+                }
                 n => format!("Stopped. {} changed", count(n, "photo")),
             };
             let waits: HashSet<PhotoId> =
@@ -685,7 +763,8 @@ impl App {
             let left_out = if export.is_some() { " and not exported" } else { "" };
             about += &format!(", {failed} failed{left_out}");
         }
-        about += &run.spared.text();
+        let spared = Spared { rejected: run.spared.rejected + job.rejected, ..run.spared };
+        about += &spared.text();
         let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
         let offer = match failed {
             0 if !rest.is_empty() => Some(Offer::DoRest(rest)),
@@ -697,13 +776,16 @@ impl App {
                 let failed: Vec<PhotoId> =
                     run.photos.iter().copied().filter(|id| job.failed.contains(id)).collect();
                 let photos = failed.iter().chain(&job.unready).copied().collect();
+                let goes_on = undo;
                 let again = Again {
-                    wish: Wish { reference: run.reference, ..run.wish.clone() },
+                    wish: Wish { reference: run.reference, goes_on, ..run.wish.clone() },
                     photos: failed,
                     unready: job.unready.clone(),
+                    ..Again::default()
                 };
-                let again = vec![again];
-                Some(Offer::Report(Report { title, lines, undo, photos, again }))
+                let stopped = !rest.is_empty();
+                let again = std::iter::once(again).chain(rest).collect();
+                Some(Offer::Report(Report { title, lines, undo, photos, again, stopped }))
             }
         };
         let picture = run.kind.map_or(Picture::Workflow, Picture::Step);
@@ -728,6 +810,15 @@ impl App {
         if let Some(batch) = export {
             self.export_planned(&photos, batch, &run);
         }
+    }
+
+    /// Tells why something was not done, and keeps the offer to do it in the list.
+    pub(super) fn put_off(&mut self, name: &str, why: &str, offer: Offer) {
+        let mut letters = why.chars();
+        let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let about = first + letters.as_str();
+        self.ended(JOBS, Picture::Workflow, name.into(), about, false, Some(offer.clone()));
+        self.offer(format!("“{name}” {why}"), offer);
     }
 
     /// Puts something that is over into the list of activities.
@@ -805,7 +896,9 @@ impl App {
         let ended = self.jobs.ended.iter_mut().find(|e| e.id == id);
         // A report can be read again and again.
         let offer = ended.and_then(|e| match e.offer {
-            Some(Offer::Report(..) | Offer::ShowExported | Offer::Culling) => e.offer.clone(),
+            Some(
+                Offer::Report(..) | Offer::ShowExported | Offer::Culling | Offer::ShowProblem(_),
+            ) => e.offer.clone(),
             _ => e.offer.take(),
         });
         if let Some(offer) = offer {
@@ -822,7 +915,14 @@ impl App {
     }
 
     pub(super) fn forget_tasks(&mut self) {
-        self.jobs.ended.clear();
+        // What there still is to do is easily lost by mistake, so it goes last.
+        let ended = &mut self.jobs.ended;
+        if ended.iter().any(|e| e.left().is_empty()) {
+            ended.retain(|e| !e.left().is_empty());
+        } else {
+            let mut model = self.model.borrow_mut();
+            ended.drain(..).for_each(|e| e.left().iter().for_each(|again| model.give_up(again)));
+        }
         self.work_changed();
     }
 

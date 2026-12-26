@@ -119,11 +119,20 @@ impl Model {
         }
     }
 
+    /// Fetches a model, and whatever else is needed for what it was asked for.
     pub fn get_model(&mut self, skill: Skill) {
-        if !self.ai.is_coming(skill) && !self.ai.has(skill) {
-            self.ai.set(skill, Coming { share: Some(0.0), problem: String::new() });
-            self.actions.push(Action::GetModel(skill));
+        for skill in std::iter::once(skill).chain(self.needed_with(skill)) {
+            if !self.ai.is_coming(skill) && !self.ai.has(skill) {
+                self.ai.set(skill, Coming { share: Some(0.0), problem: String::new() });
+                self.actions.push(Action::GetModel(skill));
+            }
         }
+    }
+
+    /// The other models that are needed along with the one that is asked for.
+    pub fn needed_with(&self, skill: Skill) -> Vec<Skill> {
+        let then = self.ai.then.as_ref().filter(|(s, _)| *s == skill);
+        then.map_or(Vec::new(), |(_, then)| self.missing_besides(skill, then))
     }
 
     pub fn model_progress(&mut self, skill: Skill, share: f32) {

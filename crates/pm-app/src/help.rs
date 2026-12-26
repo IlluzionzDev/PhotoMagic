@@ -70,7 +70,7 @@ const PARTS: [&str; 3] = [
      a quicker decoder that is worked out from it, under the same licence.",
     "Lens corrections come from the Lensfun database, under CC BY-SA 3.0.",
     "AI tools run on ONNX Runtime by Microsoft, under the MIT licence. The models have \
-     licences of their own: see File > AI Models.",
+     licences of their own: see AI models in the … menu.",
 ];
 
 /// Shows one of the dialogs. `opened` is whether it was not there a moment ago.
