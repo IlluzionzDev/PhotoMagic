@@ -13,7 +13,7 @@ PhotoMagic never changes your original photos. It remembers what you do to them,
 
 There is no save button, as everything is saved at once. {Undo} takes back nearly anything.
 
-Press {Palette} and type part of a name to find any command, slider, preset or collection.
+Press {Palette} and type part of a name to find any command, workflow, slider, preset or collection.
 
 ## Finding your way
 
@@ -47,6 +47,7 @@ Is everything too small? {LargerInterface} and {SmallerInterface} change the siz
 
 Drag a slider, or click its number to type a value. Double-click a slider to reset it. Hold {alt} while dragging Exposure, Whites, Blacks or Sharpening to see exactly what it affects.
 
+- Hold a number key and scroll or drag over the photo to change a slider without looking for it. 1 to 6 are Exposure, Contrast, Highlights, Shadows, Whites and Blacks, 7 is Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.
 - {AutoTone} sets the light by itself, which is a good place to start.
 - {Crop} crops and straightens, and Return finishes.
 - {PickWhite} sets the white balance: click something that should be grey.
@@ -55,6 +56,21 @@ Drag a slider, or click its number to type a value. Double-click a slider to res
 - {CopySettings} and {PasteSettings} take settings from one photo to others.
 
 The history on the left lists every step. Click one to go back to it.
+
+## Editing many photos at once
+
+Select several photos in the grid: hold Shift for a row of them, or press {SelectAll} for all. A bar with the usual actions appears over them. {ActionPanel} shows everything that can be done, and what it will be done to.
+
+- {AutoTone} sets the light of each photo by itself.
+- {MatchLight} makes all of them as bright as the current one.
+- {Straighten} levels them, and {LensFix} corrects for the lens where that was turned off.
+- {RemoveNoise} removes noise. By itself it takes out more where the ISO was higher, and leaves clean photos alone.
+- {PasteSettings} pastes what was copied, and {Sync} passes on the settings of the current photo.
+- {RepeatLast} does the last action again, to whatever is selected now.
+
+A workflow does several of these in a row: edits, stars, labels, keywords and an export. {NewWorkflow} makes one, and {Workflow1} to {Workflow5} run the first five. The import screen can run one on all new photos.
+
+All of this goes on in the background. {Activity} shows how far it is, and pauses or stops it. Whatever a workflow did is one step for {Undo}. Photos that you edit in the meantime are never overwritten.
 
 ## Changing part of a photo
 

@@ -182,11 +182,11 @@ impl Model {
             Change::Export(batch) => batch.outputs.len(),
             _ => 0,
         };
-        self.pending.iter().map(|(_, change)| files(change)).sum()
+        self.pending.iter().map(|(_, _, change)| files(change)).sum()
     }
 
     pub fn drop_pending_exports(&mut self) {
-        self.pending.retain(|(_, change)| !matches!(change, Change::Export(_)));
+        self.pending.retain(|(_, _, change)| !matches!(change, Change::Export(_)));
     }
 
     /// What has been written about a photo.

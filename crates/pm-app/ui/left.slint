@@ -1,9 +1,11 @@
 import { ListView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
 import {
-    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, Reach, SliderRow, Star, Tabs, TextButton,
+    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, Reach, SliderRow, Star, TextButton, ToolTab,
 } from "controls.slint";
 import { SourceList } from "library.slint";
+import { ActionsPanel } from "workflow.slint";
 
 export struct PresetRow {
     id: string,
@@ -73,9 +75,11 @@ component Presets inherits Rectangle {
 
     VerticalLayout {
         HorizontalLayout {
-            padding: 8px;
+            padding-left: 10px;
+            padding-right: 10px;
             padding-bottom: 6px;
             Field {
+                icon: Icons.search;
                 placeholder: "Search presets";
                 text <=> Browse.search-text;
                 edited(text) => { Browse.search(text); }
@@ -114,15 +118,11 @@ component Presets inherits Rectangle {
                         if (row.is-group) { Browse.toggle-group(row.id); } else { Browse.apply(row.id); }
                     }
                 }
-                if row.is-group: Path {
-                    x: 14px;
-                    width: row.open ? 7px : 4px;
-                    height: row.open ? 4px : 7px;
-                    viewbox-width: row.open ? 8 : 5;
-                    viewbox-height: row.open ? 5 : 8;
-                    stroke: Theme.quiet;
-                    stroke-width: 1.5px;
-                    commands: row.open ? "M 0.5 0.5 L 4 4.5 L 7.5 0.5" : "M 0.5 0.5 L 4.5 4 L 0.5 7.5";
+                if row.is-group: Icon {
+                    x: 11px;
+                    path: row.open ? Icons.down : Icons.right;
+                    size: 12px;
+                    colour: Theme.quiet;
                 }
                 Text {
                     x: row.is-group ? 28px : 34px;
@@ -155,10 +155,9 @@ component Presets inherits Rectangle {
                             row.id, row.own, 40px,
                             self.absolute-position.y + self.height - root.absolute-position.y);
                     }
-                    if !row.is-group && (touch.has-hover || more.has-hover): Text {
-                        text: "•••";
-                        color: more.has-hover ? Theme.bright : Theme.quiet;
-                        font-size: 9px;
+                    if !row.is-group && (touch.has-hover || more.has-hover): Icon {
+                        path: Icons.dots;
+                        colour: more.has-hover ? Theme.bright : Theme.quiet;
                     }
                 }
             }
@@ -185,9 +184,9 @@ component Presets inherits Rectangle {
         HorizontalLayout {
             padding: 6px;
             alignment: space-between;
-            CommandButton { text: "New…"; compact: true; command: "NewPreset"; }
-            CommandButton { text: "Browse"; compact: true; command: "BrowsePresets"; }
-            CommandButton { text: "Import…"; compact: true; command: "ImportPresets"; }
+            CommandButton { icon: Icons.plus; text: "New"; compact: true; command: "NewPreset"; }
+            CommandButton { icon: Icons.grid; text: "Browse"; compact: true; command: "BrowsePresets"; }
+            CommandButton { icon: Icons.import; text: "Import"; compact: true; command: "ImportPresets"; }
         }
     }
     menu := PopupWindow {
@@ -211,7 +210,7 @@ component History inherits VerticalLayout {
         PanelTitle { text: "Snapshots"; }
         VerticalLayout {
             alignment: center;
-            CommandButton { text: "New"; compact: true; command: "NewSnapshot"; }
+            CommandButton { icon: Icons.plus; name: "New snapshot"; compact: true; command: "NewSnapshot"; }
         }
     }
     if Browse.snapshots.length == 0: HorizontalLayout {
@@ -232,7 +231,7 @@ component History inherits VerticalLayout {
         Reach { used => { Browse.use-snapshot(index); } }
         if root.renaming != index: Text {
             x: 14px;
-            width: parent.width - 28px - (parent.hovered ? 110px : 0px);
+            width: parent.width - 28px - (parent.hovered ? 90px : 0px);
             text: name;
             overflow: elide;
             color: Theme.text;
@@ -243,7 +242,13 @@ component History inherits VerticalLayout {
             width: self.preferred-width;
             visible: parent.hovered && root.renaming != index;
             rename := TextButton { text: "Rename"; compact: true; clicked => { root.renaming = index; } }
-            remove := TextButton { text: "Delete"; compact: true; clicked => { Browse.remove-snapshot(index); } }
+            remove := TextButton {
+                icon: Icons.trash;
+                name: "Delete";
+                compact: true;
+                tint: Theme.quiet;
+                clicked => { Browse.remove-snapshot(index); }
+            }
         }
         if root.renaming == index: Field {
             x: 8px;
@@ -287,18 +292,34 @@ component History inherits VerticalLayout {
 }
 
 export component LeftPanel inherits Rectangle {
-    out property <length> list-y: self.absolute-position.y + 34px + (Browse.tab == 0 ? 0px : 40px);
+    out property <length> list-y: self.absolute-position.y + 57px + (Browse.tab == 1 ? 34px : 0px);
     background: Theme.panel;
     clip: true;
     VerticalLayout {
-        padding-top: 4px;
-        Tabs {
-            names: ["Library", "Presets", "History"];
-            current: Browse.tab;
-            chosen(index) => { Browse.choose-tab(index); }
+        HorizontalLayout {
+            height: 57px;
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 6px;
+            padding-bottom: 7px;
+            spacing: 2px;
+            for tab[index] in [
+                { name: "Library", icon: Icons.folder, command: "FolderPanel" },
+                { name: "Presets", icon: Icons.presets, command: "PresetPanel" },
+                { name: "Actions", icon: Icons.bolt, command: "ActionPanel" },
+                { name: "History", icon: Icons.history, command: "HistoryPanel" },
+            ]: ToolTab {
+                text: tab.name;
+                icon: tab.icon;
+                tip: Commands.tip(tab.command, Commands.version);
+                active: Browse.tab == index;
+                clicked => { Browse.choose-tab(index); }
+            }
         }
         if Browse.tab == 0: SourceList { vertical-stretch: 1; }
         if Browse.tab == 1: Presets { vertical-stretch: 1; }
-        if Browse.tab == 2: History { vertical-stretch: 1; }
+        if Browse.tab == 2: ActionsPanel { vertical-stretch: 1; }
+        if Browse.tab == 3: History { vertical-stretch: 1; }
     }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
 }

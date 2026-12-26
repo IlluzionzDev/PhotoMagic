@@ -1,6 +1,7 @@
 import { Commands, Keys, Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
 import {
-    AdjustmentSlider, Choice, CommandButton, Field, PanelTitle, Reach, SliderRow, Tabs, TextButton, Tick,
+    AdjustmentSlider, Choice, CommandButton, Field, PanelTitle, Reach, SliderRow, Switch, Tabs, TextButton, Tick, Touch,
 } from "controls.slint";
 
 export struct MaskRow { name: string, on: bool, inverted: bool }
@@ -87,17 +88,6 @@ component Hint inherits HorizontalLayout {
     padding-top: 2px;
     padding-bottom: 8px;
     Text { text: root.text; color: Theme.quiet; wrap: word-wrap; }
-}
-
-component Title inherits HorizontalLayout {
-    in property <string> text;
-    in property <string> command;
-    padding-right: 8px;
-    PanelTitle { text: root.text; horizontal-stretch: 1; }
-    VerticalLayout {
-        alignment: center;
-        CommandButton { text: "Done"; compact: true; active: true; command: root.command; }
-    }
 }
 
 component Eye inherits Rectangle {
@@ -205,10 +195,13 @@ component MaskList inherits VerticalLayout {
                 color: Theme.quiet;
                 font-size: Theme.small;
             }
-            remove := RowButton {
+            remove := TextButton {
                 x: parent.width - self.width - 8px;
                 visible: root.renaming != index && (touch.has-hover || self.hovered || Keys.walking);
-                text: "Delete";
+                icon: Icons.trash;
+                name: "Delete";
+                compact: true;
+                tint: Theme.quiet;
                 clicked => { Retouch.delete-mask(index); }
             }
             if root.renaming == index: Field {
@@ -255,10 +248,13 @@ component MaskList inherits VerticalLayout {
                     active: part.inverted;
                     clicked => { Retouch.invert-part(at); }
                 }
-                drop := RowButton {
+                drop := TextButton {
                     x: parent.width - self.width - 8px;
                     visible: over.has-hover || self.hovered || invert.hovered || Keys.walking;
-                    text: "Delete";
+                    icon: Icons.trash;
+                    name: "Delete";
+                    compact: true;
+                    tint: Theme.quiet;
                     clicked => { Retouch.delete-part(at); }
                 }
             }
@@ -282,34 +278,71 @@ component MaskList inherits VerticalLayout {
     }
 }
 
+// One kind of mask to start with.
+component NewMask inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> command;
+    in property <bool> active;
+    horizontal-stretch: 1;
+    preferred-width: 40px;
+    min-width: 40px;
+    height: 28px;
+    border-radius: Theme.corner;
+    background: active ? Theme.strong : touch.has-hover ? Theme.chosen : Theme.hover;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { Commands.run(root.command); }
+    Icon {
+        x: 8px;
+        path: root.icon;
+        size: 14px;
+        colour: root.active ? Theme.accent : touch.has-hover ? Theme.bright : Theme.quiet;
+    }
+    Text {
+        x: 27px;
+        width: parent.width - 29px;
+        text: root.text;
+        font-size: Theme.small;
+        overflow: elide;
+        color: root.active || touch.has-hover ? Theme.bright : Theme.text;
+    }
+    touch := Touch { tip: Commands.tip(root.command, Commands.version); clicked => { Commands.run(root.command); } }
+    Reach { used => { Commands.run(root.command); } }
+}
+
+component NewMasks inherits HorizontalLayout {
+    padding-left: 10px;
+    padding-right: 10px;
+    padding-bottom: 4px;
+    spacing: 4px;
+}
+
 export component MaskPanel inherits VerticalLayout {
     alignment: start;
-    Title { text: "Masks"; command: "Masks"; }
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-bottom: 2px;
-        spacing: 2px;
-        alignment: space-between;
-        CommandButton { text: "Subject"; compact: true; command: "SubjectMask"; }
-        CommandButton { text: "Background"; compact: true; command: "BackgroundMask"; }
-        CommandButton { text: "Sky"; compact: true; command: "SkyMask"; }
-        CommandButton { text: "People"; compact: true; command: "PeopleMask"; }
-        CommandButton { text: "Object"; compact: true; active: Retouch.making == 9; command: "ObjectMask"; }
+    PanelTitle { text: "Find in the photo"; }
+    NewMasks {
+        NewMask { text: "Subject"; icon: Icons.subject; command: "SubjectMask"; }
+        NewMask { text: "Sky"; icon: Icons.sky; command: "SkyMask"; }
+        NewMask { text: "People"; icon: Icons.people; command: "PeopleMask"; }
     }
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-bottom: 6px;
-        spacing: 2px;
-        alignment: space-between;
-        CommandButton { text: "Brush"; compact: true; active: Retouch.making == 0; command: "BrushMask"; }
-        CommandButton { text: "Linear"; compact: true; active: Retouch.making == 1; command: "LinearMask"; }
-        CommandButton { text: "Radial"; compact: true; active: Retouch.making == 2; command: "RadialMask"; }
-        CommandButton { text: "Light"; compact: true; active: Retouch.making == 3; command: "LuminanceMask"; }
-        CommandButton { text: "Colour"; compact: true; active: Retouch.making == 4; command: "ColourMask"; }
-        CommandButton { text: "Depth"; compact: true; command: "DepthMask"; }
+    NewMasks {
+        NewMask { text: "Backdrop"; icon: Icons.background; command: "BackgroundMask"; }
+        NewMask { text: "Object"; icon: Icons.target; active: Retouch.making == 9; command: "ObjectMask"; }
+        NewMask { text: "Depth"; icon: Icons.blur; command: "DepthMask"; }
     }
+    PanelTitle { text: "Draw or pick"; }
+    NewMasks {
+        NewMask { text: "Brush"; icon: Icons.brush; active: Retouch.making == 0; command: "BrushMask"; }
+        NewMask { text: "Linear"; icon: Icons.linear; active: Retouch.making == 1; command: "LinearMask"; }
+        NewMask { text: "Radial"; icon: Icons.radial; active: Retouch.making == 2; command: "RadialMask"; }
+    }
+    NewMasks {
+        NewMask { text: "Light"; icon: Icons.light; active: Retouch.making == 3; command: "LuminanceMask"; }
+        NewMask { text: "Colour"; icon: Icons.picker; active: Retouch.making == 4; command: "ColourMask"; }
+        Rectangle { horizontal-stretch: 1; preferred-width: 40px; min-width: 40px; }
+    }
+    if Retouch.masks.length > 0: PanelTitle { text: "Masks"; }
     if Retouch.finding != "": Hint { text: Retouch.finding + "…"; }
     if Retouch.hint != "" && Retouch.finding == "": Hint { text: Retouch.hint; }
     MaskList { }
@@ -372,7 +405,7 @@ export component MaskPanel inherits VerticalLayout {
     if Retouch.mask >= 0: VerticalLayout {
         Rectangle {
             height: 34px;
-            Rectangle { y: 0px; height: 1px; background: Theme.sunken; }
+            Rectangle { y: 0px; height: 1px; background: Theme.line; }
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 8px;
@@ -403,7 +436,7 @@ export component MaskPanel inherits VerticalLayout {
 
 export component HealPanel inherits VerticalLayout {
     alignment: start;
-    Title { text: "Retouching"; command: "Heal"; }
+    padding-top: 4px;
     Tabs {
         names: ["Heal", "Clone", "Remove", "Red eye"];
         current: Retouch.kind;
@@ -438,12 +471,17 @@ export component HealPanel inherits VerticalLayout {
             clicked => { Retouch.delete-spots(); }
         }
     }
-    Rectangle { height: 1px; background: Theme.sunken; }
+    Rectangle { height: 1px; background: Theme.line; }
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
         padding-top: 4px;
-        Tick { text: "Show dust"; on: Retouch.dust; toggled => { Commands.run("ShowDust"); } }
+        Switch {
+            horizontal-stretch: 1;
+            text: "Show dust";
+            on: Retouch.dust;
+            toggled => { Commands.run("ShowDust"); }
+        }
     }
     if Retouch.dust: AdjustmentSlider { data: Retouch.dust-row; }
 }

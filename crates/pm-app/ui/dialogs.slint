@@ -1,14 +1,25 @@
-import { ListView, ScrollView, Slider } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Keys, Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
 import { ExportDialog } from "export.slint";
 import { LightroomDialog } from "lightroom.slint";
 import { CullingDialog } from "culling.slint";
 import { MergeDialog } from "merge.slint";
 import { AboutDialog, HelpDialog, WelcomeDialog } from "help.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
-import { DialogChoice as Choice, DialogField as Field, DialogButton as TextButton, DialogTick as Tick, Reach } from "controls.slint";
+import { NoiseDialog, WorkflowDialog } from "workflow.slint";
+import {
+    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogTick as Tick, KeyCap, Reach,
+    Sheet, SheetTitle,
+} from "controls.slint";
 
-export struct ItemRow { label: string, hint: string }
+export struct ItemRow {
+    icon: string,
+    label: string,
+    // What kind of thing it is, or which menu it is in.
+    hint: string,
+    keys: string,
+}
 export struct ShortcutRow {
     id: string,
     label: string,
@@ -24,7 +35,7 @@ export struct GroupRow { label: string, on: bool }
 export enum Dialog {
     none, palette, shortcuts, groups, rename, report, export, collection, rules, keywords, keyword, rejected,
     settings, merge, lightroom, get-model, models, culling,
-    problem, help, welcome, about,
+    problem, help, welcome, about, noise, workflow,
 }
 
 // A rule of a smart collection.
@@ -116,6 +127,7 @@ export global Dialogs {
 
     in property <bool> sidecars;
     in property <bool> auto-advance;
+    in property <bool> speed-edit;
     in property <[string]> cache-sizes;
     in property <int> cache-size;
     in property <[string]> interface-sizes;
@@ -127,46 +139,32 @@ export global Dialogs {
     callback toggle-updates;
     callback toggle-sidecars;
     callback toggle-auto-advance;
+    callback toggle-speed-edit;
     callback set-cache-size(int);
     callback back-up;
     callback show-catalog;
 }
 
-component Card inherits Rectangle {
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
-    @children
-}
-
-component Title inherits Text {
-    color: Theme.bright;
-    font-size: 14px;
-    font-weight: 600;
-}
-
-component Palette inherits Card {
-    width: 460px;
-    height: 380px;
+component Palette inherits Sheet {
+    width: 600px;
+    height: 440px;
     private property <int> at: Dialogs.item;
+    private property <length> line: 34px;
     changed at => {
         // Keep the chosen line in view.
-        if (self.at * 28px < -list.content-y) {
-            list.content-y = self.at * -28px;
-        } else if ((self.at + 1) * 28px > list.visible-height - list.content-y) {
-            list.content-y = list.visible-height - (self.at + 1) * 28px;
+        if (self.at * self.line < -list.content-y) {
+            list.content-y = self.at * -self.line;
+        } else if ((self.at + 1) * self.line > list.visible-height - list.content-y) {
+            list.content-y = list.visible-height - (self.at + 1) * self.line;
         }
     }
     VerticalLayout {
         padding: 10px;
         spacing: 8px;
         Field {
-            placeholder: "Search";
+            height: 38px;
+            icon: Icons.search;
+            placeholder: "Search actions, workflows, presets, sliders and collections";
             focus-at-start: true;
             edited(text) => { Dialogs.search-items(text); }
             accepted => { Dialogs.choose-item(Dialogs.item); }
@@ -174,40 +172,64 @@ component Palette inherits Card {
         list := ListView {
             vertical-stretch: 1;
             for item[index] in Dialogs.items: Rectangle {
-                height: 28px;
-                border-radius: 4px;
-                background: index == Dialogs.item ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                private property <bool> chosen: index == Dialogs.item;
+                height: root.line;
+                border-radius: Theme.corner;
+                background: chosen ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
                 accessible-role: list-item;
                 accessible-label: item.label;
+                Icon {
+                    x: 12px;
+                    path: item.icon;
+                    colour: chosen ? Theme.accent : Theme.quiet;
+                }
                 Text {
-                    x: 10px;
-                    width: parent.width - hint.width - 32px;
+                    x: 40px;
+                    width: parent.width - self.x - hint.width - keys.width - 36px;
                     text: item.label;
                     overflow: elide;
-                    color: index == Dialogs.item ? Theme.bright : Theme.text;
+                    color: chosen ? Theme.bright : Theme.text;
                 }
                 hint := Text {
-                    x: parent.width - self.width - 12px;
-                    width: min(self.preferred-width, 200px);
+                    x: parent.width - self.width - keys.width - (item.keys != "" ? 20px : 12px);
+                    width: min(self.preferred-width, 220px);
                     text: item.hint;
                     overflow: elide;
                     color: Theme.quiet;
                     font-size: Theme.small;
                 }
+                keys := KeyCap {
+                    x: parent.width - self.width - 12px;
+                    width: item.keys == "" ? 0px : self.preferred;
+                    visible: item.keys != "";
+                    text: item.keys;
+                }
                 touch := TouchArea { clicked => { Dialogs.choose-item(index); } }
             }
         }
         if Dialogs.items.length == 0: Text { text: "Nothing matches that."; color: Theme.quiet; }
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 6px;
+            for hint in [{ key: "↑ ↓", does: "choose" }, { key: "Return", does: "do it" }, { key: "Esc", does: "close" }]:
+                HorizontalLayout {
+                spacing: 6px;
+                padding-right: 10px;
+                KeyCap { text: hint.key; }
+                Text { text: hint.does; color: Theme.quiet; font-size: Theme.small; vertical-alignment: center; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
     }
 }
 
-component Shortcuts inherits Card {
+component Shortcuts inherits Sheet {
     width: 560px;
     height: 520px;
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: "Keyboard shortcuts"; }
+        SheetTitle { text: "Keyboard shortcuts"; }
         Field {
             placeholder: "Search by name or key";
             focus-at-start: true;
@@ -242,13 +264,17 @@ component Shortcuts inherits Card {
                         overflow: elide;
                         color: Theme.text;
                     }
-                    Text {
-                        x: 286px;
-                        text: row.waiting ? "Press keys…" : row.keys;
-                        color: row.waiting ? Theme.bright : Theme.quiet;
+                    if row.waiting: Text {
+                        x: parent.width - self.width - 12px;
+                        text: "Press keys…";
+                        color: Theme.accent;
+                    }
+                    if !row.waiting && row.keys != "": KeyCap {
+                        x: parent.width - self.width - 12px;
+                        text: row.keys;
                     }
                     HorizontalLayout {
-                        x: parent.width - self.width - 6px;
+                        x: parent.width - self.width - (row.keys == "" && !row.waiting ? 8px : 132px);
                         width: self.preferred-width;
                         y: 3px;
                         height: 22px;
@@ -286,15 +312,15 @@ component Shortcuts inherits Card {
     }
 }
 
-component Groups inherits Card {
+component Groups inherits Sheet {
     private property <string> name;
     private property <string> group: "My presets";
     width: 400px;
     height: content.preferred-height;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: Dialogs.groups-title; }
+        SheetTitle { text: Dialogs.groups-title; }
         if Dialogs.names-preset: VerticalLayout {
             spacing: 6px;
             Field {
@@ -355,15 +381,15 @@ component Groups inherits Card {
     }
 }
 
-component Rename inherits Card {
+component Rename inherits Sheet {
     width: 340px;
     height: content.preferred-height;
     private property <string> name: Dialogs.preset-name;
     private property <string> group: Dialogs.preset-group;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: "Rename or move preset"; }
+        SheetTitle { text: "Rename or move preset"; }
         Field {
             text: Dialogs.preset-name;
             placeholder: "Name";
@@ -390,13 +416,13 @@ component Rename inherits Card {
     }
 }
 
-component Report inherits Card {
+component Report inherits Sheet {
     width: 480px;
     height: 380px;
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: Dialogs.report-title; }
+        SheetTitle { text: Dialogs.report-title; }
         ListView {
             vertical-stretch: 1;
             for line in Dialogs.report: HorizontalLayout {
@@ -413,13 +439,13 @@ component Report inherits Card {
     }
 }
 
-component Problem inherits Card {
+component Problem inherits Sheet {
     width: 560px;
     height: 440px;
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: "Report a problem"; }
+        SheetTitle { text: "Report a problem"; }
         Text {
             text: "Nothing is sent by itself. Copy this, add what you did just before, and pass it on to whoever looks after your copy of PhotoMagic.";
             color: Theme.text;
@@ -459,14 +485,14 @@ component Problem inherits Card {
     }
 }
 
-component CollectionName inherits Card {
+component CollectionName inherits Sheet {
     width: 340px;
     height: content.preferred-height;
     private property <string> name: Dialogs.collection-name;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: Dialogs.collection-title; }
+        SheetTitle { text: Dialogs.collection-title; }
         Field {
             text: Dialogs.collection-name;
             placeholder: "Name";
@@ -488,14 +514,14 @@ component CollectionName inherits Card {
     }
 }
 
-component RuleList inherits Card {
+component RuleList inherits Sheet {
     width: 560px;
     height: content.preferred-height;
     private property <string> name: Dialogs.collection-name;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: Dialogs.collection-title; }
+        SheetTitle { text: Dialogs.collection-title; }
         Field {
             text: Dialogs.collection-name;
             placeholder: "Name";
@@ -540,14 +566,16 @@ component RuleList inherits Card {
                 edited(text) => { Dialogs.set-rule-value(i, text); }
             }
             TextButton {
-                text: "Remove";
+                icon: Icons.trash;
+                name: "Remove this rule";
+                tint: Theme.quiet;
                 enabled: Dialogs.rules.length > 1;
                 clicked => { Dialogs.remove-rule(i); }
             }
         }
         HorizontalLayout {
             spacing: 4px;
-            TextButton { text: "Add a rule"; active: true; clicked => { Dialogs.add-rule(); } }
+            TextButton { icon: Icons.plus; text: "Add a rule"; active: true; clicked => { Dialogs.add-rule(); } }
             Text {
                 horizontal-stretch: 1;
                 text: Dialogs.rules-found;
@@ -561,13 +589,13 @@ component RuleList inherits Card {
     }
 }
 
-component Keywords inherits Card {
+component Keywords inherits Sheet {
     width: 380px;
     height: 330px;
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 8px;
-        Title { text: "Add keywords"; }
+        SheetTitle { text: "Add keywords"; }
         entry := Field {
             placeholder: "Birds, Wellington > New Zealand";
             focus-at-start: true;
@@ -596,15 +624,15 @@ component Keywords inherits Card {
     }
 }
 
-component KeywordEditor inherits Card {
+component KeywordEditor inherits Sheet {
     width: 380px;
     height: content.preferred-height;
     private property <string> name: Dialogs.keyword-name;
     private property <string> synonyms: Dialogs.keyword-synonyms;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 10px;
-        Title { text: "Keyword"; }
+        SheetTitle { text: "Keyword"; }
         Field {
             text: Dialogs.keyword-name;
             placeholder: "Name";
@@ -637,13 +665,13 @@ component KeywordEditor inherits Card {
     }
 }
 
-component Rejected inherits Card {
+component Rejected inherits Sheet {
     width: 430px;
     height: content.preferred-height;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Title {
+        SheetTitle {
             text: Dialogs.rejected-count == 1 ? "Remove 1 rejected photo?"
                 : "Remove " + Dialogs.rejected-count + " rejected photos?";
         }
@@ -662,13 +690,13 @@ component Rejected inherits Card {
     }
 }
 
-component Settings inherits Card {
+component Settings inherits Sheet {
     width: 460px;
     height: content.preferred-height;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Title { text: "Settings"; }
+        SheetTitle { text: "Settings"; }
         Tick {
             text: "Keep XMP files next to photos up to date";
             on: Dialogs.sidecars;
@@ -683,6 +711,16 @@ component Settings inherits Card {
             text: "Go to the next photo after rating, flagging or labelling";
             on: Dialogs.auto-advance;
             toggled => { Dialogs.toggle-auto-advance(); }
+        }
+        Tick {
+            text: "Hold a number key to change a slider in Develop";
+            on: Dialogs.speed-edit;
+            toggled => { Dialogs.toggle-speed-edit(); }
+        }
+        Text {
+            text: "Scroll or drag over the photo while you hold it. 1 to 6 are Exposure to Blacks, 7 Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.";
+            color: Theme.quiet;
+            wrap: word-wrap;
         }
         if Dialogs.has-page: Tick {
             text: "Look for a new version once a week";
@@ -730,7 +768,7 @@ component Settings inherits Card {
 }
 
 export component DialogLayer inherits Rectangle {
-    background: #00000050;
+    background: #00000070;
     // Clicking beside a dialog closes it.
     TouchArea {
         clicked => { Dialogs.close(); }
@@ -757,4 +795,6 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.help: HelpDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.welcome: WelcomeDialog { }
     if Dialogs.current == Dialog.about: AboutDialog { room: root.height - 40px; }
+    if Dialogs.current == Dialog.noise: NoiseDialog { }
+    if Dialogs.current == Dialog.workflow: WorkflowDialog { room: root.height - 40px; }
 }

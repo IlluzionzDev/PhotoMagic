@@ -265,7 +265,7 @@ pub struct RowState {
 #[derive(Clone, Debug)]
 pub(super) struct Grabbed {
     pub row: Row,
-    position: f32,
+    pub position: f32,
     crop: Crop,
 }
 

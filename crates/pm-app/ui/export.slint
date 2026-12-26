@@ -1,6 +1,10 @@
-import { ScrollView, Slider } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogChoice as Choice, DialogField as Field, DialogButton as TextButton, DialogTick as Tick, Reach } from "controls.slint";
+import { Icons } from "icons.slint";
+import {
+    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogLevel, DialogTick as Tick, Reach, Sheet,
+    SheetTitle,
+} from "controls.slint";
 
 // Everything in the form that is typed, ticked or chosen.
 export struct ExportForm {
@@ -80,8 +84,7 @@ export global Exporting {
 }
 
 component Heading inherits Text {
-    color: Theme.quiet;
-    font-size: Theme.small;
+    color: Theme.bright;
     font-weight: 600;
 }
 
@@ -103,15 +106,19 @@ component Level inherits HorizontalLayout {
     in property <float> maximum: 100;
     in property <string> unit;
     spacing: 8px;
-    Slider { horizontal-stretch: 1; minimum: root.minimum; maximum: root.maximum; value <=> root.value; }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        DialogLevel { minimum: root.minimum; maximum: root.maximum; value <=> root.value; }
+    }
     Text { text: round(root.value) + root.unit; width: 36px; vertical-alignment: center; color: Theme.text; }
 }
 
 component Presets inherits VerticalLayout {
     private property <bool> naming;
-    width: 190px;
-    spacing: 4px;
-    Heading { text: "PRESETS"; }
+    width: 200px;
+    spacing: 6px;
+    Heading { text: "Presets"; }
     Text {
         text: "Click one to load it. Tick several to make all of those files at once.";
         color: Theme.quiet;
@@ -124,8 +131,8 @@ component Presets inherits VerticalLayout {
         VerticalLayout {
             alignment: start;
             for preset[index] in Exporting.presets: Rectangle {
-                height: 26px;
-                border-radius: 4px;
+                height: 28px;
+                border-radius: Theme.corner;
                 background: preset.chosen ? Theme.chosen : row.has-hover ? Theme.hover : transparent;
                 row := TouchArea { clicked => { Exporting.choose-preset(index); } }
                 Reach { in-dialog: true; x: 26px; width: parent.width - 26px; used => { Exporting.choose-preset(index); } }
@@ -168,7 +175,7 @@ component Form inherits VerticalLayout {
     padding-right: 14px;
     spacing: 9px;
 
-    Heading { text: "WHERE"; }
+    Heading { text: "Where"; }
     Line {
         name: "Folder";
         Text {
@@ -224,7 +231,7 @@ component Form inherits VerticalLayout {
     }
 
     Rule { }
-    Heading { text: "FILE"; }
+    Heading { text: "File"; }
     Line {
         name: "Format";
         Choice {
@@ -286,7 +293,7 @@ component Form inherits VerticalLayout {
     }
 
     if Exporting.is-drawn: Rule { }
-    if Exporting.is-drawn: Heading { text: "SIZE"; }
+    if Exporting.is-drawn: Heading { text: "Size"; }
     if Exporting.is-drawn: Line {
         name: "Size";
         Choice {
@@ -338,7 +345,7 @@ component Form inherits VerticalLayout {
     }
 
     if Exporting.is-drawn: Rule { }
-    if Exporting.is-drawn: Heading { text: "WATERMARK"; }
+    if Exporting.is-drawn: Heading { text: "Watermark"; }
     if Exporting.is-drawn: Line {
         name: "Watermark";
         Choice {
@@ -394,7 +401,7 @@ component Form inherits VerticalLayout {
     }
 
     Rule { }
-    Heading { text: "DETAILS"; }
+    Heading { text: "Details"; }
     Line {
         name: "Include";
         Choice {
@@ -422,24 +429,16 @@ component Form inherits VerticalLayout {
     }
 }
 
-export component ExportDialog inherits Rectangle {
+export component ExportDialog inherits Sheet {
     in property <length> room;
     private property <ExportForm> now: Exporting.form;
     changed now => { Exporting.changed(); }
-    width: 700px;
-    height: min(640px, root.room);
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
+    width: 740px;
+    height: min(660px, root.room);
     VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text { text: "Export"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+        SheetTitle { text: "Export"; }
         HorizontalLayout {
             vertical-stretch: 1;
             spacing: 18px;
@@ -470,16 +469,17 @@ export component ExportDialog inherits Rectangle {
                 clicked => { Exporting.export(2); }
             }
             if Exporting.selected-count > 1: TextButton {
-                text: Exporting.selected-count + " selected";
+                text: "This photo";
                 active: true;
                 enabled: !Exporting.has-problem;
-                clicked => { Exporting.export(1); }
+                clicked => { Exporting.export(0); }
             }
+            // What is selected is what is most likely meant.
             TextButton {
-                text: "This photo";
+                text: Exporting.selected-count > 1 ? "Export " + Exporting.selected-count + " selected" : "Export this photo";
                 primary: true;
                 enabled: !Exporting.has-problem;
-                clicked => { Exporting.export(0); }
+                clicked => { Exporting.export(Exporting.selected-count > 1 ? 1 : 0); }
             }
         }
     }

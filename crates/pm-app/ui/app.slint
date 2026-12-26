@@ -1,11 +1,18 @@
-import { Palette, Slider } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 import { Commands, Keys, Theme, Tip } from "theme.slint";
-import { Choice, CommandButton, CropFrame, Frame, Handle, Rows, SliderRow, TextButton } from "controls.slint";
+import { Icon, Icons } from "icons.slint";
+import {
+    Choice, CommandButton, CropFrame, Frame, Gap, Handle, KeyCap, LevelSlider, ProgressLine, Reach, Rows, SliderRow,
+    TextButton, Touch,
+} from "controls.slint";
 import { Adjust, RightPanel, SectionRow, Swatch } from "right.slint";
 import { Browse, LeftPanel, PresetRow, StepRow } from "left.slint";
 import {
-    Column, Details, Fact, FilterBar, Filters, Importing, RowKind, SourceRow, Sources, Tag, ValueRow,
+    Column, Details, Fact, FilterBar, Filters, Importing, MarkRow, RowKind, SourceRow, Sources, Tag, ValueRow,
 } from "library.slint";
+import {
+    ActivityPanel, Flow, JobRow, SelectionBar, StepForm, StepKind, WorkflowRow,
+} from "workflow.slint";
 import { Exporting, ExportForm, ExportPresetRow } from "export.slint";
 import { RootRow, TakingOver } from "lightroom.slint";
 import { Merging } from "merge.slint";
@@ -17,9 +24,11 @@ import { Knob, MaskRow, PartRow, PhotoMarks, Retouch } from "retouch.slint";
 import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow } from "dialogs.slint";
 
 export {
-    Adjust, AiModels, AiRow, Browse, Column, Commands, Culling, Details, Dialog, Dialogs, Exporting, ExportForm, ExportPresetRow, Fact, Filters, Frame, GroupRow, Handle, Helping, HelpLine,
-    Importing, ItemRow, Keys, Merging, Proofing, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow,
-    RootRow, SectionRow, ShortcutRow, SliderRow, SourceRow, Sources, StepRow, Swatch, Tag, TakingOver, Theme, ValueRow,
+    Adjust, AiModels, AiRow, Browse, Column, Commands, Culling, Details, Dialog, Dialogs, Exporting, ExportForm,
+    ExportPresetRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
+    Keys, Merging, Proofing, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow, RootRow, SectionRow,
+    ShortcutRow, SliderRow, SourceRow, Sources, StepForm, StepKind, StepRow, Swatch, Tag, TakingOver, Theme, ValueRow,
+    WorkflowRow,
 }
 
 // The name under a picture to choose from.
@@ -28,6 +37,9 @@ export struct TileLabel { name: string, x: length, y: length, width: length }
 // The middle of the window. The engine draws the photo underneath.
 export global Stage {
     in property <string> message;
+    // Why there is nothing to see: an empty library, nothing chosen to import, or a filter.
+    // 0 if it is something else.
+    in property <int> empty;
     in property <bool> is-over-photo;
     in property <int> pointer;
     in property <bool> cropping;
@@ -41,6 +53,8 @@ export global Stage {
     in property <length> right-from;
     // What the photo is, on top of it.
     in property <string> info;
+    // The slider that a number key is being held for. No name if there is none.
+    in property <SliderRow> speed;
 
     // The row of small pictures.
     callback strip-clicked(length);
@@ -58,11 +72,87 @@ export global Stage {
 component PictureName inherits Rectangle {
     in property <string> text;
     y: 10px;
-    width: label.preferred-width + 16px;
-    height: 22px;
-    border-radius: 4px;
+    width: label.preferred-width + 18px;
+    height: 24px;
+    border-radius: Theme.corner;
     background: #000000a0;
     label := Text { text: root.text; color: #e0e0e0; font-size: Theme.small; }
+}
+
+// The slider that is being changed with a number key, as it may not be on show.
+component SpeedHint inherits Rectangle {
+    width: 260px;
+    height: 54px;
+    border-radius: Theme.round;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000090;
+    private property <length> track: self.width - 32px;
+    Text { x: 16px; y: 11px; text: Stage.speed.label; color: Theme.text; font-weight: 600; }
+    Text { x: parent.width - self.width - 16px; y: 11px; text: Stage.speed.text; color: Theme.bright; font-weight: 600; }
+    Rectangle { x: 16px; y: 37px; width: root.track; height: 3px; border-radius: 1.5px; background: Theme.track; }
+    Rectangle {
+        x: 16px + min(Stage.speed.origin, Stage.speed.position) * root.track;
+        y: 37px;
+        width: abs(Stage.speed.position - Stage.speed.origin) * root.track;
+        height: 3px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: 16px + Stage.speed.position * root.track - 5px;
+        y: 33.5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.knob;
+    }
+}
+
+// What to do when there are no photos yet.
+component EmptyState inherits VerticalLayout {
+    spacing: 14px;
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            width: 72px;
+            height: 72px;
+            border-radius: 36px;
+            background: Theme.panel;
+            Icon {
+                path: Stage.empty == 1 ? Icons.photos : Stage.empty == 2 ? Icons.import : Icons.rules;
+                size: 32px;
+                thickness: 1.2px;
+                colour: Theme.quiet;
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 5px;
+        Text {
+            text: Stage.empty == 1 ? "No photos yet" : Stage.empty == 2 ? "What do you want to import?" : "Nothing to show";
+            color: Theme.bright;
+            font-size: 17px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text { text: Stage.message; color: Theme.quiet; wrap: word-wrap; horizontal-alignment: center; }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        if Stage.empty == 1: CommandButton { icon: Icons.folder; text: "Open a folder…"; primary: true; command: "OpenFolder"; }
+        if Stage.empty == 1: CommandButton { icon: Icons.import; text: "Import…"; active: true; command: "Import"; }
+        if Stage.empty == 2: TextButton {
+            icon: Icons.folder;
+            text: "Choose…";
+            primary: true;
+            clicked => { Importing.choose-folder(0); }
+        }
+        if Stage.empty == 3: TextButton { text: "Clear the filter"; active: true; clicked => { Filters.clear(); } }
+    }
 }
 
 component PhotoArea inherits Rectangle {
@@ -95,11 +185,12 @@ component PhotoArea inherits Rectangle {
         y: parent.height - self.height - 10px;
         width: info.preferred-width + 18px;
         height: info.preferred-height + 12px;
-        border-radius: 4px;
+        border-radius: Theme.corner;
         background: #000000a0;
         info := Text { text: Stage.info; color: #e8e8e8; font-size: Theme.body; }
     }
     if Stage.right-name != "": PictureName { x: Stage.right-from + 10px; text: Stage.right-name; }
+    if Stage.speed.label != "": SpeedHint { y: 22px; }
     touch := TouchArea {
         mouse-cursor: Stage.pointer == 1 ? MouseCursor.crosshair
             : Stage.pointer == 2 ? MouseCursor.grab
@@ -129,7 +220,8 @@ component PhotoArea inherits Rectangle {
             accept
         }
     }
-    if Stage.message != "": Rectangle {
+    if Stage.empty > 0: EmptyState { width: min(parent.width - 40px, 380px); height: self.preferred-height; }
+    if Stage.empty == 0 && Stage.message != "": Rectangle {
         width: min(parent.width * 80%, words.preferred-width + 32px);
         height: words.preferred-height + 20px;
         border-radius: 6px;
@@ -142,6 +234,153 @@ component PhotoArea inherits Rectangle {
             font-size: 14px;
             wrap: word-wrap;
             horizontal-alignment: center;
+        }
+    }
+}
+
+// One of the screens, at the top on the left.
+component ScreenButton inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> command;
+    in property <bool> active;
+    private property <brush> ink: root.active || touch.has-hover ? Theme.bright : Theme.quiet;
+    width: label.preferred-width + 42px;
+    height: 26px;
+    border-radius: 5px;
+    background: root.active ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.active;
+    accessible-action-default => { Commands.run(root.command); }
+    Icon { x: 10px; path: root.icon; size: 15px; colour: root.active ? Theme.accent : root.ink; }
+    label := Text { x: 31px; text: root.text; color: root.ink; }
+    touch := Touch {
+        tip: Commands.tip(root.command, Commands.version);
+        clicked => { Commands.run(root.command); }
+    }
+    Reach { ring-radius: 5px; used => { Commands.run(root.command); } }
+}
+
+// Finds anything by name.
+component SearchPill inherits Rectangle {
+    private property <bool> roomy: self.width > 150px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.edge : Theme.line;
+    background: touch.has-hover ? Theme.hover : Theme.sunken;
+    accessible-role: button;
+    accessible-label: "Find a command";
+    accessible-action-default => { Commands.run("Palette"); }
+    Icon {
+        x: root.roomy ? 11px : (parent.width - self.width) / 2;
+        path: Icons.search;
+        size: 13px;
+        colour: touch.has-hover ? Theme.bright : Theme.quiet;
+    }
+    if root.roomy: Text {
+        x: 32px;
+        width: parent.width - self.x - (keys.visible ? keys.width + 16px : 10px);
+        text: root.width > 260px ? "Search actions, presets and sliders" : "Search";
+        overflow: elide;
+        color: Theme.quiet;
+    }
+    keys := KeyCap {
+        x: parent.width - self.width - 6px;
+        visible: root.roomy && self.text != "";
+        text: Commands.keys("Palette", Commands.version);
+    }
+    touch := Touch { tip: root.roomy ? "" : Commands.tip("Palette", Commands.version); clicked => { Commands.run("Palette"); } }
+    Reach { ring-radius: 14px; used => { Commands.run("Palette"); } }
+}
+
+// Says what is going on, and opens the list of it.
+component ActivityButton inherits Rectangle {
+    private property <bool> busy: Flow.going > 0;
+    width: busy ? words.x + words.width + 12px : 30px;
+    height: 28px;
+    border-radius: Theme.corner;
+    clip: true;
+    background: Flow.is-open ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Activity";
+    accessible-action-default => { Flow.toggle-activity(); }
+    Icon {
+        x: 7px;
+        path: Icons.activity;
+        colour: root.busy ? Theme.accent : Flow.is-open || touch.has-hover ? Theme.bright : Theme.text;
+    }
+    words := Text {
+        x: 29px;
+        width: min(self.preferred-width, 130px);
+        visible: root.busy;
+        text: Flow.summary;
+        overflow: elide;
+        color: Theme.text;
+    }
+    if root.busy: ProgressLine {
+        x: 8px;
+        y: parent.height - 4px;
+        width: parent.width - 16px;
+        height: 2px;
+        share: Flow.share;
+    }
+    touch := Touch { tip: "Exports, imports and bulk edits"; clicked => { Flow.toggle-activity(); } }
+    Reach { used => { Flow.toggle-activity(); } }
+}
+
+// A short message, over the photos.
+component Toast inherits Rectangle {
+    in property <length> room;
+    in property <string> text;
+    in property <bool> is-problem;
+    in property <string> offer;
+    callback taken;
+    callback dismissed;
+    private property <length> others: 40px + buttons.preferred-width + 8px;
+    width: min(root.room, words.preferred-width + root.others);
+    height: max(38px, words.preferred-height + 18px);
+    border-radius: Theme.round;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000090;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    TouchArea { }
+    Icon {
+        x: 13px;
+        path: root.is-problem ? Icons.warning : Icons.info;
+        colour: root.is-problem ? Theme.problem : Theme.quiet;
+    }
+    words := Text {
+        x: 38px;
+        width: root.width - root.others;
+        text: root.text;
+        color: root.is-problem ? Theme.problem : Theme.bright;
+        wrap: word-wrap;
+    }
+    buttons := HorizontalLayout {
+        x: parent.width - self.width - 6px;
+        width: self.preferred-width;
+        height: 24px;
+        padding-left: 8px;
+        spacing: 2px;
+        if root.offer != "": TextButton {
+            text: root.offer;
+            compact: true;
+            active: true;
+            clicked => { root.taken(); }
+        }
+        TextButton {
+            icon: Icons.cross;
+            name: "Close";
+            compact: true;
+            tint: Theme.quiet;
+            clicked => { root.dismissed(); }
         }
     }
 }
@@ -159,19 +398,16 @@ export component App inherits Window {
     forward-focus: keys;
 
     in property <string> photo-name;
+    // Such as "12 of 164".
+    in property <string> photo-place;
     in property <bool> can-edit;
     // Grid, one photo, compare, survey, develop or import.
     in property <int> screen;
     in property <bool> filter-bar;
     in property <bool> filmstrip;
-    in property <string> activity;
-    // From 0 to 1.
-    in property <float> activity-share;
-    callback activity-clicked;
+    // Before, or before and after side by side.
+    in property <int> comparing;
     in property <bool> proofing;
-    in property <bool> can-pause;
-    in property <bool> is-paused;
-    callback pause-clicked;
     in property <bool> side-panels: true;
     in property <bool> bars: true;
     in property <length> titlebar-inset: 12px;
@@ -183,6 +419,7 @@ export component App inherits Window {
     in property <string> status-button;
     in property <string> timing;
     callback status-clicked;
+    callback status-dismissed;
     callback move-window;
 
     out property <length> photo-x: middle.absolute-position.x;
@@ -202,6 +439,7 @@ export component App inherits Window {
 
     private property <bool> light: Theme.light;
     changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    private property <bool> shows-photo: root.screen == 1 || root.screen == 2 || root.screen == 4;
 
     public function focus-photo() { if (!Keys.staying) { keys.focus(); } }
     public function find() { filters.find(); }
@@ -216,8 +454,8 @@ export component App inherits Window {
         key-released(event) => { Keys.released(event.text); reject }
 
         VerticalLayout {
-            Rectangle {
-                height: root.bars ? 40px : 0px;
+            top-bar := Rectangle {
+                height: root.bars ? 44px : 0px;
                 visible: root.bars;
                 background: Theme.panel;
                 TouchArea {
@@ -225,56 +463,62 @@ export component App inherits Window {
                         if (event.kind == PointerEventKind.down) { root.move-window(); }
                     }
                 }
-                HorizontalLayout {
-                    padding-left: root.titlebar-inset;
-                    padding-right: 12px;
-                    screens := VerticalLayout {
-                        alignment: center;
-                        screen-row := HorizontalLayout {
-                            alignment: start;
-                            spacing: 4px;
-                            CommandButton { text: "Grid"; active: root.screen == 0; command: "Library"; }
-                            CommandButton { text: "Photo"; active: root.screen == 1; command: "Loupe"; }
-                            CommandButton { text: "Compare"; active: root.screen == 2; command: "CompareTwo"; }
-                            CommandButton { text: "Survey"; active: root.screen == 3; command: "Survey"; }
-                            CommandButton { text: "Develop"; active: root.screen == 4; command: "Develop"; }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        file-row := HorizontalLayout {
-                            alignment: end;
-                            spacing: 4px;
-                            CommandButton { text: "Import…"; active: root.screen == 5; command: "Import"; }
-                            CommandButton { text: "Commands…"; command: "Palette"; }
-                            CommandButton { text: "Export…"; enabled: root.photo-name != ""; command: "Export"; }
-                        }
-                    }
+                screens := HorizontalLayout {
+                    x: root.titlebar-inset;
+                    y: 9px;
+                    width: self.preferred-width;
+                    height: 26px;
+                    spacing: 2px;
+                    ScreenButton { text: "Grid"; icon: Icons.grid; active: root.screen == 0; command: "Library"; }
+                    ScreenButton { text: "Photo"; icon: Icons.photo; active: root.screen == 1; command: "Loupe"; }
+                    ScreenButton { text: "Compare"; icon: Icons.compare; active: root.screen == 2; command: "CompareTwo"; }
+                    ScreenButton { text: "Survey"; icon: Icons.survey; active: root.screen == 3; command: "Survey"; }
+                    Rectangle { width: 4px; }
+                    Gap { }
+                    Rectangle { width: 4px; }
+                    ScreenButton { text: "Develop"; icon: Icons.sliders; active: root.screen == 4; command: "Develop"; }
                 }
                 // In the middle, or beside it if the buttons need that room.
-                Text {
-                    private property <length> from: root.titlebar-inset + screen-row.min-width + 12px;
-                    private property <length> to: parent.width - 24px - file-row.min-width;
-                    width: max(0px, min(self.preferred-width, to - from));
+                SearchPill {
+                    private property <length> from: screens.x + screens.width + 12px;
+                    private property <length> to: file-row.x - 12px;
+                    width: clamp(to - from, 34px, 360px);
                     x: clamp((parent.width - self.width) / 2, from, max(from, to - self.width));
-                    text: root.photo-name;
-                    color: Theme.text;
-                    font-size: Theme.body;
-                    overflow: elide;
+                }
+                file-row := HorizontalLayout {
+                    x: parent.width - self.width - 10px;
+                    y: 8px;
+                    width: self.preferred-width;
+                    height: 28px;
+                    spacing: 2px;
+                    CommandButton { icon: Icons.undo; command: "Undo"; enabled: root.screen != 5; }
+                    CommandButton { icon: Icons.redo; command: "Redo"; enabled: root.screen != 5; }
+                    ActivityButton { }
+                    Rectangle { width: 6px; }
+                    CommandButton { icon: Icons.import; text: "Import"; active: root.screen == 5; command: "Import"; }
+                    Rectangle { width: 2px; }
+                    CommandButton {
+                        icon: Icons.export;
+                        text: "Export";
+                        primary: true;
+                        enabled: Flow.count > 0 && root.screen != 5;
+                        command: "Export";
+                    }
                 }
             }
+            Rectangle { height: root.bars ? 1px : 0px; background: Theme.line; }
 
             HorizontalLayout {
                 vertical-stretch: 1;
                 left := LeftPanel {
                     visible: root.side-panels;
-                    width: root.side-panels ? 224px : 0px;
+                    width: root.side-panels ? 236px : 0px;
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     filters := FilterBar {
                         visible: root.filter-bar;
-                        height: root.filter-bar ? 36px + (Filters.has-columns ? 170px : 0px) : 0px;
+                        height: root.filter-bar ? 40px + (Filters.has-columns ? 170px : 0px) : 0px;
                     }
                     proof := ProofBar {
                         visible: root.proofing;
@@ -300,107 +544,129 @@ export component App inherits Window {
                 }
             }
 
+            Rectangle { height: root.bars ? 1px : 0px; background: Theme.line; }
             Rectangle {
-                height: root.bars ? 28px : 0px;
+                height: root.bars ? 34px : 0px;
                 visible: root.bars;
                 background: Theme.panel;
-                Text {
-                    x: 14px;
-                    text: root.zoom-label;
-                    color: Theme.quiet;
-                    font-size: Theme.small;
-                }
-                // In the middle too, but clear of what is on both sides.
+                clip: true;
                 HorizontalLayout {
-                    private property <length> from: 96px;
-                    private property <length> to: parent.width
-                        - (root.activity != "" ? 340px : root.screen == 0 ? 286px : root.timing != "" ? 200px : 14px);
-                    width: max(0px, min(self.preferred-width, to - from));
-                    x: clamp((parent.width - self.width) / 2, from, max(from, to - self.width));
-                    spacing: 8px;
-                    padding-top: 3px;
-                    padding-bottom: 3px;
-                    Text {
-                        overflow: elide;
-                        text: root.status;
+                    x: 14px;
+                    width: (root.screen == 5 ? parent.width : marks.x) - 28px;
+                    spacing: 10px;
+                    alignment: start;
+                    if root.photo-name != "": Text {
+                        text: root.photo-name;
+                        color: Theme.text;
                         vertical-alignment: center;
-                        color: root.status-is-problem ? Theme.problem : Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.photo-place;
+                        color: Theme.quiet;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.timing != "": Text {
+                        text: root.timing;
+                        color: Theme.quiet;
                         font-size: Theme.small;
-                    }
-                    if root.status-button != "": TextButton {
-                        text: root.status-button;
-                        compact: true;
-                        active: true;
-                        clicked => { root.status-clicked(); }
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
-                if root.activity == "" && root.timing != "": Text {
-                    x: parent.width - self.width - 14px;
-                    text: root.timing;
-                    color: Theme.quiet;
-                    font-size: Theme.small;
-                }
-                if root.activity == "" && root.timing == "" && root.screen == 0: HorizontalLayout {
-                    x: parent.width - self.width - 8px;
+                marks := MarkRow {
+                    x: clamp((parent.width - self.width) / 2, 120px, max(120px, parent.width - tools.width - self.width - 16px));
                     width: self.preferred-width;
-                    spacing: 6px;
-                    padding-top: 1px;
-                    padding-bottom: 1px;
-                    Choice {
-                        width: 118px;
+                    visible: root.screen != 5;
+                }
+                tools := HorizontalLayout {
+                    x: parent.width - self.width - 8px;
+                    y: 5px;
+                    width: self.preferred-width;
+                    height: 24px;
+                    spacing: 4px;
+                    if root.screen == 0: Choice {
+                        height: 24px;
+                        plain: true;
+                        upwards: true;
                         model: Filters.sorts;
                         current: Filters.sort;
                         chosen(index) => { Filters.set-sort(index); }
                     }
-                    TextButton {
-                        text: Filters.descending ? "↓" : "↑";
+                    if root.screen == 0: TextButton {
+                        icon: Filters.descending ? Icons.descending : Icons.ascending;
+                        compact: true;
+                        tip: Filters.descending ? "Largest or newest first" : "Smallest or oldest first";
                         clicked => { Filters.turn-sort(); }
                     }
-                    Slider {
-                        width: 100px;
-                        minimum: 0;
-                        maximum: 1;
-                        value: Filters.thumb-size;
-                        changed(value) => { Filters.set-thumb-size(value); }
-                        released => { Keys.release(); }
+                    if root.screen < 4: CommandButton {
+                        icon: Icons.filter;
+                        compact: true;
+                        active: root.filter-bar;
+                        command: "FilterBar";
                     }
-                }
-                // What is going on in the background.
-                if root.activity != "": HorizontalLayout {
-                    x: parent.width - self.width - 8px;
-                    width: self.preferred-width;
-                    spacing: 8px;
-                    padding-top: 3px;
-                    padding-bottom: 3px;
-                    Text {
-                        text: root.activity;
-                        vertical-alignment: center;
-                        color: Theme.quiet;
-                        font-size: Theme.small;
-                    }
-                    VerticalLayout {
+                    if root.screen == 0: Icon { y: 5px; path: Icons.grid; size: 14px; colour: Theme.quiet; }
+                    if root.screen == 0: VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 90px;
-                            height: 4px;
-                            border-radius: 2px;
-                            background: Theme.track;
-                            Rectangle {
-                                x: 0px;
-                                width: parent.width * clamp(root.activity-share, 0, 1);
-                                border-radius: 2px;
-                                background: Theme.knob;
-                            }
+                        LevelSlider {
+                            width: 96px;
+                            minimum: 0;
+                            maximum: 1;
+                            name: "Size of thumbnails";
+                            value: Filters.thumb-size;
+                            changed(value) => { Filters.set-thumb-size(value); }
+                            released => { Keys.release(); }
                         }
                     }
-                    if root.can-pause: TextButton {
-                        text: root.is-paused ? "Carry on" : "Pause";
+                    if root.shows-photo: CommandButton {
+                        icon: Icons.before;
                         compact: true;
-                        clicked => { root.pause-clicked(); }
+                        active: root.comparing == 1;
+                        enabled: root.can-edit;
+                        command: "Before";
                     }
-                    TextButton { text: "Stop"; compact: true; clicked => { root.activity-clicked(); } }
+                    if root.shows-photo: CommandButton {
+                        icon: Icons.split;
+                        compact: true;
+                        active: root.comparing == 2;
+                        enabled: root.can-edit;
+                        command: "SideBySide";
+                    }
+                    if root.shows-photo: CommandButton {
+                        icon: Icons.filmstrip;
+                        compact: true;
+                        active: root.filmstrip;
+                        command: "Filmstrip";
+                    }
+                    if root.shows-photo && root.zoom-label != "": CommandButton {
+                        text: root.zoom-label;
+                        compact: true;
+                        command: "Zoom";
+                    }
                 }
             }
+        }
+
+        if Flow.has-bar: SelectionBar {
+            room: middle.width;
+            x: middle.absolute-position.x + (middle.width - self.width) / 2;
+            y: middle.absolute-position.y + middle.height - self.height - 14px;
+        }
+        if root.status != "": Toast {
+            room: middle.width - 24px;
+            x: middle.absolute-position.x + (middle.width - self.width) / 2;
+            y: middle.absolute-position.y + middle.height - self.height - (Flow.has-bar ? 68px : 14px);
+            text: root.status;
+            is-problem: root.status-is-problem;
+            offer: root.status-button;
+            taken => { root.status-clicked(); }
+            dismissed => { root.status-dismissed(); }
+        }
+        if Flow.is-open: ActivityPanel {
+            x: root.width - self.width - 10px;
+            y: (root.bars ? 45px : 0px) + 8px;
+            room: root.height - self.y - 60px;
         }
 
         if Dialogs.current != Dialog.none: DialogLayer { width: 100%; height: 100%; }
@@ -409,12 +675,15 @@ export component App inherits Window {
             x: min(max(6px, Tip.x - self.width / 2), root.width - self.width - 6px);
             // Above the pointer when there is no room below.
             y: Tip.y + self.height > root.height - 6px ? Tip.y - self.height - 40px : Tip.y;
-            width: tip.preferred-width + 16px;
-            height: 24px;
-            border-radius: 4px;
+            width: tip.preferred-width + 18px;
+            height: 26px;
+            border-radius: Theme.corner;
             border-width: 1px;
             border-color: Theme.edge;
             background: Theme.raised;
+            drop-shadow-blur: 10px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: #00000080;
             tip := Text { text: Tip.text; color: Theme.text; font-size: Theme.small; }
         }
     }

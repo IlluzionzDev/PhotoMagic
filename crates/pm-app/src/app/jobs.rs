@@ -1,0 +1,761 @@
+//! Work on many photos in the background, and the list of everything that goes
+//! on. Two things happen side by side: working out settings, which needs a quick
+//! look at each photo, and what trained models do, which takes much longer.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+use pm_ai::{Assistant, needed};
+use pm_catalog::{ContentId, PhotoId, SmartPreviews, open_either};
+use pm_edit::Settings;
+use pm_engine::Develop;
+
+use super::{App, Message};
+use crate::crash;
+use crate::flow::{Picture, State, Task, count, time_left};
+use crate::model::{Deed, ExportBatch, Model, Offer, Run, Screen, Shot, StepKind};
+
+/// Photos whose settings are worked out at the same time. Reading a file and
+/// preparing it take turns between the disk, the processor and the graphics chip.
+const AT_ONCE: usize = 3;
+/// What has ended is listed for as long as there is room.
+const REMEMBERED: usize = 30;
+
+// Numbers in the list of activities for whatever there is only one of.
+pub(super) const EXPORTS: i32 = 1;
+pub(super) const MERGE: i32 = 2;
+pub(super) const CULLING: i32 = 3;
+pub(super) const CLEANING: i32 = 4;
+pub(super) const SMART: i32 = 5;
+pub(super) const THUMBNAILS: i32 = 6;
+/// Downloads and imports, which there can be several of.
+pub(super) const DOWNLOADS: i32 = 100;
+pub(super) const IMPORTS: i32 = 1000;
+const JOBS: i32 = 1_000_000;
+
+struct Job {
+    id: i32,
+    run: Arc<Run>,
+    began: Instant,
+    to_edit: VecDeque<PhotoId>,
+    editing: usize,
+    edited: usize,
+    /// How bright the photo is that the others are to match.
+    light: Option<f32>,
+    /// Which photos need a model is only known once all have been changed.
+    gathers: bool,
+    to_prepare: VecDeque<PhotoId>,
+    preparing: Option<f32>,
+    prepared: usize,
+    /// Seconds that one photo takes, once that is known.
+    pace: [Option<f32>; 2],
+    failures: Vec<String>,
+    paused: bool,
+    stop: Arc<AtomicBool>,
+    export: Option<Arc<ExportBatch>>,
+}
+
+impl Job {
+    fn is_over(&self) -> bool {
+        self.to_edit.is_empty()
+            && self.editing == 0
+            && !self.gathers
+            && self.to_prepare.is_empty()
+            && self.preparing.is_none()
+    }
+
+    fn is_going(&self) -> bool {
+        self.editing > 0 || self.preparing.is_some()
+    }
+
+    fn waits_for_light(&self) -> bool {
+        self.run.matches_light() && self.light.is_none()
+    }
+
+    /// Seconds done and seconds left, as far as anyone can tell. `usual` is what
+    /// a model takes for one photo.
+    fn work(&self, usual: f32) -> (f32, f32) {
+        let [edit, prepare] = [self.pace[0].unwrap_or(0.4), self.pace[1].unwrap_or(usual)];
+        let edits_left = (self.to_edit.len() + self.editing) as f32;
+        // Any of those may need a model as well.
+        let more = if self.run.prepare && self.run.export.is_none() && self.needs_models() {
+            edits_left
+        } else {
+            0.0
+        };
+        let at = self.preparing.unwrap_or(0.0);
+        let preparing = f32::from(u8::from(self.preparing.is_some()));
+        let prepares_left = self.to_prepare.len() as f32 + preparing - at + more;
+        (
+            self.edited as f32 * edit + (self.prepared as f32 + at) * prepare,
+            edits_left * edit + prepares_left * prepare,
+        )
+    }
+
+    fn needs_models(&self) -> bool {
+        let needs = |d: &Deed| matches!(d, Deed::Denoise(_) | Deed::Mask(_) | Deed::Blur(_));
+        self.run.deeds.iter().any(needs)
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Something that has ended, and how it went.
+pub(super) struct Ended {
+    id: i32,
+    picture: Picture,
+    name: String,
+    about: String,
+    is_problem: bool,
+    offer: Option<Offer>,
+}
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    all: Vec<Job>,
+    ended: VecDeque<Ended>,
+    made: i32,
+    /// A model is at work for one of them.
+    is_preparing: bool,
+    /// The photo on screen comes first, so work for others has to wait.
+    wait: Arc<AtomicBool>,
+}
+
+pub(super) enum JobEvent {
+    Edited {
+        photo: PhotoId,
+        base: Box<Settings>,
+        seconds: f32,
+        result: Result<Seen>,
+    },
+    /// How far the photo is that a model is at.
+    Share(f32),
+    Prepared {
+        photo: PhotoId,
+        seconds: f32,
+        cleaned: bool,
+        result: Result<()>,
+    },
+}
+
+/// What came of looking at a photo.
+pub(super) struct Seen {
+    /// Nothing if it was only looked at for its light.
+    settings: Option<Box<Settings>>,
+    light: Option<f32>,
+}
+
+/// One photo to look at.
+struct Look {
+    photo: PhotoId,
+    path: PathBuf,
+    content: ContentId,
+    base: Settings,
+    shot: Shot,
+    light: Option<f32>,
+    /// Find out how bright it is, for the others.
+    measures: bool,
+    /// Change it as well.
+    edits: bool,
+}
+
+fn look(look: &Look, run: &Run, develop: &Develop, smart: &SmartPreviews) -> Result<Seen> {
+    let (raw, _) = open_either(&look.path, look.content, smart)?;
+    let photo = develop.load_patiently(&raw);
+    drop(raw);
+    let mut light = look.light;
+    if !look.edits {
+        return Ok(Seen { settings: None, light: Some(photo.brightness(&look.base)) });
+    }
+    let mut now = look.base.clone();
+    for deed in &run.deeds {
+        if look.measures && *deed == Deed::MatchLight {
+            // This is the one that the others follow.
+            light = Some(photo.brightness(&now));
+            continue;
+        }
+        now = deed.apply(&now, &look.shot, Some(&photo), light);
+    }
+    Ok(Seen { settings: Some(Box::new(now)), light: light.filter(|_| look.measures) })
+}
+
+/// Has the models do what the settings ask of them. What they find is kept on
+/// the disk, where the photo is looked for when it is opened or exported.
+/// Returns whether noise was removed, which takes by far the longest.
+fn prepare(
+    assistant: &Assistant,
+    develop: &Develop,
+    smart: &SmartPreviews,
+    (path, content, settings): (&PathBuf, ContentId, &Settings),
+    report: &(dyn Fn(f32) -> Result<()> + Sync),
+) -> Result<bool> {
+    report(0.0)?;
+    let (raw, _) = open_either(path, content, smart)?;
+    let finds = settings.finds();
+    if !finds.is_empty() {
+        let mut photo = develop.load_patiently(&raw);
+        assistant.add_maps(develop, &content.0, &mut photo, &finds, &|_| report(0.0))?;
+    }
+    let is_noisy = settings.denoise > 0.0 && raw.mosaic().is_some();
+    if !is_noisy || assistant.has_clean(&content.0, &raw) {
+        return Ok(false);
+    }
+    assistant.clean(&content.0, &raw, report)?;
+    Ok(true)
+}
+
+fn source(model: &Model, id: PhotoId) -> Option<(PathBuf, ContentId)> {
+    Some((model.library.path(id)?, model.library.file_of(id)?.facts.content))
+}
+
+/// Roughly how long that took, for the list.
+fn took(began: Instant) -> String {
+    match began.elapsed().as_secs() {
+        0..15 => String::new(),
+        s @ 15..90 => format!(" in {s} seconds"),
+        s if s < 3600 => format!(" in {} minutes", (s + 30) / 60),
+        s => format!(" in {} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+impl App {
+    /// Starts something that the model has found the photos for.
+    pub(super) fn start_run(&mut self, mut run: Run) {
+        let export = match run.export.take() {
+            None => None,
+            Some(options) => match self.plan_export(&run.photos, *options) {
+                Some(batch) => Some(batch),
+                // The user thought better of it.
+                None => {
+                    self.model.borrow_mut().close_batch(run.batch);
+                    return;
+                }
+            },
+        };
+        self.edit_at_once(&mut run);
+        // The photo on screen gets all of its help already.
+        let on_screen = {
+            let model = self.model.borrow();
+            model.screen.shows_photo()
+                && run.photos[..] == model.current().into_iter().collect::<Vec<_>>()
+        };
+        let gathers = run.prepare && export.is_none() && run.deeds.is_empty() && !on_screen;
+        let to_edit: VecDeque<_> = match run.deeds.is_empty() {
+            true => VecDeque::new(),
+            false => run.photos.iter().copied().collect(),
+        };
+        if to_edit.is_empty() && !gathers {
+            if let Some(batch) = export {
+                self.export_planned(&run.photos, batch);
+            }
+            return;
+        }
+        self.jobs.made += 1;
+        self.jobs.all.push(Job {
+            id: JOBS + self.jobs.made,
+            run: Arc::new(run),
+            began: Instant::now(),
+            to_edit,
+            editing: 0,
+            edited: 0,
+            light: None,
+            gathers,
+            to_prepare: VecDeque::new(),
+            preparing: None,
+            prepared: 0,
+            pace: [None; 2],
+            failures: Vec::new(),
+            paused: false,
+            stop: Arc::default(),
+            export,
+        });
+        self.work_on_jobs();
+    }
+
+    /// The photo on screen has been looked at already, so nobody has to wait.
+    fn edit_at_once(&mut self, run: &mut Run) {
+        let mut model = self.model.borrow_mut();
+        let [only] = run.photos[..] else { return };
+        if run.deeds.is_empty() || run.matches_light() || model.current() != Some(only) {
+            return;
+        }
+        let Some(photo) = self.open_photo(&model) else { return };
+        let Some(base) = model.open_document().map(|d| d.history.now.clone()) else { return };
+        let shot = model.open_document().map(|d| d.shot.clone()).unwrap_or_default();
+        let edit = |now: Settings, deed: &Deed| deed.apply(&now, &shot, Some(photo), None);
+        let new = run.deeds.iter().fold(base.clone(), edit);
+        model.worked_out(run.batch, &run.name, only, &base, new);
+        let changed = model.close_batch(run.batch);
+        let in_develop = model.screen == Screen::Develop;
+        drop(model);
+        run.deeds.clear();
+        if changed == 0 {
+            self.say(format!("{}: there is nothing to change", run.name), false);
+        } else if !in_develop {
+            self.offer(run.name.clone(), Offer::UndoBatch(run.batch));
+        }
+    }
+
+    /// Gives the threads something to do, as long as there is anything.
+    pub(super) fn work_on_jobs(&mut self) {
+        let undone = std::mem::take(&mut self.model.borrow_mut().taken_back);
+        for batch in undone {
+            // Nothing more is to come of what was undone.
+            self.jobs.all.retain(|job| job.run.batch != batch);
+            let of_it = |e: &&mut Ended| e.offer == Some(Offer::UndoBatch(batch));
+            for ended in self.jobs.ended.iter_mut().filter(of_it) {
+                ended.offer = None;
+                ended.about += ", undone";
+            }
+        }
+        let mut lost = Vec::new();
+        {
+            let mut model = self.model.borrow_mut();
+            for job in self.jobs.all.iter_mut().filter(|j| j.gathers) {
+                if model.has_pending() {
+                    continue;
+                }
+                job.gathers = false;
+                for id in &job.run.photos {
+                    if model.settings_for(*id).is_some_and(|s| !needed(&s).is_empty()) {
+                        job.to_prepare.push_back(*id);
+                    }
+                }
+            }
+            let going: usize = self.jobs.all.iter().map(|j| j.editing).sum();
+            for _ in going..AT_ONCE {
+                let ready = |j: &&mut Job| {
+                    // One photo has to be looked at before all the others.
+                    let first = !j.waits_for_light() || j.editing == 0;
+                    !j.paused && first && !j.to_edit.is_empty()
+                };
+                let Some(job) = self.jobs.all.iter_mut().find(ready) else { break };
+                let measures = job.waits_for_light();
+                let mut edits = true;
+                let id = match job.run.reference.filter(|_| measures) {
+                    Some(reference) => {
+                        let at = job.to_edit.iter().position(|id| *id == reference);
+                        edits = at.is_some();
+                        at.map(|at| job.to_edit.remove(at));
+                        Some(reference)
+                    }
+                    None => job.to_edit.pop_front(),
+                };
+                let Some(id) = id else { break };
+                let base = model.settings_for(id);
+                let (Some(base), Some((path, content))) = (base, source(&model, id)) else {
+                    lost.push((job.id, id));
+                    job.edited += usize::from(edits);
+                    continue;
+                };
+                job.editing += 1;
+                let shot = model.documents.get(&id).map(|d| d.shot.clone()).unwrap_or_default();
+                let light = job.light;
+                let task = Look { photo: id, path, content, base, shot, light, measures, edits };
+                let (run, number) = (job.run.clone(), job.id);
+                let (develop, smart, send) =
+                    (self.develop.clone(), self.smart.clone(), self.send.clone());
+                let work = move || {
+                    let start = Instant::now();
+                    let result = crash::guard(|| look(&task, &run, &develop, &smart));
+                    let seconds = start.elapsed().as_secs_f32();
+                    let base = Box::new(task.base);
+                    let event = JobEvent::Edited { photo: task.photo, base, seconds, result };
+                    send(Message::Job(number, event));
+                };
+                let thread = std::thread::Builder::new().name("editing".into());
+                thread.spawn(work).expect("a thread could not be started");
+            }
+        }
+        self.prepare_next();
+        for (job, photo) in lost {
+            let name = self.model.borrow().name_of(photo);
+            if let Some(job) = self.jobs.all.iter_mut().find(|j| j.id == job) {
+                job.failures.push(format!("{name}: its edit or its file cannot be read"));
+            }
+        }
+        while let Some(at) = self.jobs.all.iter().position(Job::is_over) {
+            self.end_job(at, false);
+        }
+    }
+
+    /// The models are busy enough with one photo at a time.
+    fn prepare_next(&mut self) {
+        let wait = self.is_cleaning();
+        self.jobs.wait.store(wait, Ordering::Relaxed);
+        if self.jobs.is_preparing {
+            return;
+        }
+        let mut model = self.model.borrow_mut();
+        let ready = |j: &&mut Job| !j.paused && !j.to_prepare.is_empty();
+        let Some(job) = self.jobs.all.iter_mut().find(ready) else { return };
+        let Some(id) = job.to_prepare.pop_front() else { return };
+        let settings = model.settings_for(id);
+        let (Some(settings), Some((path, content))) = (settings, source(&model, id)) else {
+            return job.prepared += 1;
+        };
+        job.preparing = Some(0.0);
+        self.jobs.is_preparing = true;
+        let (number, stop, wait) = (job.id, job.stop.clone(), self.jobs.wait.clone());
+        let (develop, smart) = (self.develop.clone(), self.smart.clone());
+        let (assistant, send) = (self.helpers.assistant.clone(), self.send.clone());
+        let work = move || {
+            let start = Instant::now();
+            let report = |share: f32| {
+                while wait.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                ensure!(!stop.load(Ordering::Relaxed), "it was stopped");
+                send(Message::Job(number, JobEvent::Share(share)));
+                Ok(())
+            };
+            let photo = (&path, content, &settings);
+            let done = crash::guard(|| prepare(&assistant, &develop, &smart, photo, &report));
+            pm_engine::release_freed_memory();
+            let event = JobEvent::Prepared {
+                photo: id,
+                seconds: start.elapsed().as_secs_f32(),
+                cleaned: *done.as_ref().unwrap_or(&false),
+                result: done.map(|_| ()),
+            };
+            send(Message::Job(number, event));
+        };
+        let thread = std::thread::Builder::new().name("preparing".into());
+        thread.spawn(work).expect("a thread could not be started");
+    }
+
+    pub(super) fn job_event(&mut self, number: i32, event: JobEvent) {
+        if matches!(event, JobEvent::Prepared { .. }) {
+            self.jobs.is_preparing = false;
+        }
+        let Some(job) = self.jobs.all.iter_mut().find(|j| j.id == number) else {
+            // It was stopped or undone in the meantime.
+            return self.rest_models();
+        };
+        let average = |pace: &mut Option<f32>, new: f32| {
+            *pace = Some(pace.map_or(new, |old| old * 0.7 + new * 0.3));
+        };
+        match event {
+            JobEvent::Share(share) => job.preparing = Some(share),
+            JobEvent::Edited { photo, base, seconds, result } => {
+                job.editing -= 1;
+                average(&mut job.pace[0], seconds / AT_ONCE as f32);
+                let mut model = self.model.borrow_mut();
+                match result {
+                    Ok(Seen { settings, light }) => {
+                        job.light = job.light.or(light);
+                        if let Some(new) = settings {
+                            let prepares = job.run.prepare && job.export.is_none();
+                            let prepares = prepares && !needed(&new).is_empty();
+                            let (batch, name) = (job.run.batch, &job.run.name);
+                            if model.worked_out(batch, name, photo, &base, *new) {
+                                job.edited += 1;
+                                job.to_prepare.extend(prepares.then_some(photo));
+                            } else {
+                                // Somebody is at it. It has its turn after the others.
+                                job.to_edit.push_back(photo);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        job.failures.push(format!("{}: {e:#}", model.name_of(photo)));
+                        if job.run.reference == Some(photo) && job.light.is_none() {
+                            // Without its light there is nothing to go by.
+                            job.to_edit.clear();
+                        }
+                        job.edited += 1;
+                    }
+                }
+            }
+            JobEvent::Prepared { photo, seconds, cleaned, result } => {
+                job.preparing = None;
+                job.prepared += 1;
+                let mut model = self.model.borrow_mut();
+                match result {
+                    Ok(()) if cleaned => {
+                        average(&mut job.pace[1], seconds);
+                        model.noise_took(seconds);
+                    }
+                    Ok(()) => {}
+                    Err(e) => job.failures.push(format!("{}: {e:#}", model.name_of(photo))),
+                }
+            }
+        }
+        self.work_on_jobs();
+        self.rest_models();
+    }
+
+    /// Models take a lot of memory, so they go once nobody needs them.
+    fn rest_models(&self) {
+        let is_needed = self.jobs.is_preparing || !self.is_assisted() || self.is_exporting();
+        if !is_needed && self.jobs.all.iter().all(|j| j.to_prepare.is_empty()) {
+            self.helpers.assistant.rest();
+        }
+    }
+
+    /// Says how it went, and does what comes after it.
+    fn end_job(&mut self, at: usize, stopped: bool) {
+        let job = self.jobs.all.remove(at);
+        let run = job.run.clone();
+        let changed = self.model.borrow_mut().close_batch(run.batch);
+        let failed = job.failures.len();
+        let mut about = match changed {
+            0 => "Nothing was changed".into(),
+            n => format!("{} changed", count(n, "photo")),
+        };
+        let took = took(job.began);
+        if stopped {
+            about = match changed {
+                0 => "Stopped before anything was changed".into(),
+                n => format!("Stopped. {} changed", count(n, "photo")),
+            };
+        } else if job.prepared > failed {
+            about = format!("{} ready{took}", count(job.prepared - failed, "photo"));
+        } else if changed > 0 {
+            about += &took;
+        }
+        if failed > 0 {
+            about += &format!(", {failed} failed");
+        }
+        let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
+        let offer = match failed {
+            0 => undo.clone(),
+            _ => {
+                let title = format!("{}: {} went wrong", run.name, count(failed, "photo"));
+                Some(Offer::Report(title, job.failures.clone()))
+            }
+        };
+        let picture = run.kind.map_or(Picture::Workflow, Picture::Step);
+        self.ended(job.id, picture, run.name.clone(), about.clone(), failed > 0, offer.clone());
+        let export = job.export.clone().filter(|_| !stopped);
+        // What took no time was said when it was done.
+        if job.edited > 0 || job.prepared > 0 || stopped {
+            self.say(format!("{}: {}", run.name, lower(&about)), failed > 0);
+            if let Some(status) = &mut self.status {
+                status.offer = offer;
+            }
+        }
+        drop(job);
+        if let Some(batch) = export {
+            self.export_planned(&run.photos, batch);
+        }
+    }
+
+    /// Puts something that is over into the list of activities.
+    pub(super) fn ended(
+        &mut self,
+        id: i32,
+        picture: Picture,
+        name: String,
+        about: String,
+        is_problem: bool,
+        offer: Option<Offer>,
+    ) {
+        self.jobs.made += 1;
+        // Those that there is only one of need a number of their own from here on.
+        let id = if id < JOBS { JOBS + self.jobs.made } else { id };
+        self.jobs.ended.push_front(Ended { id, picture, name, about, is_problem, offer });
+        self.jobs.ended.truncate(REMEMBERED);
+    }
+
+    pub fn is_working(&self) -> bool {
+        !self.jobs.all.is_empty()
+    }
+
+    pub(super) fn works_for_long(&self) -> bool {
+        self.jobs.all.iter().any(Job::is_going)
+    }
+
+    pub(super) fn stop_jobs(&mut self) {
+        while !self.jobs.all.is_empty() {
+            self.end_job(0, true);
+        }
+    }
+
+    pub(super) fn pause_task(&mut self, id: i32) {
+        if id == EXPORTS {
+            return self.pause_exports();
+        }
+        if let Some(job) = self.jobs.all.iter_mut().find(|j| j.id == id) {
+            job.paused = !job.paused;
+        }
+        self.work_on_jobs();
+    }
+
+    pub(super) fn stop_task(&mut self, id: i32) {
+        match id {
+            EXPORTS => self.cancel_exports(),
+            MERGE => self.stop_merge(),
+            CULLING => self.stop_culling(),
+            CLEANING => self.stop_assist(),
+            SMART | THUMBNAILS => self.stop_loader(),
+            DOWNLOADS..IMPORTS => {
+                let all = pm_ai::Models::all();
+                if let Some(known) = all.get((id - DOWNLOADS) as usize) {
+                    self.helpers.stop_download(Some(known.skill));
+                }
+            }
+            IMPORTS..JOBS => self.stop_import((id - IMPORTS) as usize),
+            _ => {
+                if let Some(at) = self.jobs.all.iter().position(|j| j.id == id) {
+                    self.end_job(at, true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn take_task_offer(&mut self, id: i32) {
+        let ended = self.jobs.ended.iter_mut().find(|e| e.id == id);
+        // A report can be read again and again.
+        let offer = ended.and_then(|e| match e.offer {
+            Some(Offer::Report(..) | Offer::ShowExported | Offer::Culling) => e.offer.clone(),
+            _ => e.offer.take(),
+        });
+        if let Some(offer) = offer {
+            self.model.borrow_mut().show_activity = false;
+            self.take(offer);
+        }
+    }
+
+    pub(super) fn forget_tasks(&mut self) {
+        self.jobs.ended.clear();
+    }
+
+    /// Everything that goes on, then everything that has ended, the latest first.
+    pub(super) fn tasks(&self) -> Vec<Task> {
+        let usual = self.model.borrow().noise_seconds;
+        let mut tasks: Vec<Task> = self.other_tasks();
+        for job in &self.jobs.all {
+            let (done, left) = job.work(usual);
+            let edits_left = job.to_edit.len() + job.editing;
+            let what = if edits_left > 0 {
+                format!("{} of {} photos", job.edited, job.edited + edits_left)
+            } else if job.gathers {
+                "Getting started".into()
+            } else {
+                let all =
+                    job.prepared + job.to_prepare.len() + usize::from(job.preparing.is_some());
+                format!("Getting ready: {} of {}", (job.prepared + 1).min(all), count(all, "photo"))
+            };
+            let going = job.is_going();
+            let state = match (job.paused, going) {
+                (true, _) => State::Paused,
+                (_, true) => State::Going,
+                _ => State::Waiting,
+            };
+            let about = match state {
+                State::Paused => format!("Paused, {}", lower(&what)),
+                State::Waiting => "Waiting for its turn".into(),
+                _ => format!("{what}, {}", time_left(left)),
+            };
+            tasks.push(Task {
+                id: job.id,
+                picture: job.run.kind.map_or(Picture::Workflow, Picture::Step),
+                name: job.run.name.clone(),
+                about,
+                share: done / (done + left).max(0.01),
+                state,
+                can_pause: true,
+                can_stop: true,
+                offer: None,
+            });
+        }
+        tasks.extend(self.jobs.ended.iter().map(|e| Task {
+            id: e.id,
+            picture: e.picture,
+            name: e.name.clone(),
+            about: e.about.clone(),
+            share: 1.0,
+            state: if e.is_problem { State::Problem } else { State::Done },
+            can_pause: false,
+            can_stop: false,
+            offer: e.offer.clone(),
+        }));
+        tasks
+    }
+
+    /// What goes on apart from work on many photos.
+    fn other_tasks(&self) -> Vec<Task> {
+        let model = self.model.borrow();
+        let task = |id: i32, picture: Picture, name: String, about: String, share: f32| Task {
+            id,
+            picture,
+            name,
+            about,
+            share,
+            state: State::Going,
+            can_pause: false,
+            can_stop: true,
+            offer: None,
+        };
+        let percent = |share: f32| format!("{:.0}%", share * 100.0);
+        let mut tasks = Vec::new();
+        for (i, (quiet, done, total)) in self.importing().into_iter().enumerate() {
+            let name = if quiet { "Reading the folder" } else { "Importing" };
+            let about = format!("{done} of {}", count(total, "photo"));
+            let share = done as f32 / total.max(1) as f32;
+            tasks.push(task(IMPORTS + i as i32, Picture::Import, name.into(), about, share));
+        }
+        if self.is_exporting() {
+            let (done, all, left) = self.export_progress();
+            let share = (done as f32 + self.assist.export) / all.max(1) as f32;
+            let paused = self.is_export_paused();
+            let mut about = format!("{} of {}", (done + 1).min(all), count(all, "file"));
+            if paused {
+                about = format!("Paused after {done} of {}", count(all, "file"));
+            } else if let Some(left) = left {
+                about += &format!(", {}", time_left(left));
+            }
+            let state = if paused { State::Paused } else { State::Going };
+            let export = task(EXPORTS, Picture::Export, "Exporting".into(), about, share);
+            tasks.push(Task { state, can_pause: true, ..export });
+        }
+        if let Some((name, share)) = self.merge_activity() {
+            tasks.push(task(MERGE, Picture::Merge, name.into(), percent(share), share));
+        }
+        if let Some((done, total)) = model.cull_form.going {
+            let about = format!("{done} of {}", count(total, "photo"));
+            let share = done as f32 / total.max(1) as f32;
+            tasks.push(task(CULLING, Picture::Cull, "Looking at photos".into(), about, share));
+        }
+        if let Some(share) = self.cleaning_share() {
+            let (name, about) =
+                ("Removing noise", format!("The photo on screen, {}", percent(share)));
+            let picture = Picture::Step(StepKind::Denoise);
+            tasks.push(task(CLEANING, picture, name.into(), about, share));
+        }
+        for (i, known) in pm_ai::Models::all().iter().enumerate() {
+            if let Some(share) = model.ai.coming(known.skill).share {
+                let name = format!("Downloading “{}”", known.title);
+                let id = DOWNLOADS + i as i32;
+                tasks.push(task(id, Picture::Download, name, percent(share), share));
+            }
+        }
+        if self.smart_left > 0 {
+            let about = format!("{} left", count(self.smart_left, "photo"));
+            tasks.push(task(SMART, Picture::Photos, "Smart previews".into(), about, 0.0));
+        }
+        // A few are ready before anyone has read this.
+        if self.ahead_left > 100 {
+            let about = format!("{} left", count(self.ahead_left, "photo"));
+            tasks.push(task(THUMBNAILS, Picture::Photos, "Thumbnails".into(), about, 0.0));
+        }
+        tasks
+    }
+}
+
+/// With a small letter, to go on after a colon.
+fn lower(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map_or(String::new(), |c| c.to_lowercase().collect::<String>() + letters.as_str())
+}

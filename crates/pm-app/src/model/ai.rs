@@ -5,10 +5,11 @@ use pm_ai::Skill;
 use pm_edit::{Combine, SpotKind};
 
 use super::masks::ShapeKind;
+use super::workflows::Wish;
 use super::{Action, Dialog, Model, Tool};
 
 /// What to do once a model is there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Then {
     Nothing,
     Shape(ShapeKind, Option<Combine>),
@@ -16,6 +17,9 @@ pub(super) enum Then {
     Remove,
     PickFocus,
     Cull,
+    /// The form for removing noise.
+    Noise,
+    Carry(Box<Wish>),
 }
 
 /// A model on its way to this computer.
@@ -143,6 +147,8 @@ impl Model {
             Some((_, Then::Remove)) => self.set_heal_kind(SpotKind::Remove),
             Some((_, Then::PickFocus)) => self.pick_focus(),
             Some((_, Then::Cull)) => self.open_culling(),
+            Some((_, Then::Noise)) => self.open_noise(),
+            Some((_, Then::Carry(wish))) => self.carry_out(*wish),
             _ => {}
         }
     }

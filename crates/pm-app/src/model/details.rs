@@ -390,7 +390,11 @@ impl Model {
 
     /// Such as `35 mm  f/2.8  1/250 s  ISO 100`.
     pub fn exposure_of(&self, id: PhotoId) -> String {
-        let Some(facts) = self.library.file_of(id).map(|f| &f.facts) else { return String::new() };
+        self.exposure_parts(id).join("  ")
+    }
+
+    pub fn exposure_parts(&self, id: PhotoId) -> Vec<String> {
+        let Some(facts) = self.library.file_of(id).map(|f| &f.facts) else { return Vec::new() };
         let shutter = facts.shutter.filter(|s| *s > 0.0).map(|s| {
             if s < 0.3 {
                 format!("1/{:.0} s", 1.0 / s)
@@ -405,7 +409,7 @@ impl Model {
             shutter,
             facts.iso.map(|i| format!("ISO {i}")),
         ];
-        parts.into_iter().flatten().collect::<Vec<_>>().join("  ")
+        parts.into_iter().flatten().collect()
     }
 
     /// Adds photos that were found or copied, with everything that was chosen

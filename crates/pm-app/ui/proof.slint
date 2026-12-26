@@ -73,7 +73,7 @@ export component ProofBar inherits Rectangle {
         if !root.narrow: Ticks { }
         Rectangle { horizontal-stretch: 1; }
         if !root.narrow: ForExport { }
-        TextButton { text: "Done"; clicked => { Proofing.close(); } }
+        TextButton { text: "Done"; active: true; clicked => { Proofing.close(); } }
     }
     if root.narrow: HorizontalLayout {
         y: 34px;

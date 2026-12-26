@@ -149,6 +149,8 @@ pub struct ImportPlan {
     pub copyright: String,
     pub collection: Option<CollectionId>,
     pub smart_previews: bool,
+    /// The name of a workflow to run on the new photos once all are there.
+    pub workflow: Option<String>,
 }
 
 impl ImportPlan {

@@ -1,6 +1,7 @@
-import { Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogChoice as Choice, DialogButton as TextButton, DialogTick as Tick } from "controls.slint";
+import {
+    DialogButton as TextButton, DialogChoice as Choice, DialogLevel, DialogTick as Tick, ProgressLine, Sheet, SheetTitle,
+} from "controls.slint";
 
 // Suggests which photos to leave out.
 export global Culling {
@@ -51,21 +52,13 @@ component Label inherits Text {
     vertical-alignment: center;
 }
 
-export component CullingDialog inherits Rectangle {
-    width: 500px;
+export component CullingDialog inherits Sheet {
+    width: 520px;
     height: content.preferred-height;
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text { text: "Assisted culling"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+        SheetTitle { text: "Assisted culling"; about: "Finds the photos you would probably leave out. You decide what happens to them."; }
         HorizontalLayout {
             spacing: 10px;
             Text {
@@ -76,7 +69,7 @@ export component CullingDialog inherits Rectangle {
                 vertical-alignment: center;
             }
             if !Culling.is-going && Culling.unseen != "": TextButton {
-                text: "Look at them";
+                text: "Analyse";
                 primary: true;
                 clicked => { Culling.look(); }
             }
@@ -86,17 +79,7 @@ export component CullingDialog inherits Rectangle {
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                Rectangle {
-                    height: 3px;
-                    border-radius: 1.5px;
-                    background: Theme.edge;
-                    Rectangle {
-                        x: 0px;
-                        width: parent.width * clamp(Culling.progress, 0, 1);
-                        border-radius: 1.5px;
-                        background: Theme.text;
-                    }
-                }
+                ProgressLine { share: Culling.progress; }
             }
             Label { text: Culling.progress-text; }
             TextButton { text: "Stop"; clicked => { Culling.stop(); } }
@@ -109,11 +92,9 @@ export component CullingDialog inherits Rectangle {
             Label { text: "less sharp than " + round(Culling.soft-below); }
             VerticalLayout {
                 alignment: center;
-                Slider {
+                DialogLevel {
                     width: 120px;
-                    height: 20px;
-                    minimum: 0;
-                    maximum: 100;
+                    name: "Sharpness";
                     value: Culling.soft-below;
                     changed(value) => { Culling.set-soft-below(value); }
                 }

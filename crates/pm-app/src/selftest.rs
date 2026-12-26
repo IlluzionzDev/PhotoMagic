@@ -4,7 +4,9 @@
 
 mod assisted;
 mod batch;
+mod flows;
 mod lightroom;
+mod looks;
 mod merging;
 mod retouch;
 mod sharing;
@@ -129,7 +131,7 @@ fn slider_at(app: &mut App, slider: Slider) -> Result<(f32, f32)> {
     }
     let (section, row) = found.context("the slider is not on show")?;
     settle(app)?;
-    let top = app.ui.get_sections_y() + (section + 1) as f32 * 32.0;
+    let top = app.ui.get_sections_y() + (section + 1) as f32 * 34.0;
     Ok((window_width(app) - 150.0, top + row as f32 * 34.0 + 22.0))
 }
 
@@ -188,6 +190,12 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "batch" {
         return batch::run(app, folder);
+    }
+    if part == "looks" {
+        return looks::run(app, folder);
+    }
+    if part == "flows" {
+        return flows::run(app, folder);
     }
     if part == "damaged" {
         return damaged(app, folder);
@@ -300,7 +308,48 @@ fn damaged(app: &mut App, folder: &Path) -> Result<()> {
     screenshot(app, folder, "142-grid-of-damaged")
 }
 
+/// Holds a number key and scrolls over the photo, as if there were no panel.
+fn speed_edit(app: &mut App, folder: &Path) -> Result<()> {
+    let before = settings(app);
+    let position =
+        at(app.ui.get_photo_x() + 300.0, app.ui.get_photo_y() + app.ui.get_photo_height() / 2.0);
+    app.ui_window.send(UiEvent::PointerMoved { position });
+    app.ui_window.send(UiEvent::KeyPressed { text: "3".into() });
+    let mut frames = Samples::new("holding a number key and scrolling");
+    for _ in 0..20 {
+        app.wait_for_frame();
+        std::thread::sleep(Duration::from_millis(17));
+        frames.time(|| {
+            let (delta_x, delta_y) = (0.0, -40.0);
+            app.ui_window.send(UiEvent::PointerScrolled { position, delta_x, delta_y });
+            app.draw()?;
+            app.wait_for_frame();
+            Ok(())
+        })?;
+    }
+    frames.report();
+    screenshot(app, folder, "02-speed-edit")?;
+    app.ui_window.send(UiEvent::KeyReleased { text: "3".into() });
+    settle(app)?;
+    let now = settings(app).highlights;
+    ensure!((now - before.highlights + 66.7).abs() < 2.0, "scrolling made the highlights {now}");
+    let stars = |app: &App| {
+        let model = app.model.borrow();
+        let photo = model.current().and_then(|id| model.library.photo(id));
+        photo.map(|photo| photo.rating)
+    };
+    ensure!(stars(app) == Some(0), "a held key gave stars");
+    command(app, Command::Undo)?;
+    ensure!(settings(app) == before, "it takes more than one step to undo");
+    key(app, "3");
+    settle(app)?;
+    ensure!(stars(app) == Some(3), "a tap does not give stars any more");
+    key(app, "0");
+    settle(app)
+}
+
 fn sliders(app: &mut App, folder: &Path) -> Result<()> {
+    speed_edit(app, folder)?;
     drag_slider(app, Slider::Exposure, "exposure")?;
     let exposure = settings(app).exposure;
     ensure!(exposure != 0.0, "dragging did not move the slider");

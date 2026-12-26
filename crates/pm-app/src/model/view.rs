@@ -185,7 +185,7 @@ impl Model {
     /// Places a picture at the current zoom, whichever photo it is.
     pub fn place(&self, canvas: Canvas) -> Placement {
         match self.zoom {
-            None => Placement::fitted(canvas, self.pane(), 0.0),
+            None => Placement::fitted(canvas, self.pane(), self.margin()),
             Some(zoom) => Placement::zoomed(canvas, self.pane(), zoom, self.centre),
         }
     }
@@ -221,7 +221,13 @@ impl Model {
 
     fn fit_zoom(&self) -> Option<f32> {
         let canvas = Canvas::cropped(self.photo_size()?, self.settings().crop);
-        Some(Placement::fitted(canvas, self.pane(), 0.0).zoom)
+        Some(Placement::fitted(canvas, self.pane(), self.margin()).zoom)
+    }
+
+    /// Grey left around a photo that is shown as a whole, so that it is judged against
+    /// the grey and not against the panels. Without the panels it fills the screen.
+    fn margin(&self) -> f32 {
+        if self.bars { 14.0 * self.scale } else { 0.0 }
     }
 
     /// Between fitted and 100%, at a point in interface units.

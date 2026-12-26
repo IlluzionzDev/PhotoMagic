@@ -1,0 +1,1108 @@
+//! Doing things to many photos: single actions, and workflows that do several of
+//! them in a row.
+
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::Result;
+use pm_ai::Skill;
+use pm_catalog::{Flag, Label, PhotoId};
+use pm_edit::{Local, Mask, Patch, Settings, Shape, UprightMode};
+use pm_engine::Photo;
+use pm_export::ExportOptions;
+use pm_preset::Preset;
+use serde::{Deserialize, Serialize};
+
+use super::ai::Then;
+use super::library::{Batch, Done};
+use super::{Action, Change, Dialog, Model, Offer, Screen, Shot, keyword_paths};
+use crate::commands::Command;
+
+/// How much noise to take out of photos.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Noise {
+    /// More of it where there is more.
+    pub by_iso: bool,
+    /// In percent. When it goes by the ISO, 50 is the usual strength.
+    pub amount: f32,
+    /// Photos below this ISO are left alone.
+    pub from: u32,
+}
+
+impl Default for Noise {
+    fn default() -> Self {
+        Self { by_iso: true, amount: 50.0, from: 800 }
+    }
+}
+
+impl Noise {
+    /// What there is to choose from for `from`.
+    pub const FROM: [(u32, &'static str); 6] = [
+        (0, "All of them"),
+        (400, "ISO 400 and up"),
+        (800, "ISO 800 and up"),
+        (1600, "ISO 1600 and up"),
+        (3200, "ISO 3200 and up"),
+        (6400, "ISO 6400 and up"),
+    ];
+
+    /// The amount for a photo, or nothing if it is to be left alone.
+    pub fn amount_at(&self, iso: Option<u32>) -> Option<f32> {
+        if iso.unwrap_or(0) < self.from {
+            return None;
+        }
+        if !self.by_iso {
+            return Some(self.amount.round());
+        }
+        // Noise grows with the square root of the ISO, and so do the steps.
+        let stops = (iso.unwrap_or(800).max(50) as f32 / 800.0).log2();
+        Some(((40.0 + 10.0 * stops) * self.amount / 50.0).clamp(5.0, 100.0).round())
+    }
+}
+
+/// One thing that a workflow does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    AutoTone,
+    /// As bright as the photo that is on screen when it starts.
+    MatchLight,
+    Straighten,
+    FixLens,
+    Denoise(Noise),
+    LiftSubject,
+    DeepenSky,
+    SoftenBackground,
+    Preset {
+        id: String,
+        /// To say what is missing, should it be gone one day.
+        name: String,
+        amount: f32,
+    },
+    BlackAndWhite,
+    /// Whatever settings were copied last.
+    Paste,
+    Stars(u8),
+    Flag(Flag),
+    Label(Label),
+    Keywords(String),
+    /// By the name of an export preset.
+    Export(String),
+}
+
+/// What a step is about, for its picture and the list to choose from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    AutoTone,
+    MatchLight,
+    Straighten,
+    FixLens,
+    Denoise,
+    LiftSubject,
+    DeepenSky,
+    SoftenBackground,
+    Preset,
+    BlackAndWhite,
+    Paste,
+    Stars,
+    Flag,
+    Label,
+    Keywords,
+    Export,
+}
+
+impl StepKind {
+    pub const ALL: [Self; 16] = [
+        Self::AutoTone,
+        Self::MatchLight,
+        Self::Straighten,
+        Self::FixLens,
+        Self::Denoise,
+        Self::LiftSubject,
+        Self::DeepenSky,
+        Self::SoftenBackground,
+        Self::Preset,
+        Self::BlackAndWhite,
+        Self::Paste,
+        Self::Stars,
+        Self::Flag,
+        Self::Label,
+        Self::Keywords,
+        Self::Export,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AutoTone => "Auto tone",
+            Self::MatchLight => "Match light",
+            Self::Straighten => "Straighten",
+            Self::FixLens => "Fix lens",
+            Self::Denoise => "Remove noise",
+            Self::LiftSubject => "Lift subject",
+            Self::DeepenSky => "Deepen sky",
+            Self::SoftenBackground => "Lens blur",
+            Self::Preset => "Preset",
+            Self::BlackAndWhite => "Black and white",
+            Self::Paste => "Paste settings",
+            Self::Stars => "Stars",
+            Self::Flag => "Flag",
+            Self::Label => "Colour label",
+            Self::Keywords => "Keywords",
+            Self::Export => "Export",
+        }
+    }
+}
+
+const FLAGS: [(Flag, &str); 3] =
+    [(Flag::Picked, "Pick"), (Flag::None, "No flag"), (Flag::Rejected, "Reject")];
+const AMOUNTS: [f32; 5] = [25.0, 50.0, 75.0, 100.0, 125.0];
+/// Ways to remove noise, for a step.
+const STRENGTHS: [(&str, bool, f32); 6] = [
+    ("Match the ISO", true, 50.0),
+    ("ISO, gently", true, 35.0),
+    ("ISO, strongly", true, 70.0),
+    ("25", false, 25.0),
+    ("50", false, 50.0),
+    ("75", false, 75.0),
+];
+
+/// What can be set about a step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Options {
+    pub choices: Vec<String>,
+    pub choice: Option<usize>,
+    pub more: Vec<String>,
+    pub more_choice: Option<usize>,
+    pub text: Option<String>,
+    /// Why it cannot be done as it is.
+    pub problem: String,
+}
+
+impl Step {
+    pub fn kind(&self) -> StepKind {
+        match self {
+            Self::AutoTone => StepKind::AutoTone,
+            Self::MatchLight => StepKind::MatchLight,
+            Self::Straighten => StepKind::Straighten,
+            Self::FixLens => StepKind::FixLens,
+            Self::Denoise(_) => StepKind::Denoise,
+            Self::LiftSubject => StepKind::LiftSubject,
+            Self::DeepenSky => StepKind::DeepenSky,
+            Self::SoftenBackground => StepKind::SoftenBackground,
+            Self::Preset { .. } => StepKind::Preset,
+            Self::BlackAndWhite => StepKind::BlackAndWhite,
+            Self::Paste => StepKind::Paste,
+            Self::Stars(_) => StepKind::Stars,
+            Self::Flag(_) => StepKind::Flag,
+            Self::Label(_) => StepKind::Label,
+            Self::Keywords(_) => StepKind::Keywords,
+            Self::Export(_) => StepKind::Export,
+        }
+    }
+
+    /// The step in a few words, such as "4 stars".
+    pub fn text(&self) -> String {
+        match self {
+            Self::Preset { name, .. } if !name.is_empty() => name.clone(),
+            Self::Stars(0) => "No stars".into(),
+            Self::Stars(1) => "1 star".into(),
+            Self::Stars(n) => format!("{n} stars"),
+            Self::Flag(flag) => {
+                FLAGS.iter().find(|(f, _)| f == flag).map_or("", |(_, name)| name).into()
+            }
+            Self::Label(Label::None) => "No label".into(),
+            Self::Label(label) => format!("{} label", label.name()),
+            other => other.kind().label().into(),
+        }
+    }
+
+    /// The models that have to be there for it.
+    fn skills(&self) -> Vec<Skill> {
+        let shape = match self {
+            Self::Denoise(noise) if noise.amount > 0.0 => return vec![Skill::Denoise],
+            Self::LiftSubject => Shape::Subject,
+            Self::DeepenSky => Shape::Sky,
+            Self::SoftenBackground => return pm_ai::skills(&pm_edit::Find::Depth).to_vec(),
+            _ => return Vec::new(),
+        };
+        shape.find().map(|find| pm_ai::skills(&find).to_vec()).unwrap_or_default()
+    }
+}
+
+/// A step together with all that it needs, ready to be done to any photo.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Deed {
+    AutoTone,
+    MatchLight,
+    Straighten,
+    FixLens,
+    Denoise(Noise),
+    Preset(Box<Preset>, f32),
+    Paste(Patch),
+    /// Black and white, or back to colour.
+    Grey(bool),
+    /// Added once, however often it is done.
+    Mask(Box<Mask>),
+    Blur(f32),
+}
+
+impl Deed {
+    /// Whether it depends on what is in the picture.
+    pub fn looks(&self) -> bool {
+        matches!(self, Self::AutoTone | Self::MatchLight | Self::Straighten)
+    }
+
+    /// The settings with this done. Without the photo, what depends on it is
+    /// left as it is. `light` is how bright the photo to match is.
+    pub fn apply(
+        &self,
+        now: &Settings,
+        shot: &Shot,
+        photo: Option<&Photo>,
+        light: Option<f32>,
+    ) -> Settings {
+        let mut new = now.clone();
+        match (self, photo) {
+            (Self::AutoTone, Some(photo)) => new = photo.auto_light(now),
+            (Self::MatchLight, Some(photo)) => {
+                if let Some(light) = light {
+                    new = photo.match_light(now, light);
+                }
+            }
+            (Self::Straighten, Some(photo)) => {
+                (new.upright.mode, new.upright.angles) = (UprightMode::Level, None);
+                photo.measure_upright(&mut new);
+            }
+            (Self::AutoTone | Self::MatchLight | Self::Straighten, None) => {}
+            (Self::FixLens, _) => (new.lens_corrections, new.remove_fringes) = (true, true),
+            (Self::Denoise(noise), _) => {
+                if let Some(amount) = noise.amount_at(shot.iso).filter(|_| !shot.finished) {
+                    new.denoise = amount;
+                }
+            }
+            (Self::Preset(preset, amount), _) => {
+                new = preset.apply(now, amount / 100.0, shot.iso);
+            }
+            (Self::Paste(patch), _) => new = patch.apply(now, 1.0),
+            (Self::Grey(on), _) => {
+                new.monochrome = *on;
+                if !on {
+                    new.profile = None;
+                }
+            }
+            (Self::Mask(mask), _) => {
+                match new.masks.iter_mut().find(|m| m.name == mask.name) {
+                    Some(old) => *old = (**mask).clone(),
+                    None => new.masks.push((**mask).clone()),
+                }
+                new = new.sanitised();
+            }
+            (Self::Blur(amount), _) => new.blur_amount = *amount,
+        }
+        // A tilt that was not known yet, for example from a preset.
+        if let Some(photo) = photo {
+            photo.measure_upright(&mut new);
+        }
+        new
+    }
+}
+
+fn mask(name: &str, shape: Shape, adjust: Local) -> Deed {
+    let parts = vec![shape.into()];
+    Deed::Mask(Box::new(Mask { name: name.into(), parts, adjust, ..Mask::default() }))
+}
+
+/// Several things in a row, on their way to some photos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub name: String,
+    pub kind: Option<StepKind>,
+    pub deeds: Vec<Deed>,
+    pub photos: Vec<PhotoId>,
+    /// The photo whose light the others are to have.
+    pub reference: Option<PhotoId>,
+    /// Have the models do their part right away.
+    pub prepare: bool,
+    /// The number of its step in the list of what can be undone.
+    pub batch: u64,
+    /// What to make of the photos once all else is done.
+    pub export: Option<Box<ExportOptions>>,
+}
+
+impl Run {
+    pub fn looks(&self) -> bool {
+        self.deeds.iter().any(Deed::looks)
+    }
+
+    pub fn matches_light(&self) -> bool {
+        self.deeds.contains(&Deed::MatchLight)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workflow {
+    pub name: String,
+    pub steps: Vec<Step>,
+    /// Leaves photos alone that somebody has worked on.
+    pub only_unedited: bool,
+}
+
+impl Workflow {
+    /// Its steps on one line.
+    pub fn about(&self) -> String {
+        let steps: Vec<String> = self.steps.iter().map(Step::text).collect();
+        steps.join(", ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkflowList {
+    pub workflows: Vec<Workflow>,
+}
+
+impl Default for WorkflowList {
+    /// Something to start from, and to see what a workflow is.
+    fn default() -> Self {
+        let flow = |name: &str, only_unedited, steps: &[Step]| Workflow {
+            name: name.into(),
+            steps: steps.to_vec(),
+            only_unedited,
+        };
+        Self {
+            workflows: vec![
+                flow("First look", true, &[Step::AutoTone, Step::Straighten]),
+                flow(
+                    "Night and high ISO",
+                    false,
+                    &[Step::AutoTone, Step::Denoise(Noise::default())],
+                ),
+                flow(
+                    "Portrait finish",
+                    false,
+                    &[Step::AutoTone, Step::LiftSubject, Step::SoftenBackground],
+                ),
+                flow(
+                    "Ready to share",
+                    false,
+                    &[Step::Label(Label::Green), Step::Export("Web, 2048 pixels".into())],
+                ),
+            ],
+        }
+    }
+}
+
+impl WorkflowList {
+    fn path(data: &Path) -> PathBuf {
+        data.join("workflows.json")
+    }
+
+    /// A file that cannot be read is put aside, as someone may want it back.
+    pub fn load(data: &Path) -> Self {
+        let path = Self::path(data);
+        let Ok(text) = std::fs::read(&path) else { return Self::default() };
+        serde_json::from_slice(&text).unwrap_or_else(|_| {
+            let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
+            Self::default()
+        })
+    }
+
+    pub fn save(&self, data: &Path) -> Result<()> {
+        pm_catalog::write_whole(&Self::path(data), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// A workflow that is being put together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkflowForm {
+    /// The one that is being changed, or a new one.
+    pub at: Option<usize>,
+    pub workflow: Workflow,
+    pub problem: String,
+    /// Goes up when the name has to be filled in.
+    pub round: u64,
+}
+
+/// What was done last, to do again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Last {
+    Steps(Wish),
+    Change(String, Change),
+    Preset(String),
+}
+
+/// What somebody wants to be done to photos.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wish {
+    pub name: String,
+    pub steps: Vec<Step>,
+    pub prepare: bool,
+    pub only_unedited: bool,
+    /// These photos, instead of those that are selected.
+    pub photos: Option<Vec<PhotoId>>,
+}
+
+impl Wish {
+    fn of(step: Step) -> Self {
+        Self {
+            name: step.kind().label().into(),
+            steps: vec![step],
+            prepare: true,
+            only_unedited: false,
+            photos: None,
+        }
+    }
+}
+
+/// How many photos the noise form is about, and what it would do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoiseCount {
+    pub all: usize,
+    pub changed: usize,
+    /// No RAW, so there is nothing that the model knows about.
+    pub finished: usize,
+    pub amounts: Option<RangeInclusive<i32>>,
+}
+
+// Doing it.
+impl Model {
+    /// Does one thing to the photos that actions are for.
+    pub(super) fn act_on_photos(&mut self, step: Step) {
+        self.carry_out(Wish::of(step));
+    }
+
+    /// Finds out what is needed for some steps, and starts them.
+    pub fn carry_out(&mut self, wish: Wish) {
+        self.finish_drag();
+        self.finish_draft();
+        let mut photos = wish.photos.clone().unwrap_or_else(|| self.targets());
+        if photos.is_empty() {
+            return self.say("There is no photo to do this to.");
+        }
+        let skills = wish.steps.iter().flat_map(Step::skills);
+        if let Some(missing) = skills.into_iter().find(|s| !self.ai.has(*s)) {
+            self.has_or_ask(missing, Then::Carry(Box::new(wish)));
+            return;
+        }
+        // The one on screen gives the light, unless nothing else is selected.
+        let matches = wish.steps.contains(&Step::MatchLight);
+        let current = self.current().filter(|id| photos.contains(id));
+        let reference = current.or(photos.first().copied()).filter(|_| matches);
+        if matches && photos.len() < 2 {
+            return self.say(
+                "Select several photos in the library. They become as bright as the current one.",
+            );
+        }
+        let count = photos.len();
+        if wish.only_unedited {
+            photos.retain(|id| !self.is_edited(*id));
+            if photos.is_empty() {
+                let name = &wish.name;
+                return self.say(match count {
+                    1 => format!("“{name}” leaves this photo alone, as it is edited already."),
+                    _ => format!("“{name}” leaves these photos alone. All are edited already."),
+                });
+            }
+        }
+        let (deeds, export) = match self.prepared(&wish.steps) {
+            Ok(ready) => ready,
+            Err(problem) => return self.actions.push(Action::Warn(problem)),
+        };
+        // Alone, matching has nothing to do to the photo that is matched.
+        if let ([Deed::MatchLight], Some(id)) = (&deeds[..], reference) {
+            photos.retain(|p| *p != id);
+        }
+        self.finish_pending();
+        let notes = self.take_notes(&wish, &photos);
+        self.last_action = Some(Last::Steps(Wish { photos: None, ..wish.clone() }));
+        let kind = match &wish.steps[..] {
+            [only] => Some(only.kind()),
+            _ => None,
+        };
+        let mut run = Run {
+            name: wish.name,
+            kind,
+            deeds,
+            photos,
+            reference,
+            prepare: wish.prepare,
+            batch: 0,
+            export,
+        };
+        if run.deeds.is_empty() {
+            if let Some(step) = notes {
+                self.log.add(Done::Library(step));
+                if run.export.is_none() {
+                    self.offer_undo(done_text(&run.name, run.photos.len()));
+                }
+            }
+            if run.export.is_some() {
+                self.actions.push(Action::Run(Box::new(run)));
+            }
+            self.dirty = true;
+            return;
+        }
+        self.batches += 1;
+        run.batch = self.batches;
+        self.log.add(Done::Together(Batch { number: run.batch, notes, photos: Vec::new() }));
+        if !run.looks() {
+            // This takes no time at all, so nobody has to wait for it.
+            self.do_deeds(&run);
+            run.deeds.clear();
+        } else {
+            self.changed_since.insert(run.batch, HashMap::new());
+        }
+        self.actions.push(Action::Run(Box::new(run)));
+        self.dirty = true;
+    }
+
+    /// Does what needs no look at the photos to all of them.
+    fn do_deeds(&mut self, run: &Run) {
+        let change = Change::Deeds { label: run.name.clone(), deeds: Arc::new(run.deeds.clone()) };
+        self.pending.extend(run.photos.iter().map(|id| (*id, run.batch, change.clone())));
+        self.work_through(40);
+        // In Develop everyone can see it.
+        if run.photos.len() > 1 || self.screen != Screen::Develop {
+            self.offer_undo(done_text(&run.name, run.photos.len()));
+        }
+    }
+
+    /// Looks up everything that the steps refer to.
+    fn prepared(&self, steps: &[Step]) -> Result<(Vec<Deed>, Option<Box<ExportOptions>>), String> {
+        let mut deeds = Vec::new();
+        let mut export = None;
+        for step in steps {
+            deeds.push(match step {
+                Step::AutoTone => Deed::AutoTone,
+                Step::MatchLight => Deed::MatchLight,
+                Step::Straighten => Deed::Straighten,
+                Step::FixLens => Deed::FixLens,
+                Step::Denoise(noise) => Deed::Denoise(*noise),
+                Step::LiftSubject => mask(
+                    "Lifted subject",
+                    Shape::Subject,
+                    Local { exposure: 0.35, shadows: 12.0, clarity: 6.0, ..Local::default() },
+                ),
+                Step::DeepenSky => mask(
+                    "Deeper sky",
+                    Shape::Sky,
+                    Local {
+                        exposure: -0.35,
+                        highlights: -30.0,
+                        dehaze: 12.0,
+                        saturation: 8.0,
+                        ..Local::default()
+                    },
+                ),
+                Step::SoftenBackground => Deed::Blur(40.0),
+                Step::Preset { id, name, amount } => match self.presets.find(id) {
+                    Some(entry) => Deed::Preset(Box::new(entry.preset.clone()), *amount),
+                    None => return Err(format!("The preset “{name}” is not there any more.")),
+                },
+                Step::BlackAndWhite => Deed::Grey(true),
+                Step::Paste => match &self.copied {
+                    Some(patch) => Deed::Paste(patch.clone()),
+                    None => return Err("Copy the settings of a photo first.".into()),
+                },
+                Step::Export(name) => {
+                    match self.exports.presets.iter().find(|p| p.name == *name) {
+                        Some(preset) => export = Some(Box::new(preset.options.clone())),
+                        None => {
+                            return Err(format!(
+                                "The export preset “{name}” is not there any more."
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                Step::Stars(_) | Step::Flag(_) | Step::Label(_) | Step::Keywords(_) => continue,
+            });
+        }
+        Ok((deeds, export))
+    }
+
+    /// Rates, flags and so on, all at once.
+    fn take_notes(&mut self, wish: &Wish, photos: &[PhotoId]) -> Option<pm_catalog::Step> {
+        self.library.step(&wish.name, |library| {
+            for step in &wish.steps {
+                match step {
+                    Step::Stars(stars) => library.change_all(photos, |p| p.rating = *stars),
+                    Step::Flag(flag) => library.change_all(photos, |p| p.flag = *flag),
+                    Step::Label(label) => library.change_all(photos, |p| p.label = *label),
+                    Step::Keywords(typed) => {
+                        for path in keyword_paths(typed) {
+                            if let Some(keyword) = library.add_keyword(&path) {
+                                library.tag(photos, keyword, true);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    /// A photo has changed. Batches that were asked for earlier do not get to
+    /// overwrite that when they come to it.
+    pub(super) fn keep_from_batches(&mut self, id: PhotoId, before: &Settings) {
+        for photos in self.changed_since.values_mut() {
+            photos.entry(id).or_insert_with(|| before.clone());
+        }
+    }
+
+    /// Settings that were worked out in the background, starting from `base`.
+    /// Says no if somebody has changed the photo since, or is at it right now.
+    pub fn worked_out(
+        &mut self,
+        batch: u64,
+        label: &str,
+        id: PhotoId,
+        base: &Settings,
+        new: Settings,
+    ) -> bool {
+        if !self.load_document(id) {
+            return true;
+        }
+        let Some(document) = self.documents.get_mut(&id) else { return true };
+        if document.history.now != *base || !document.history.is_committed() {
+            return false;
+        }
+        let before = self.changed_since.get(&batch).and_then(|photos| photos.get(&id));
+        document.history.now = match before {
+            Some(before) => Patch::difference(before, base).apply(&new, 1.0),
+            None => new,
+        };
+        if document.history.commit(label, "", false) {
+            let at = document.history.position();
+            self.log.batch(batch).photos.push((id, at));
+            self.save(id);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// How many photos a batch has changed. One that did nothing at all is not
+    /// something to undo.
+    pub fn close_batch(&mut self, batch: u64) -> usize {
+        self.changed_since.remove(&batch);
+        self.log.close(batch)
+    }
+
+    /// Takes a batch back, however long ago it was. Photos that were changed
+    /// since stay as they are.
+    pub fn undo_batch(&mut self, batch: u64) {
+        self.finish_pending();
+        match self.log.take(batch) {
+            Some(done) => self.retrace_done(done, false),
+            None => self.say("That was undone already."),
+        }
+        self.dirty = true;
+    }
+
+    pub(super) fn repeat_last(&mut self) {
+        match self.last_action.clone() {
+            None => self.say("Nothing was done to a photo yet that could be done again."),
+            Some(Last::Steps(wish)) => self.carry_out(wish),
+            Some(Last::Preset(id)) => self.apply_preset(&id),
+            Some(Last::Change(_, change)) => {
+                let targets = self.targets();
+                self.change_many(&targets, &change);
+            }
+        }
+    }
+
+    /// The last action by name, if there was any.
+    pub fn last_name(&self) -> String {
+        match &self.last_action {
+            None => String::new(),
+            Some(Last::Steps(wish)) => wish.name.clone(),
+            Some(Last::Change(name, _)) => name.clone(),
+            Some(Last::Preset(id)) => {
+                self.presets.find(id).map(|e| e.preset.name.clone()).unwrap_or_default()
+            }
+        }
+    }
+
+    /// Between colour and black and white. Several photos all become the same.
+    pub(super) fn turn_grey(&mut self) {
+        if let [only] = self.targets()[..] {
+            if self.screen != Screen::Grid && self.can_edit() {
+                return self.toggle_monochrome();
+            }
+            self.load_document(only);
+        }
+        if !self.settings().monochrome {
+            return self.act_on_photos(Step::BlackAndWhite);
+        }
+        let change =
+            Change::Deeds { label: "Colour".into(), deeds: Arc::new(vec![Deed::Grey(false)]) };
+        self.edit_all(&change);
+    }
+
+    /// Whether some photos are still waiting for a change.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// The bar with things to do is over the photos.
+    pub fn has_selection_bar(&self) -> bool {
+        matches!(self.screen, Screen::Grid | Screen::Survey) && self.selection.len() > 1
+    }
+
+    /// What actions are for, in words.
+    pub fn scope(&self) -> String {
+        match &self.targets()[..] {
+            [] => "No photo".into(),
+            [only] => self.name_of(*only),
+            many => format!("{} selected photos", many.len()),
+        }
+    }
+}
+
+/// Such as "Auto tone: 12 photos".
+pub fn done_text(name: &str, count: usize) -> String {
+    match count {
+        1 => format!("{name}: 1 photo"),
+        n => format!("{name}: {n} photos"),
+    }
+}
+
+// Removing noise.
+impl Model {
+    pub(super) fn open_noise(&mut self) {
+        if self.targets().is_empty() {
+            return;
+        }
+        if self.has_or_ask(Skill::Denoise, Then::Noise) {
+            self.finish_drag();
+            self.dialog = Some(Dialog::Noise);
+        }
+    }
+
+    pub fn noise_count(&self) -> NoiseCount {
+        let targets = self.targets();
+        let mut count = NoiseCount { all: targets.len(), ..NoiseCount::default() };
+        for id in targets {
+            let shot = self.shot_of(id);
+            if shot.finished {
+                count.finished += 1;
+            } else if let Some(amount) = self.noise.amount_at(shot.iso) {
+                count.changed += 1;
+                let amount = amount as i32;
+                count.amounts = Some(match count.amounts.take() {
+                    None => amount..=amount,
+                    Some(range) => amount.min(*range.start())..=amount.max(*range.end()),
+                });
+            }
+        }
+        count
+    }
+
+    /// Learns how long this computer needs for one photo.
+    pub fn noise_took(&mut self, seconds: f32) {
+        self.noise_seconds = self.noise_seconds * 0.6 + seconds * 0.4;
+        self.library.set_setting("noise_seconds", format!("{:.1}", self.noise_seconds));
+    }
+
+    pub fn remember_noise(&mut self) {
+        let known = self.library.setting("noise_seconds").and_then(|s| s.parse::<f32>().ok());
+        if let Some(seconds) = known.filter(|s| (0.5..600.0).contains(s)) {
+            self.noise_seconds = seconds;
+        }
+    }
+
+    pub fn start_noise(&mut self) {
+        self.close_dialog();
+        self.carry_out(Wish { prepare: self.noise_now, ..Wish::of(Step::Denoise(self.noise)) });
+    }
+
+    /// Brings the noise back.
+    pub fn clear_noise(&mut self) {
+        self.close_dialog();
+        let none = Noise { by_iso: false, amount: 0.0, from: 0 };
+        self.carry_out(Wish {
+            name: "Noise put back".into(),
+            prepare: false,
+            ..Wish::of(Step::Denoise(none))
+        });
+    }
+}
+
+// Workflows.
+impl Model {
+    pub fn run_workflow(&mut self, at: usize) {
+        let Some(flow) = self.workflows.workflows.get(at).cloned() else {
+            return self.say(format!(
+                "There is no workflow {} yet. Make one in the Actions panel.",
+                at + 1
+            ));
+        };
+        if self.targets().is_empty() {
+            return self.say("There is no photo to do this to.");
+        }
+        self.dialog = None;
+        self.carry_out(Wish {
+            name: flow.name,
+            steps: flow.steps,
+            prepare: true,
+            only_unedited: flow.only_unedited,
+            photos: None,
+        });
+    }
+
+    /// Runs the workflow that was chosen for an import, if it is still there.
+    pub fn run_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
+        let flow = self.workflows.workflows.iter().find(|w| w.name == name).cloned();
+        let Some(flow) = flow.filter(|_| !photos.is_empty()) else { return };
+        self.carry_out(Wish {
+            name: flow.name,
+            steps: flow.steps,
+            prepare: true,
+            only_unedited: flow.only_unedited,
+            photos: Some(photos),
+        });
+    }
+
+    /// Opens the form for a new workflow, or for changing one.
+    pub fn edit_workflow(&mut self, at: Option<usize>) {
+        self.finish_drag();
+        let known = at.and_then(|at| self.workflows.workflows.get(at)).cloned();
+        self.workflow_form = WorkflowForm {
+            at: at.filter(|_| known.is_some()),
+            workflow: known.unwrap_or_default(),
+            problem: String::new(),
+            round: self.workflow_form.round + 1,
+        };
+        self.dialog = Some(Dialog::Workflow);
+    }
+
+    pub fn workflow_menu(&mut self, at: usize, item: usize) {
+        let list = &mut self.workflows.workflows;
+        let Some(flow) = list.get(at).cloned() else { return };
+        match item {
+            0 => return self.edit_workflow(Some(at)),
+            1 => return self.run_workflow(at),
+            2 => {
+                let name = (2..)
+                    .map(|n| format!("{} {n}", flow.name))
+                    .find(|name| list.iter().all(|f| f.name != *name))
+                    .unwrap_or_default();
+                list.insert(at + 1, Workflow { name, ..flow });
+            }
+            3 if at > 0 => list.swap(at, at - 1),
+            3 => return,
+            _ => {
+                list.remove(at);
+                self.actions.push(Action::Say {
+                    text: format!("“{}” deleted", flow.name),
+                    offer: Some(Offer::PutBackWorkflow(at, Box::new(flow))),
+                });
+            }
+        }
+        self.actions.push(Action::WorkflowsChanged);
+    }
+
+    pub fn put_back_workflow(&mut self, at: usize, flow: Workflow) {
+        let list = &mut self.workflows.workflows;
+        list.insert(at.min(list.len()), flow);
+        self.actions.push(Action::WorkflowsChanged);
+    }
+
+    pub fn add_step(&mut self, kind: usize) {
+        let Some(kind) = StepKind::ALL.get(kind) else { return };
+        let step = match kind {
+            StepKind::AutoTone => Step::AutoTone,
+            StepKind::MatchLight => Step::MatchLight,
+            StepKind::Straighten => Step::Straighten,
+            StepKind::FixLens => Step::FixLens,
+            StepKind::Denoise => Step::Denoise(Noise::default()),
+            StepKind::LiftSubject => Step::LiftSubject,
+            StepKind::DeepenSky => Step::DeepenSky,
+            StepKind::SoftenBackground => Step::SoftenBackground,
+            StepKind::Preset => {
+                Step::Preset { id: String::new(), name: String::new(), amount: 100.0 }
+            }
+            StepKind::BlackAndWhite => Step::BlackAndWhite,
+            StepKind::Paste => Step::Paste,
+            StepKind::Stars => Step::Stars(3),
+            StepKind::Flag => Step::Flag(Flag::Picked),
+            StepKind::Label => Step::Label(Label::Green),
+            StepKind::Keywords => Step::Keywords(String::new()),
+            StepKind::Export => {
+                let first = self.exports.presets.first();
+                Step::Export(first.map(|p| p.name.clone()).unwrap_or_default())
+            }
+        };
+        self.workflow_form.workflow.steps.push(step);
+        self.workflow_form.problem.clear();
+    }
+
+    pub fn remove_step(&mut self, at: usize) {
+        let steps = &mut self.workflow_form.workflow.steps;
+        if at < steps.len() {
+            steps.remove(at);
+        }
+    }
+
+    pub fn move_step(&mut self, at: usize, by: isize) {
+        let steps = &mut self.workflow_form.workflow.steps;
+        if let Some(to) =
+            at.checked_add_signed(by).filter(|to| *to < steps.len() && at < steps.len())
+        {
+            steps.swap(at, to);
+        }
+    }
+
+    /// What can be set about a step, and how it is set.
+    pub fn step_options(&self, step: &Step) -> Options {
+        let words = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        match step {
+            Step::Denoise(noise) => Options {
+                choices: STRENGTHS.iter().map(|s| s.0.to_owned()).collect(),
+                choice: STRENGTHS.iter().position(|s| (s.1, s.2) == (noise.by_iso, noise.amount)),
+                more: words(&Noise::FROM.map(|f| f.1)),
+                more_choice: Noise::FROM.iter().position(|f| f.0 == noise.from),
+                ..Options::default()
+            },
+            Step::Preset { id, name, amount } => {
+                let entries = self.presets.entries();
+                let choice = entries.iter().position(|e| e.id() == *id);
+                Options {
+                    choices: entries
+                        .iter()
+                        .map(|e| format!("{}: {}", e.group, e.preset.name))
+                        .collect(),
+                    choice,
+                    more: AMOUNTS.iter().map(|a| format!("{a}%")).collect(),
+                    more_choice: AMOUNTS.iter().position(|a| a == amount),
+                    problem: match (choice, name.is_empty()) {
+                        (Some(_), _) => String::new(),
+                        (None, true) => "Choose a preset.".into(),
+                        (None, false) => format!("The preset “{name}” is not there any more."),
+                    },
+                    ..Options::default()
+                }
+            }
+            Step::Stars(stars) => Options {
+                choices: (0..=5).map(|n| Step::Stars(n).text()).collect(),
+                choice: Some(usize::from(*stars)),
+                ..Options::default()
+            },
+            Step::Flag(flag) => Options {
+                choices: words(&FLAGS.map(|f| f.1)),
+                choice: FLAGS.iter().position(|f| f.0 == *flag),
+                ..Options::default()
+            },
+            Step::Label(label) => Options {
+                choices: Label::ALL.iter().map(|l| l.name().to_owned()).collect(),
+                choice: Label::ALL.iter().position(|l| l == label),
+                ..Options::default()
+            },
+            Step::Keywords(typed) => Options {
+                text: Some(typed.clone()),
+                problem: match keyword_paths(typed).is_empty() {
+                    true => "Type the keywords to add.".into(),
+                    false => String::new(),
+                },
+                ..Options::default()
+            },
+            Step::Export(name) => {
+                let presets = &self.exports.presets;
+                let choice = presets.iter().position(|p| p.name == *name);
+                Options {
+                    choices: presets.iter().map(|p| p.name.clone()).collect(),
+                    choice,
+                    problem: match choice {
+                        Some(_) => String::new(),
+                        None => "Choose an export preset.".into(),
+                    },
+                    ..Options::default()
+                }
+            }
+            _ => Options::default(),
+        }
+    }
+
+    pub fn choose_option(&mut self, at: usize, choice: usize) {
+        let preset = self.presets.entries().get(choice).map(|e| (e.id(), e.preset.name.clone()));
+        let export = self.exports.presets.get(choice).map(|p| p.name.clone());
+        let Some(step) = self.workflow_form.workflow.steps.get_mut(at) else { return };
+        match step {
+            Step::Denoise(noise) => {
+                if let Some((_, by_iso, amount)) = STRENGTHS.get(choice) {
+                    (noise.by_iso, noise.amount) = (*by_iso, *amount);
+                }
+            }
+            Step::Preset { id, name, .. } => {
+                if let Some(preset) = preset {
+                    (*id, *name) = preset;
+                }
+            }
+            Step::Stars(stars) => *stars = choice.min(5) as u8,
+            Step::Flag(flag) => *flag = FLAGS[choice.min(2)].0,
+            Step::Label(label) => *label = Label::ALL[choice.min(5)],
+            Step::Export(name) => *name = export.unwrap_or_default(),
+            _ => {}
+        }
+        self.workflow_form.problem.clear();
+    }
+
+    pub fn choose_more(&mut self, at: usize, choice: usize) {
+        match self.workflow_form.workflow.steps.get_mut(at) {
+            Some(Step::Denoise(noise)) => noise.from = Noise::FROM[choice.min(5)].0,
+            Some(Step::Preset { amount, .. }) => *amount = AMOUNTS[choice.min(4)],
+            _ => {}
+        }
+    }
+
+    pub fn type_option(&mut self, at: usize, text: &str) {
+        if let Some(Step::Keywords(typed)) = self.workflow_form.workflow.steps.get_mut(at) {
+            *typed = text.to_owned();
+        }
+    }
+
+    /// Keeps the workflow in the form, and runs it if that was asked for.
+    pub fn save_workflow(&mut self, run: bool) {
+        let form = &self.workflow_form;
+        let flow = Workflow { name: form.workflow.name.trim().into(), ..form.workflow.clone() };
+        let others = self.workflows.workflows.iter().enumerate();
+        let taken = others.filter(|(i, _)| Some(*i) != form.at).any(|(_, f)| f.name == flow.name);
+        let wrong = flow.steps.iter().map(|s| self.step_options(s).problem);
+        let problem = match wrong.into_iter().find(|p| !p.is_empty()) {
+            _ if flow.name.is_empty() => "Give the workflow a name first.".into(),
+            _ if taken => "Another workflow has this name.".into(),
+            _ if flow.steps.is_empty() => "Add at least one step.".into(),
+            problem => problem.unwrap_or_default(),
+        };
+        if !problem.is_empty() {
+            self.workflow_form.problem = problem;
+            return;
+        }
+        let at = form.at;
+        let list = &mut self.workflows.workflows;
+        let at = match at.filter(|at| *at < list.len()) {
+            Some(at) => {
+                list[at] = flow;
+                at
+            }
+            None => {
+                list.push(flow);
+                list.len() - 1
+            }
+        };
+        self.dialog = None;
+        self.actions.push(Action::WorkflowsChanged);
+        if run {
+            self.run_workflow(at);
+        }
+    }
+
+    /// The keys that run a workflow, for the first few.
+    pub fn workflow_keys(&self, at: usize) -> String {
+        Command::for_workflow(at).map(|c| self.keymap.text(c)).unwrap_or_default()
+    }
+}

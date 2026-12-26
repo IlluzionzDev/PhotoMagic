@@ -9,6 +9,8 @@ use pm_edit::{Group, Patch, Profile, Settings, Slider, Snapshot};
 use pm_engine::GridLayout;
 use pm_preset::Preset;
 
+use super::library::Batch;
+use super::workflows::{Deed, Last, done_text};
 use super::{Action, Compare, Dialog, Done, ExportBatch, Model, Offer, Screen, Tool};
 
 /// Settings being tried out while the pointer is over a preset.
@@ -51,7 +53,24 @@ pub enum Change {
     Nudge(Slider, f32),
     Reset,
     Turn(u32),
+    Deeds {
+        label: String,
+        deeds: Arc<Vec<Deed>>,
+    },
     Export(Arc<ExportBatch>),
+}
+
+impl Change {
+    fn name(&self) -> String {
+        match self {
+            Self::Patch { label, .. } | Self::Deeds { label, .. } => label.clone(),
+            Self::Preset(preset) => preset.name.clone(),
+            Self::Nudge(slider, _) => super::Row::Slider(*slider).full_name(),
+            Self::Reset => "Reset".into(),
+            Self::Turn(_) => "Rotate".into(),
+            Self::Export(_) => String::new(),
+        }
+    }
 }
 
 /// A line in the list of presets.
@@ -127,6 +146,7 @@ impl Model {
         if !self.can_edit() {
             return;
         }
+        self.last_action = Some(Last::Preset(id.into()));
         let base = self.settings();
         let result = preset.apply(&base, 1.0, self.iso());
         let result_now = result.clone();
@@ -402,15 +422,16 @@ impl Model {
         self.finish_pending();
         let exports = matches!(change, Change::Export(_));
         if !exports {
-            self.log.add(Done::Together(Vec::new()));
+            self.batches += 1;
+            let batch = Batch { number: self.batches, ..Batch::default() };
+            self.log.add(Done::Together(batch));
+            self.last_action = Some(Last::Change(change.name(), change.clone()));
         }
-        self.pending.extend(targets.iter().map(|id| (*id, change.clone())));
+        let batch = self.batches;
+        self.pending.extend(targets.iter().map(|id| (*id, batch, change.clone())));
         self.work_through(40);
         if !exports && !targets.is_empty() {
-            self.offer_undo(match targets.len() {
-                1 => "Changed 1 photo".into(),
-                n => format!("Changed {n} photos"),
-            });
+            self.offer_undo(done_text(&change.name(), targets.len()));
         }
         self.dirty = true;
     }
@@ -423,13 +444,13 @@ impl Model {
     /// Carries on with a change to many photos. Returns whether there is more.
     pub fn work_through(&mut self, most: usize) -> bool {
         for _ in 0..most {
-            let Some((id, change)) = self.pending.pop_front() else { return false };
-            self.change_one(id, &change);
+            let Some((id, batch, change)) = self.pending.pop_front() else { return false };
+            self.change_one(id, batch, &change);
         }
         !self.pending.is_empty()
     }
 
-    fn change_one(&mut self, id: PhotoId, change: &Change) {
+    fn change_one(&mut self, id: PhotoId, batch: u64, change: &Change) {
         if !self.load_document(id) {
             return;
         }
@@ -456,16 +477,20 @@ impl Model {
                 new.turn(*turns);
                 ("Rotate".into(), new)
             }
+            Change::Deeds { label, deeds } => {
+                let shot = &document.shot;
+                let new = deeds.iter().fold(now, |now, deed| deed.apply(&now, shot, None, None));
+                (label.clone(), new)
+            }
             Change::Export(batch) => {
                 return self.actions.push(Action::ExportPhoto(id, batch.clone()));
             }
         };
-        document.history.now = new;
+        let before = std::mem::replace(&mut document.history.now, new);
         if document.history.commit(&label, "", false) {
             let at = document.history.position();
-            if let Some(Done::Together(photos)) = self.log.done.last_mut() {
-                photos.push((id, at));
-            }
+            self.log.batch(batch).photos.push((id, at));
+            self.keep_from_batches(id, &before);
             self.save(id);
         }
     }
@@ -494,8 +519,8 @@ impl Model {
         self.change_many(&others, &Change::Patch { label: label.into(), patch });
         self.finish_pending();
         let id = self.current();
-        if let Some(Done::Together(photos)) = self.log.done.last_mut() {
-            photos.extend(id.zip(here));
+        if let Some(Done::Together(batch)) = self.log.done.last_mut() {
+            batch.photos.extend(id.zip(here));
         }
     }
 }

@@ -44,10 +44,19 @@ impl Screen {
 #[derive(Debug)]
 pub(super) enum Done {
     Library(Step),
-    /// Several photos changed at once, with the step each is at.
-    Together(Vec<(PhotoId, usize)>),
+    Together(Batch),
     /// The next step in one photo's own history.
     Edit(PhotoId),
+}
+
+/// Several photos changed at once, or one after the other in the background.
+#[derive(Debug, Default)]
+pub(super) struct Batch {
+    pub number: u64,
+    /// Ratings, labels and so on that changed along with them.
+    pub notes: Option<Step>,
+    /// With the step that each is at.
+    pub photos: Vec<(PhotoId, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -66,6 +75,38 @@ impl Log {
         if self.done.len() > LONGEST {
             self.done.remove(0);
         }
+    }
+
+    fn find(&self, number: u64) -> Option<usize> {
+        self.done.iter().rposition(|d| matches!(d, Done::Together(b) if b.number == number))
+    }
+
+    /// The batch of this number, which starts afresh if it is not there.
+    pub fn batch(&mut self, number: u64) -> &mut Batch {
+        let at = self.find(number).unwrap_or_else(|| {
+            self.add(Done::Together(Batch { number, ..Batch::default() }));
+            self.done.len() - 1
+        });
+        match &mut self.done[at] {
+            Done::Together(batch) => batch,
+            _ => unreachable!("only batches are found"),
+        }
+    }
+
+    /// Takes a batch out of the list.
+    pub fn take(&mut self, number: u64) -> Option<Done> {
+        self.find(number).map(|at| self.done.remove(at))
+    }
+
+    /// How many photos a batch has changed. One that did nothing is forgotten.
+    pub fn close(&mut self, number: u64) -> usize {
+        let Some(at) = self.find(number) else { return 0 };
+        let Done::Together(batch) = &self.done[at] else { return 0 };
+        let count = batch.photos.len();
+        if count == 0 && batch.notes.is_none() {
+            self.done.remove(at);
+        }
+        count
     }
 }
 
@@ -639,7 +680,12 @@ impl Model {
     /// are not on screen are left alone.
     fn last(&self, log: &[Done]) -> Option<usize> {
         let here = self.current();
-        log.iter().rposition(|d| !matches!(d, Done::Edit(id) if Some(*id) != here))
+        let last = log.iter().rposition(|d| !matches!(d, Done::Edit(id) if Some(*id) != here))?;
+        // A batch that was asked for before that may have come to this photo later.
+        let Done::Edit(id) = log[last] else { return Some(last) };
+        let step = (id, self.documents.get(&id)?.history.position());
+        let is_later = |d: &Done| matches!(d, Done::Together(b) if b.photos.contains(&step));
+        log[..last].iter().rposition(is_later).or(Some(last))
     }
 
     pub fn undo(&mut self) {
@@ -659,41 +705,54 @@ impl Model {
         let at = self.last(&entries);
         let from = if redo { &mut self.log.undone } else { &mut self.log.done };
         *from = entries;
-        let taken = at.map(|at| from.remove(at));
+        match at.map(|at| from.remove(at)) {
+            Some(done) => self.retrace_done(done, redo),
+            // Steps from before the app was started.
+            None => {
+                if let Some(id) = self.current().filter(|_| self.screen == Screen::Develop) {
+                    let step = if redo { History::redo } else { History::undo };
+                    self.retrace_photo(id, step);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Does one thing the other way round, and keeps how to do it again.
+    pub(super) fn retrace_done(&mut self, done: Done, redo: bool) {
         let step = if redo { History::redo } else { History::undo };
         let mut moved = None;
-        match taken {
-            Some(Done::Library(step)) => {
+        match done {
+            Done::Library(step) => {
                 let back = self.library.swap(step);
                 let verb = if redo { "Redone" } else { "Undone" };
                 self.say(format!("{verb}: {}", back.label));
                 self.refresh();
                 moved = Some(Done::Library(back));
             }
-            Some(Done::Together(photos)) => {
+            Done::Together(Batch { number, notes, photos }) => {
+                // Whatever is still to come of it in the background is off.
+                self.taken_back.push(number);
+                self.changed_since.remove(&number);
                 let photos = self.retrace_all(photos, step);
+                let notes = notes.map(|notes| self.library.swap(notes));
+                self.refresh();
                 let how = if redo { "changed again" } else { "changed back" };
                 self.say(match photos.len() {
+                    0 if notes.is_some() => format!("The photos were {how}"),
                     1 => format!("1 photo {how}"),
                     n => format!("{n} photos {how}"),
                 });
-                moved = Some(Done::Together(photos));
+                moved = Some(Done::Together(Batch { number, notes, photos }));
             }
-            Some(Done::Edit(id)) => {
+            Done::Edit(id) => {
                 if self.retrace_photo(id, step) {
                     moved = Some(Done::Edit(id));
-                }
-            }
-            // Steps from before the app was started.
-            None => {
-                if let Some(id) = self.current().filter(|_| self.screen == Screen::Develop) {
-                    self.retrace_photo(id, step);
                 }
             }
         }
         let to = if redo { &mut self.log.done } else { &mut self.log.undone };
         to.extend(moved);
-        self.dirty = true;
     }
 
     fn retrace_photo(&mut self, id: PhotoId, step: fn(&mut History) -> bool) -> bool {

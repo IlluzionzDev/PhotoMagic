@@ -158,15 +158,23 @@ pub fn histogram(h: &Histogram) -> Image {
 
 #[cfg(test)]
 mod tests {
-    /// How far apart two greys or colours are in brightness, as the guidelines for
-    /// readable text measure it.
-    fn contrast(a: &str, b: &str) -> f64 {
-        let brightness = |hex: &str| {
-            let part =
-                |i: usize| f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+    /// The parts of a colour of six digits. One of eight lets some of what is
+    /// behind it through.
+    fn seen(hex: &str, behind: [f64; 3]) -> [f64; 3] {
+        let part = |i: usize| {
+            let digits = hex.get(1 + 2 * i..3 + 2 * i);
+            digits.map_or(1.0, |d| f64::from(u8::from_str_radix(d, 16).unwrap()) / 255.0)
+        };
+        [0, 1, 2].map(|i| behind[i] + (part(i) - behind[i]) * part(3))
+    }
+
+    /// How far apart two colours are in brightness, as the guidelines for readable
+    /// text measure it.
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let brightness = |colour: [f64; 3]| {
             let linear =
                 |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-            0.2126 * linear(part(1)) + 0.7152 * linear(part(3)) + 0.0722 * linear(part(5))
+            0.2126 * linear(colour[0]) + 0.7152 * linear(colour[1]) + 0.0722 * linear(colour[2])
         };
         let (a, b) = (brightness(a), brightness(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
@@ -182,7 +190,9 @@ mod tests {
         };
         for light in [false, true] {
             let far = |text: &str, behind: &str, least: f64| {
-                let found = contrast(colour(text, light), colour(behind, light));
+                let panel = seen(colour("panel", light), [0.0; 3]);
+                let behind_it = seen(colour(behind, light), panel);
+                let found = contrast(seen(colour(text, light), behind_it), behind_it);
                 assert!(found >= least, "{text} on {behind} has {found:.2}, light: {light}");
             };
             for behind in ["panel", "raised", "sunken", "hover"] {
@@ -195,6 +205,8 @@ mod tests {
             far("bright", "chosen", 4.5);
             far("bright", "strong", 4.5);
             far("problem", "panel", 4.5);
+            far("accent", "panel", if light { 3.0 } else { 4.5 });
+            far("on-accent", "accent", 4.5);
             // The ring around what has the keyboard, and the handle of a slider.
             far("knob", "panel", 3.0);
         }

@@ -1,5 +1,7 @@
 import { Theme } from "theme.slint";
-import { DialogChoice as Choice, DialogButton as TextButton, DialogTick as Tick } from "controls.slint";
+import {
+    DialogButton as TextButton, DialogChoice as Choice, DialogTick as Tick, ProgressLine, Sheet, SheetTitle,
+} from "controls.slint";
 
 export global Merging {
     in property <bool> is-panorama;
@@ -33,27 +35,16 @@ component Label inherits Text {
     vertical-alignment: center;
 }
 
-export component MergeDialog inherits Rectangle {
+export component MergeDialog inherits Sheet {
     in property <length> room;
     width: Merging.is-panorama ? 760px : 440px;
     height: content.preferred-height;
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text {
+        SheetTitle {
             text: (Merging.is-panorama ? "Merge " + Merging.count + " photos to a panorama"
                 : "Merge " + Merging.count + " photos to HDR");
-            color: Theme.bright;
-            font-size: 14px;
-            font-weight: 600;
         }
         if Merging.is-panorama: Rectangle {
             height: clamp(root.room - 190px, 140px, 340px);
@@ -66,18 +57,7 @@ export component MergeDialog inherits Rectangle {
                 source: Merging.picture;
                 image-fit: contain;
             }
-            if !Merging.has-picture && !Merging.has-problem: Rectangle {
-                width: 220px;
-                height: 3px;
-                border-radius: 1.5px;
-                background: Theme.edge;
-                Rectangle {
-                    x: 0px;
-                    width: parent.width * clamp(Merging.progress, 0, 1);
-                    border-radius: 1.5px;
-                    background: Theme.text;
-                }
-            }
+            if !Merging.has-picture && !Merging.has-problem: ProgressLine { width: 220px; share: Merging.progress; }
         }
         if !Merging.is-panorama: Text {
             text: "Exposures of the same scene become one photo that holds all of their light, and that can be edited like a RAW file.";

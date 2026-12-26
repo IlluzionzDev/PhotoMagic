@@ -12,6 +12,8 @@ use super::input::Pointer;
 use super::*;
 use crate::commands::{Command, Place, Shortcut};
 
+mod workflows;
+
 const SHOT: WhiteBalance = WhiteBalance { kelvin: 5200.0, tint: 10.0 };
 
 /// Reads nothing, as if no photo had ever been edited.
@@ -321,8 +323,9 @@ fn turning_a_photo_swaps_its_shape() {
 #[test]
 fn the_picker_reports_the_photo_pixel_that_was_clicked() {
     let mut m = model();
+    m.bars = false;
     press(&mut m, "W");
-    // The photo fills the area at a quarter of its size.
+    // Without its margin, the photo fills the area at a quarter of its size.
     m.pressed(750.0, 250.0);
     let [Action::PickNeutral([x, y])] = m.actions[..] else { panic!("{:?}", m.actions) };
     assert!((x - 3000.0).abs() < 1.0 && (y - 1000.0).abs() < 1.0, "{x} {y}");
@@ -721,7 +724,7 @@ fn a_shortcut_can_be_changed_but_not_stolen_by_accident() {
     press(&mut m, "Escape");
     m.actions.clear();
     press(&mut m, "R");
-    assert_eq!(m.actions, [Action::AutoTone]);
+    assert!(matches!(&m.actions[..], [Action::Run(run)] if run.name == "Auto tone"));
 }
 
 #[test]
@@ -1299,6 +1302,7 @@ fn escape_and_space_step_back_and_move_while_masking() {
 #[test]
 fn spots_are_made_moved_and_removed() {
     let mut m = model();
+    m.bars = false;
     press(&mut m, "Q");
     lay_out(&mut m);
     m.row_type(Row::SpotSize.id(), "8");
@@ -1775,4 +1779,91 @@ fn the_filter_goes_through_the_flaws() {
     assert_eq!(next(), [all[0]]);
     assert_eq!(next(), [all[0], all[3]]);
     assert_eq!(next(), all);
+}
+
+fn rating(model: &Model) -> u8 {
+    let photo = model.current().and_then(|id| model.library.photo(id));
+    photo.map_or(0, |photo| photo.rating)
+}
+
+/// A key that is pressed and not let go of yet.
+fn hold_down(model: &mut Model, key: &str) -> bool {
+    model.speed_press(&Shortcut::parse(key).unwrap(), false)
+}
+
+#[test]
+fn a_held_number_key_and_scrolling_change_a_slider() {
+    let mut m = model();
+    assert!(hold_down(&mut m, "1"));
+    assert!(m.speed_state().is_none(), "it may still become a tap");
+    m.scrolled(0.0, 60.0, false);
+    m.scrolled(0.0, 60.0, false);
+    let (row, state) = m.speed_state().unwrap();
+    assert_eq!((row, state.text.as_str()), (Row::Slider(Slider::Exposure), "+0.50"));
+    m.speed_release();
+    assert_eq!((m.settings().exposure, rating(&m)), (0.5, 0));
+    // What a trackpad still sends does not zoom or move anything.
+    m.scrolled(0.0, 30.0, false);
+    assert_eq!(m.settings().exposure, 0.5);
+    press(&mut m, "Cmd+Z");
+    assert_eq!(m.settings(), Settings::default(), "it is one step");
+}
+
+#[test]
+fn a_held_number_key_and_dragging_change_a_slider() {
+    let mut m = model();
+    assert!(hold_down(&mut m, "2"));
+    m.pressed(400.0, 300.0);
+    // Turning round at the end works at once.
+    m.dragged(2400.0, 300.0);
+    assert_eq!(m.settings().contrast, 100.0);
+    m.dragged(2340.0, 300.0);
+    assert_eq!(m.settings().contrast, 80.0);
+    m.let_go();
+    m.clicked(400.0, 300.0);
+    // The arrow keys do it too.
+    assert!(!hold_down(&mut m, "Up"));
+    press(&mut m, "Up");
+    assert!(m.settings().contrast > 80.0);
+    m.double_clicked(400.0, 300.0);
+    m.speed_release();
+    assert_eq!((m.settings().contrast, m.zoom, rating(&m)), (0.0, None, 0));
+}
+
+#[test]
+fn a_tap_on_a_number_key_still_gives_stars() {
+    let mut m = model();
+    assert!(hold_down(&mut m, "3"));
+    m.speed_release();
+    assert_eq!(rating(&m), 3);
+    // Typing fast, the next key is down before this one is up.
+    assert!(hold_down(&mut m, "4"));
+    assert!(!hold_down(&mut m, "Right"));
+    assert_eq!(rating(&m), 4);
+    m.speed_release();
+    // Held for long, but nothing came of it.
+    assert!(hold_down(&mut m, "5"));
+    assert!(m.speed_press(&Shortcut::parse("5").unwrap(), true));
+    assert!(m.speed_state().is_some());
+    m.speed_release();
+    assert_eq!(rating(&m), 4);
+    // Escape takes back what was changed so far.
+    assert!(hold_down(&mut m, "4"));
+    m.scrolled(0.0, 300.0, false);
+    assert!(m.settings().shadows > 0.0 && hold_down(&mut m, "Escape"));
+    assert_eq!((m.settings(), m.speed_state()), (Settings::default(), None));
+}
+
+#[test]
+fn number_keys_only_change_sliders_where_that_makes_sense() {
+    let mut m = model();
+    m.speed_edit = false;
+    assert!(!hold_down(&mut m, "1"));
+    m.speed_edit = true;
+    assert!(!hold_down(&mut m, "Shift+1") && !hold_down(&mut m, "Alt+1"));
+    press(&mut m, "Cmd+/");
+    assert!(!hold_down(&mut m, "1"));
+    m.close_dialog();
+    m.show_screen(Screen::Grid);
+    assert!(!hold_down(&mut m, "1"), "the grid scrolls");
 }

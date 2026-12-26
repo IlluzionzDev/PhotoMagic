@@ -1,0 +1,371 @@
+//! Shows what is done to photos: the panel of actions, the bar over the selected
+//! photos, the list of what goes on, and the forms for noise and workflows.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use slint::{ComponentHandle, SharedString};
+
+use crate::commands::Command;
+use crate::model::{Action, Model, Noise, Offer, Screen, StepKind};
+use crate::panels::{model_of, names, set_list};
+use crate::ui;
+
+/// What something in the list of activities is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picture {
+    Import,
+    Export,
+    Merge,
+    Cull,
+    Download,
+    Photos,
+    Workflow,
+    Step(StepKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Waiting,
+    Going,
+    Paused,
+    Done,
+    Problem,
+}
+
+/// Something that goes on or has ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    pub id: i32,
+    pub picture: Picture,
+    pub name: String,
+    pub about: String,
+    pub share: f32,
+    pub state: State,
+    pub can_pause: bool,
+    pub can_stop: bool,
+    pub offer: Option<Offer>,
+}
+
+/// Such as "1 photo" or "12 photos".
+pub fn count(n: usize, what: &str) -> String {
+    if n == 1 { format!("1 {what}") } else { format!("{n} {what}s") }
+}
+
+/// Nobody can tell exactly, so this only says what is of use.
+pub fn time_left(seconds: f32) -> String {
+    let minutes = (seconds / 60.0).ceil() as u32;
+    match seconds {
+        s if s < 10.0 => "a few seconds left".into(),
+        s if s < 55.0 => "less than a minute left".into(),
+        s if s < 3600.0 => format!("about {minutes} min left"),
+        _ => format!("about {} h {} min left", minutes / 60, minutes % 60),
+    }
+}
+
+/// What the button next to a message says.
+pub fn offer_text(offer: &Offer) -> &'static str {
+    match offer {
+        Offer::ShowExported => "Show file",
+        Offer::GetModel => "Download…",
+        Offer::Culling => "Suggestions…",
+        Offer::Report(..) => "Details…",
+        Offer::ShowProblem(_) => "Show report…",
+        Offer::OpenPage(_) => "Show it…",
+        _ => "Undo",
+    }
+}
+
+pub fn step_icon(icons: &ui::Icons<'_>, kind: StepKind) -> SharedString {
+    match kind {
+        StepKind::AutoTone => icons.get_wand(),
+        StepKind::MatchLight => icons.get_match(),
+        StepKind::Straighten => icons.get_level(),
+        StepKind::FixLens => icons.get_lens(),
+        StepKind::Denoise => icons.get_noise(),
+        StepKind::LiftSubject => icons.get_subject(),
+        StepKind::DeepenSky => icons.get_sky(),
+        StepKind::SoftenBackground => icons.get_blur(),
+        StepKind::Preset => icons.get_presets(),
+        StepKind::BlackAndWhite => icons.get_monochrome(),
+        StepKind::Paste => icons.get_paste(),
+        StepKind::Stars => icons.get_star(),
+        StepKind::Flag => icons.get_flag(),
+        StepKind::Label => icons.get_target(),
+        StepKind::Keywords => icons.get_tag(),
+        StepKind::Export => icons.get_export(),
+    }
+}
+
+fn task_icon(icons: &ui::Icons<'_>, picture: Picture) -> SharedString {
+    match picture {
+        Picture::Import => icons.get_import(),
+        Picture::Export => icons.get_export(),
+        Picture::Merge => icons.get_photos(),
+        Picture::Cull => icons.get_cull(),
+        Picture::Download => icons.get_down(),
+        Picture::Photos => icons.get_photos(),
+        Picture::Workflow => icons.get_workflow(),
+        Picture::Step(kind) => step_icon(icons, kind),
+    }
+}
+
+/// The list of what goes on, and the button that opens it.
+pub fn show_tasks(ui: &ui::App, model: &Model, tasks: &[Task]) {
+    let flow = ui.global::<ui::Flow>();
+    let icons = ui.global::<ui::Icons>();
+    flow.set_is_open(model.show_activity);
+    let is_going = |t: &&Task| matches!(t.state, State::Waiting | State::Going | State::Paused);
+    let going: Vec<&Task> = tasks.iter().filter(is_going).collect();
+    flow.set_going(going.len() as i32);
+    flow.set_share(going.iter().map(|t| t.share).sum::<f32>() / going.len().max(1) as f32);
+    flow.set_summary(match going[..] {
+        [] => "".into(),
+        [only] => only.name.as_str().into(),
+        _ => format!("{} going on", going.len()).into(),
+    });
+    flow.set_has_finished(going.len() < tasks.len());
+    let rows = tasks.iter().map(|t| ui::JobRow {
+        id: t.id,
+        name: t.name.as_str().into(),
+        about: t.about.as_str().into(),
+        icon: task_icon(&icons, t.picture),
+        share: t.share,
+        state: t.state as i32,
+        can_pause: t.can_pause,
+        can_stop: t.can_stop,
+        offer: t.offer.as_ref().map_or("", offer_text).into(),
+    });
+    set_list(flow.get_jobs(), rows.collect(), |l| flow.set_jobs(l));
+}
+
+/// What can be done, and to which photos.
+pub fn show(ui: &ui::App, model: &Model) {
+    let flow = ui.global::<ui::Flow>();
+    let count = model.targets().len();
+    if flow.get_scope() != model.scope().as_str() {
+        flow.set_scope(model.scope().into());
+    }
+    flow.set_count(count as i32);
+    flow.set_can_widen(model.screen == Screen::Develop && model.selection.len() > 1);
+    flow.set_is_wide(model.auto_sync);
+    flow.set_last(model.last_name().into());
+    flow.set_has_bar(model.has_selection_bar());
+    let list = &model.workflows.workflows;
+    let rows = list.iter().enumerate().map(|(i, w)| ui::WorkflowRow {
+        name: w.name.as_str().into(),
+        about: w.about().into(),
+        keys: model.workflow_keys(i).into(),
+    });
+    set_list(flow.get_workflows(), rows.collect(), |l| flow.set_workflows(l));
+    let rows = list.iter().map(|w| SharedString::from(&w.name));
+    set_list(flow.get_workflow_names(), rows.collect(), |l| flow.set_workflow_names(l));
+    let favourites = model.presets.favourites();
+    let rows = favourites.iter().map(|e| SharedString::from(&e.preset.name));
+    let mut rows: Vec<_> = rows.collect();
+    rows.push("All presets…".into());
+    set_list(flow.get_favourites(), rows, |l| flow.set_favourites(l));
+}
+
+pub fn show_noise(ui: &ui::App, model: &Model) {
+    let flow = ui.global::<ui::Flow>();
+    let (noise, found) = (&model.noise, model.noise_count());
+    flow.set_noise_scope(model.scope().into());
+    flow.set_noise_by_iso(noise.by_iso);
+    flow.set_noise_amount(noise.amount);
+    flow.set_noise_text(match &found.amounts {
+        _ if !noise.by_iso => format!("{:.0}", noise.amount).into(),
+        None => format!("{:.0}", noise.amount).into(),
+        Some(range) if range.start() == range.end() => range.start().to_string().into(),
+        Some(range) => format!("{} to {}", range.start(), range.end()).into(),
+    });
+    set_list(flow.get_noise_from(), Noise::FROM.map(|f| f.1.into()).into(), |l| {
+        flow.set_noise_from(l);
+    });
+    let at = Noise::FROM.iter().position(|f| f.0 == noise.from);
+    flow.set_noise_from_at(at.unwrap_or(0) as i32);
+    flow.set_noise_now(model.noise_now);
+    flow.set_noise_can_start(found.changed > 0);
+    flow.set_noise_note(noise_note(model).into());
+}
+
+fn noise_note(model: &Model) -> String {
+    let found = model.noise_count();
+    let below = found.all - found.changed - found.finished;
+    let mut note = match (found.changed, found.all) {
+        (0, _) => String::new(),
+        (n, all) if n == all => format!("{} will change. ", count(n, "photo")),
+        (n, all) => format!("{n} of {} will change. ", count(all, "photo")),
+    };
+    if found.changed == 0 && found.finished == 0 && below > 0 {
+        return format!(
+            "None of them was taken at ISO {} or higher. Choose “{}” to change them too.",
+            model.noise.from,
+            Noise::FROM[0].1
+        );
+    }
+    if below > 0 {
+        let are = if below == 1 { "was" } else { "were" };
+        note += &format!("{below} {are} taken at a lower ISO. ");
+    }
+    if found.finished > 0 {
+        let has = if found.finished == 1 { "has" } else { "have" };
+        note += &format!("{} {has} no RAW data, which this needs. ", found.finished);
+    }
+    if found.changed == 0 {
+        return note.trim().into();
+    }
+    let seconds = model.noise_seconds * found.changed as f32;
+    if model.noise_now {
+        note += &match time_left(seconds) {
+            text if text.starts_with("about") => {
+                format!("Takes {}. You can go on working.", text.trim_end_matches(" left"))
+            }
+            _ => "Takes less than a minute.".into(),
+        };
+    } else {
+        note += &format!(
+            "Each photo takes about {:.0} seconds, once it is opened or exported.",
+            model.noise_seconds
+        );
+    }
+    note
+}
+
+/// The form for a workflow. `opened` fills in the name.
+pub fn show_form(ui: &ui::App, model: &Model, opened: bool) {
+    let flow = ui.global::<ui::Flow>();
+    let icons = ui.global::<ui::Icons>();
+    let form = &model.workflow_form;
+    if opened {
+        flow.set_form_name(form.workflow.name.as_str().into());
+        let kinds = StepKind::ALL
+            .map(|kind| ui::StepKind { icon: step_icon(&icons, kind), name: kind.label().into() });
+        flow.set_kinds(model_of(kinds));
+    }
+    let title = if form.at.is_some() { "Change workflow" } else { "New workflow" };
+    flow.set_form_title(title.into());
+    flow.set_only_unedited(form.workflow.only_unedited);
+    flow.set_form_problem(form.problem.as_str().into());
+    flow.set_form_count(match model.targets().len() {
+        0 => "".into(),
+        n => count(n, "photo").into(),
+    });
+    // Lists that stay the same must not look like a change every time.
+    let old = flow.get_steps();
+    let mut at = 0;
+    let steps = form.workflow.steps.iter().map(|step| {
+        use slint::Model as _;
+        let options = model.step_options(step);
+        let old = old.row_data(at);
+        at += 1;
+        let same = |old: Option<slint::ModelRc<SharedString>>, new: &[String]| match old {
+            Some(old) if old.iter().eq(new.iter().map(SharedString::from)) => old,
+            _ => names(new.iter().map(String::as_str)),
+        };
+        let place = |at: Option<usize>| at.map_or(-1, |at| at as i32);
+        ui::StepForm {
+            icon: step_icon(&icons, step.kind()),
+            name: step.kind().label().into(),
+            choices: same(old.as_ref().map(|o| o.choices.clone()), &options.choices),
+            choice: place(options.choice),
+            more_choices: same(old.as_ref().map(|o| o.more_choices.clone()), &options.more),
+            more_choice: place(options.more_choice),
+            has_text: options.text.is_some(),
+            text: options.text.unwrap_or_default().into(),
+            placeholder: "Beach, Wellington > New Zealand".into(),
+            problem: options.problem.into(),
+        }
+    });
+    let steps: Vec<_> = steps.collect();
+    use slint::Model as _;
+    if old.row_count() != steps.len() {
+        flow.set_steps(model_of(steps));
+        return;
+    }
+    for (i, step) in steps.into_iter().enumerate() {
+        if old.row_data(i).as_ref() != Some(&step) {
+            old.set_row_data(i, step);
+        }
+    }
+}
+
+pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
+    macro_rules! on {
+        ($name:ident $release:ident, |$m:ident $(, $arg:ident)*| $body:expr) => {{
+            let (model, weak) = (model.clone(), ui.as_weak());
+            ui.global::<ui::Flow>().$name(move |$($arg),*| {
+                {
+                    let mut $m = model.borrow_mut();
+                    $body;
+                    $m.dirty = true;
+                }
+                if let (true, Some(ui)) = (on!(@ $release), weak.upgrade()) {
+                    ui.invoke_focus_photo();
+                }
+            });
+        }};
+        (@ release) => { true };
+        (@ keep) => { false };
+    }
+    let at = |i: i32| usize::try_from(i).unwrap_or(usize::MAX);
+    on!(on_run_workflow release, |m, i| m.run_workflow(at(i)));
+    on!(on_workflow_menu release, |m, i, item| m.workflow_menu(at(i), at(item)));
+    on!(on_use_favourite release, |m, i| {
+        if at(i) < m.presets.favourites().len() {
+            m.apply_favourite(at(i));
+        } else {
+            m.run(Command::PresetPanel);
+        }
+    });
+    on!(on_toggle_activity release, |m| m.show_activity = !m.show_activity);
+    on!(on_pause release, |m, id| m.actions.push(Action::PauseTask(id)));
+    on!(on_stop release, |m, id| m.actions.push(Action::StopTask(id)));
+    on!(on_take_offer release, |m, id| m.actions.push(Action::TakeTaskOffer(id)));
+    on!(on_clear_finished release, |m| m.actions.push(Action::ForgetTasks));
+
+    on!(on_set_noise_by_iso keep, |m, on| {
+        m.noise.by_iso = on;
+        m.noise.amount = 50.0;
+    });
+    on!(on_set_noise_amount keep, |m, v| m.noise.amount = v.clamp(5.0, 100.0).round());
+    on!(on_set_noise_from keep, |m, i| m.noise.from = Noise::FROM[at(i).min(5)].0);
+    on!(on_toggle_noise_now keep, |m| m.noise_now = !m.noise_now);
+    on!(on_start_noise release, |m| m.start_noise());
+    on!(on_clear_noise release, |m| m.clear_noise());
+
+    on!(on_type_name keep, |m, text| {
+        m.workflow_form.workflow.name = text.into();
+        m.workflow_form.problem.clear();
+    });
+    on!(on_add_step keep, |m, i| m.add_step(at(i)));
+    on!(on_remove_step keep, |m, i| m.remove_step(at(i)));
+    on!(on_move_step keep, |m, i, by| m.move_step(at(i), by as isize));
+    on!(on_choose_option keep, |m, i, choice| m.choose_option(at(i), at(choice)));
+    on!(on_choose_more keep, |m, i, choice| m.choose_more(at(i), at(choice)));
+    on!(on_type_option keep, |m, i, text| m.type_option(at(i), &text));
+    on!(on_toggle_unedited keep, |m| {
+        let flow = &mut m.workflow_form.workflow;
+        flow.only_unedited = !flow.only_unedited;
+    });
+    on!(on_save_form keep, |m, run| m.save_workflow(run));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_left_is_never_more_exact_than_it_can_be() {
+        for (seconds, text) in [
+            (3.0, "a few seconds left"),
+            (40.0, "less than a minute left"),
+            (61.0, "about 2 min left"),
+            (3540.0, "about 59 min left"),
+            (7500.0, "about 2 h 5 min left"),
+        ] {
+            assert_eq!(time_left(seconds), text);
+        }
+        assert_eq!((count(1, "photo"), count(0, "photo")), ("1 photo".into(), "0 photos".into()));
+    }
+}

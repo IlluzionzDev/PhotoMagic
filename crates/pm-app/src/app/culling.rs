@@ -10,8 +10,10 @@ use pm_ai::{ASSESSMENT, Assistant, assess};
 use pm_catalog::{ContentId, FileId, Looked};
 use pm_raw::PhotoFile;
 
+use super::jobs::CULLING;
 use super::{App, Message};
 use crate::crash;
+use crate::flow::{Picture, count};
 use crate::model::{Dialog, Offer};
 
 /// Photos that are being looked at.
@@ -147,11 +149,16 @@ impl App {
             _ if self.culling.as_ref().is_none_or(|c| c.number != number) => {}
             CullEvent::Failed(text) => {
                 self.stop_culling();
+                let name = "Assisted culling".into();
+                self.ended(CULLING, Picture::Cull, name, text.clone(), true, None);
                 self.say(format!("Looking at the photos did not work: {text}"), true);
             }
             CullEvent::Done => {
                 let total = self.culling.as_ref().map_or(0, |c| c.total);
                 self.stop_culling();
+                let about = format!("{} looked at", count(total, "photo"));
+                let (name, offer) = ("Assisted culling".into(), Some(Offer::Culling));
+                self.ended(CULLING, Picture::Cull, name, about, false, offer);
                 if self.model.borrow().dialog != Some(Dialog::Culling) {
                     let photos = if total == 1 { "photo was" } else { "photos were" };
                     self.say(format!("{total} {photos} looked at"), false);
@@ -183,13 +190,5 @@ impl App {
 
     pub fn is_culling(&self) -> bool {
         self.culling.is_some()
-    }
-
-    /// What is going on, and how far it is.
-    pub(super) fn cull_activity(&self) -> Option<(String, f32)> {
-        let culling = self.culling.as_ref()?;
-        let (done, total) = (culling.done, culling.total);
-        let text = format!("Looking at {} of {total} photos", (done + 1).min(total));
-        Some((text, done as f32 / total.max(1) as f32))
     }
 }

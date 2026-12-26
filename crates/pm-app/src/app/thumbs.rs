@@ -206,7 +206,7 @@ impl App {
             })
             .collect();
         if let Some(grid) = &mut self.thumbs.survey {
-            (grid.scale, grid.surround) = (model.scale * 1.4, self.presenter.surround);
+            (grid.scale, grid.surround) = (model.scale * 1.2, self.presenter.surround);
             self.blank_cells = grid.render(encoder, &tiles, &self.photo_target);
         }
     }

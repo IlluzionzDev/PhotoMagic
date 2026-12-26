@@ -11,7 +11,8 @@ use crate::commands::Keymap;
 
 /// In the order they appear.
 #[cfg(target_os = "macos")]
-const MENUS: [&str; 8] = ["File", "Edit", "Photo", "Retouch", "Rate", "Presets", "View", "Help"];
+const MENUS: [&str; 9] =
+    ["File", "Edit", "Photo", "Actions", "Retouch", "Rate", "Presets", "View", "Help"];
 
 #[cfg(target_os = "macos")]
 pub struct MenuBar {

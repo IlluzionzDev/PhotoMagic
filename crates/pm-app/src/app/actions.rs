@@ -179,12 +179,11 @@ impl App {
                 }
                 Ok(())
             }),
-            Action::AutoTone => {
-                let mut model = self.model.borrow_mut();
-                let photo = self.open_photo(&model);
-                if let Some(photo) = photo {
-                    let better = photo.auto_light(&model.settings());
-                    model.edit("Auto tone", "", |s| *s = better);
+            Action::Run(run) => self.start_run(*run),
+            Action::WorkflowsChanged => {
+                let saved = self.model.borrow().workflows.save(&self.data);
+                if let Err(e) = saved {
+                    self.say(format!("{e:#}"), true);
                 }
             }
             Action::Measure(label) => {
@@ -243,7 +242,10 @@ impl App {
                     self.say(format!("{e:#}"), true);
                 }
             }
-            Action::PauseExports => self.pause_exports(),
+            Action::PauseTask(id) => self.pause_task(id),
+            Action::StopTask(id) => self.stop_task(id),
+            Action::TakeTaskOffer(id) => self.take_task_offer(id),
+            Action::ForgetTasks => self.forget_tasks(),
             Action::Copy(text) => {
                 let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
                 match copied {
@@ -271,6 +273,7 @@ impl App {
                     status.offer = offer;
                 }
             }
+            Action::DropMessage => self.status = None,
             Action::TakeOffer => {
                 if let Some(offer) = self.status.as_mut().and_then(|s| s.offer.take()) {
                     self.status = None;
@@ -280,9 +283,14 @@ impl App {
         }
     }
 
-    fn take(&mut self, offer: Offer) {
+    pub(super) fn take(&mut self, offer: Offer) {
         match offer {
             Offer::UndoLast => self.model.borrow_mut().undo_last(),
+            Offer::UndoBatch(batch) => self.model.borrow_mut().undo_batch(batch),
+            Offer::PutBackWorkflow(at, flow) => {
+                self.model.borrow_mut().put_back_workflow(at, *flow);
+            }
+            Offer::Report(title, lines) => self.model.borrow_mut().report(title, lines),
             Offer::PutBackSnapshot(photo, at, snapshot) => {
                 self.model.borrow_mut().put_back_snapshot(photo, at, *snapshot);
             }

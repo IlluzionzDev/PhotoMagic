@@ -12,8 +12,10 @@ use pm_engine::{Still, release_freed_memory};
 use pm_merge::{Kind, Merged, Panorama, Photos, Projection, merge_hdr};
 use slint::{ComponentHandle, Rgb8Pixel, SharedPixelBuffer};
 
+use super::jobs::MERGE;
 use super::{App, Message};
 use crate::crash;
+use crate::flow::Picture;
 use crate::model::{Dialog, MergeOptions};
 use crate::ui;
 
@@ -268,6 +270,7 @@ impl App {
             MergeEvent::Failed(text) if merging.is_making => {
                 drop(model);
                 self.merging = None;
+                self.ended(MERGE, Picture::Merge, "Merge".into(), text.clone(), true, None);
                 self.say(text, true);
             }
             MergeEvent::Failed(text) => {
@@ -293,6 +296,7 @@ impl App {
                     1 => format!("{name} is ready. 1 photo did not fit and was left out."),
                     n => format!("{name} is ready. {n} photos did not fit and were left out."),
                 };
+                self.ended(MERGE, Picture::Merge, "Merge".into(), text.clone(), false, None);
                 self.say(text, false);
             }
         }

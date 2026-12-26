@@ -5,6 +5,7 @@ mod assist;
 mod culling;
 mod editors;
 mod exports;
+mod jobs;
 mod library;
 mod lightroom;
 mod merges;
@@ -50,14 +51,16 @@ use crate::commands::{Command, Keymap};
 use crate::helpers::{Helped, Helpers};
 use crate::loader::{Known, Loaded, Loader};
 use crate::menu::MenuBar;
-use crate::model::{Compare, ExportList, Held, Model, Offer, ProofView, Screen, TakeOver};
+use crate::model::{
+    Compare, ExportList, Held, Model, Offer, ProofView, Screen, TakeOver, WorkflowList,
+};
 use crate::panels::{self, Panels};
 use crate::pictures::{self, Pictures};
 use crate::session::Session;
 use crate::sidecars::{Sidecars, Written};
 use crate::updates::{self, Release};
 use crate::window::{UiPlatform, UiWindow};
-use crate::{Start, Wake, colours, crash, exporting, pen, selftest, shelf, tracing, ui};
+use crate::{Start, Wake, colours, crash, exporting, flow, pen, selftest, shelf, tracing, ui};
 
 /// The least room the interface needs, at its usual size.
 const SMALLEST: [f32; 2] = [900.0, 600.0];
@@ -79,6 +82,7 @@ enum Message {
     Import(i64, ImportEvent),
     Merge(u64, merges::MergeEvent),
     Cull(u64, culling::CullEvent),
+    Job(i32, jobs::JobEvent),
     /// A catalog of Lightroom's was looked at.
     Lightroom(Box<Result<TakeOver>>),
     /// Files that another app has written to.
@@ -206,6 +210,7 @@ pub struct App {
     handed: Vec<editors::Handed>,
     merging: Option<merges::Merging>,
     culling: Option<culling::Culling>,
+    jobs: jobs::Jobs,
     merges_made: u64,
     /// Files that other apps may be working on, as they were last seen.
     watched: Vec<(PathBuf, (u64, i64))>,
@@ -357,6 +362,8 @@ impl App {
             model.second_window = std::env::var("PHOTOMAGIC_TEST").is_ok_and(|t| t == "windows");
         }
         model.exports = ExportList::load(&start.data);
+        model.workflows = WorkflowList::load(&start.data);
+        model.remember_noise();
         let model = Rc::new(RefCell::new(model));
         panels::connect(&ui, &model, {
             let ui_window = ui_window.clone();
@@ -416,6 +423,7 @@ impl App {
             handed: Vec::new(),
             merging: None,
             culling: None,
+            jobs: jobs::Jobs::default(),
             merges_made: 0,
             watched: Vec::new(),
             last_export: None,
@@ -515,6 +523,14 @@ impl App {
         self.status = Some(Status { text: text.into(), is_problem, until, offer: None });
     }
 
+    /// The same, with something that can be done about it.
+    pub(super) fn offer(&mut self, text: impl Into<String>, offer: Offer) {
+        self.say(text, false);
+        if let Some(status) = &mut self.status {
+            status.offer = Some(offer);
+        }
+    }
+
     /// Looks for a new version, if there is a place to look.
     pub(super) fn look_for_update(&mut self, asked: bool) {
         if updates::HOME.is_empty() {
@@ -590,6 +606,12 @@ impl App {
             let left = left + self.model.borrow().exports_pending();
             let text = format!("{left} still to go. Quit anyway?");
             if !ask("Photos are still being exported", text) {
+                return false;
+            }
+        }
+        if self.is_working() {
+            let text = "What is done already is kept. Quit anyway?";
+            if !ask("Photos are still being edited", text.into()) {
                 return false;
             }
         }
@@ -753,11 +775,7 @@ impl App {
         drop(model);
         self.prepare_proof(proof);
         self.show_small_histogram();
-        let activity = self.activity();
-        self.ui.set_activity(activity.as_ref().map_or("", |a| a.0.as_str()).into());
-        self.ui.set_activity_share(activity.map_or(0.0, |a| a.1));
-        self.ui.set_can_pause(self.is_exporting());
-        self.ui.set_is_paused(self.is_export_paused());
+        flow::show_tasks(&self.ui, &self.model.borrow(), &self.tasks());
 
         self.status.take_if(|s| s.until.is_some_and(|t| t <= Instant::now()));
         let (text, is_problem, offer) = match &self.status {
@@ -772,18 +790,7 @@ impl App {
         };
         self.ui.set_status(text.into());
         self.ui.set_status_is_problem(is_problem);
-        self.ui.set_status_button(
-            match offer {
-                None => "",
-                Some(Offer::ShowExported) => "Show file",
-                Some(Offer::GetModel) => "Download…",
-                Some(Offer::Culling) => "Suggestions…",
-                Some(Offer::ShowProblem(_)) => "Show report…",
-                Some(Offer::OpenPage(_)) => "Show it…",
-                Some(_) => "Undo",
-            }
-            .into(),
-        );
+        self.ui.set_status_button(offer.map_or("", flow::offer_text).into());
     }
 
     /// Works out what colours turn into, whenever another profile is chosen.
@@ -1079,6 +1086,9 @@ impl App {
 
     fn show_timings(&mut self) {
         let latency = self.last_input.take().map(|t| t.elapsed());
+        if !self.model.borrow().show_timings {
+            return self.ui.set_timing(Default::default());
+        }
         // Changing text redraws the interface, so do it sparingly.
         if self.label_updated.elapsed() < Duration::from_millis(400) {
             return;
@@ -1119,6 +1129,7 @@ impl App {
                 Message::Lightroom(found) => self.lightroom_opened(*found),
                 Message::Merge(number, event) => self.merge_event(number, event),
                 Message::Cull(number, event) => self.cull_event(number, event),
+                Message::Job(number, event) => self.job_event(number, event),
                 Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),
                 Message::FoldersChecked(missing) => {
@@ -1146,6 +1157,7 @@ impl App {
         self.act()?;
         self.check_merge();
         self.assist();
+        self.work_on_jobs();
         let detail_due = self.add_detail();
         let photo_due = self.let_photo_go();
         let sidecars_due = self.write_sidecars();

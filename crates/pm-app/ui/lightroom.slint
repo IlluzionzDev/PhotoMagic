@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogButton as TextButton, DialogTick as Tick } from "controls.slint";
+import { DialogButton as TextButton, DialogTick as Tick, Sheet, SheetTitle } from "controls.slint";
 
 // A folder that a Lightroom catalog has photos in.
 export struct RootRow { path: string, count: string, is-there: bool }
@@ -18,27 +18,13 @@ export global TakingOver {
     callback close;
 }
 
-export component LightroomDialog inherits Rectangle {
+export component LightroomDialog inherits Sheet {
     width: 560px;
     height: content.preferred-height;
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text {
-            text: "Import from “" + TakingOver.name + "”";
-            color: Theme.bright;
-            font-size: 14px;
-            font-weight: 600;
-            overflow: elide;
-        }
+        SheetTitle { text: "Import from “" + TakingOver.name + "”"; }
         Text { text: TakingOver.summary; color: Theme.text; wrap: word-wrap; }
         Rectangle {
             height: min(TakingOver.roots.length, 6) * 30px + 8px;

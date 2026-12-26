@@ -1,7 +1,8 @@
-import { ListView, ScrollView, Slider } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
 import {
-    Choice, CommandButton, Field, MenuList, PanelTitle, Reach, Tabs, TextButton, Tick,
+    Choice, CommandButton, Field, Gap, MenuList, PartHeader, Reach, Tabs, TextButton, Tick,
 } from "controls.slint";
 
 // Headings, then what photos can come from.
@@ -83,41 +84,42 @@ export component SourceList inherits Rectangle {
                 y: 8px;
                 width: self.preferred-width;
                 height: 22px;
-                CommandButton { text: "Open…"; compact: true; command: "OpenFolder"; }
+                CommandButton { icon: Icons.plus; compact: true; command: "OpenFolder"; }
             }
             if row.kind == RowKind.collection-heading: HorizontalLayout {
                 x: parent.width - self.preferred-width - 8px;
                 y: 8px;
                 width: self.preferred-width;
                 height: 22px;
-                CommandButton { text: "New…"; compact: true; command: "NewCollection"; }
-                CommandButton { text: "Smart…"; compact: true; command: "NewSmartCollection"; }
+                CommandButton { icon: Icons.rules; compact: true; command: "NewSmartCollection"; }
+                CommandButton { icon: Icons.plus; compact: true; command: "NewCollection"; }
             }
             if row.has-inside: Rectangle {
                 x: 2px + row.depth * 12px;
                 width: 16px;
-                Path {
-                    width: row.open ? 7px : 4px;
-                    height: row.open ? 4px : 7px;
-                    viewbox-width: row.open ? 8 : 5;
-                    viewbox-height: row.open ? 5 : 8;
-                    stroke: Theme.quiet;
-                    stroke-width: 1.5px;
-                    commands: row.open ? "M 0.5 0.5 L 4 4.5 L 7.5 0.5" : "M 0.5 0.5 L 4.5 4 L 0.5 7.5";
-                }
+                Icon { path: row.open ? Icons.down : Icons.right; size: 12px; colour: Theme.quiet; }
                 TouchArea { clicked => { Sources.toggle(index); } }
                 Reach { used => { Sources.toggle(index); } }
             }
+            if !entry.heading: Icon {
+                x: 18px + row.depth * 12px;
+                path: row.kind == RowKind.folder ? Icons.folder
+                    : row.kind == RowKind.set ? Icons.set
+                    : row.kind == RowKind.smart ? Icons.rules
+                    : row.kind == RowKind.manual ? (row.target ? Icons.target : Icons.collection)
+                    : index == 0 ? Icons.photos : Icons.import;
+                size: 14px;
+                colour: row.missing ? Theme.faint : row.current ? Theme.accent : Theme.quiet;
+            }
             if !entry.heading: HorizontalLayout {
-                x: 20px + row.depth * 12px;
-                width: parent.width - self.x - 58px;
+                x: 39px + row.depth * 12px;
+                width: parent.width - self.x - 52px;
                 spacing: 6px;
                 Text {
                     text: row.name;
                     overflow: elide;
                     vertical-alignment: center;
                     color: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.text;
-                    font-italic: row.kind == RowKind.smart;
                 }
                 Text {
                     horizontal-stretch: 1;
@@ -130,7 +132,7 @@ export component SourceList inherits Rectangle {
             }
             if !entry.heading: Text {
                 x: parent.width - self.width - 14px;
-                text: (row.missing ? "?  " : row.target ? "+  " : "") + row.count;
+                text: (row.missing ? "?  " : "") + row.count;
                 color: Theme.quiet;
                 font-size: Theme.small;
             }
@@ -226,16 +228,11 @@ export component FlagButton inherits Rectangle {
     accessible-role: button;
     accessible-label: ["Rejected", "Not flagged", "Picked"][root.flag];
     accessible-action-default => { root.clicked(); }
-    Path {
-        width: 11px;
-        height: 13px;
-        viewbox-width: 11;
-        viewbox-height: 13;
-        stroke: root.on ? Theme.bright : Theme.quiet;
-        stroke-width: 1.4px;
-        fill: root.flag == 2 ? (root.on ? Theme.bright : Theme.quiet) : transparent;
-        commands: root.flag == 0 ? "M 1.5 2.5 L 9.5 10.5 M 9.5 2.5 L 1.5 10.5"
-            : "M 1 12.5 L 1 1 L 10 4 L 1 7.5";
+    Icon {
+        path: root.flag == 0 ? Icons.cross : Icons.flag;
+        size: 15px;
+        solid: root.flag == 2;
+        colour: root.on ? Theme.bright : touch.has-hover ? Theme.text : Theme.quiet;
     }
     touch := TouchArea { clicked => { root.clicked(); } }
     Reach { used => { root.clicked(); } }
@@ -253,42 +250,63 @@ export component Stars inherits HorizontalLayout {
         height: 22px;
         accessible-role: button;
         accessible-label: (i + 1) + " stars";
-        Path {
-            width: 13px;
-            height: 13px;
-            viewbox-width: 20;
-            viewbox-height: 19;
-            stroke: i < root.count ? Theme.bright : touch.has-hover ? Theme.text : Theme.faint;
-            stroke-width: 1px;
-            fill: i < root.count ? Theme.bright : transparent;
-            commands: "M 10 1 L 12.6 7 L 19 7.6 L 14.2 11.9 L 15.6 18.2 L 10 14.9 L 4.4 18.2 L 5.8 11.9 L 1 7.6 L 7.4 7 Z";
+        Icon {
+            path: Icons.star;
+            size: 14px;
+            thickness: 1.1px;
+            solid: i < root.count;
+            colour: i < root.count ? Theme.bright : touch.has-hover ? Theme.text : Theme.faint;
         }
         touch := TouchArea { clicked => { root.chosen(i + 1 == root.count ? i : i + 1); } }
         Reach { used => { root.chosen(i + 1 == root.count ? i : i + 1); } }
     }
 }
 
-component Gap inherits Rectangle {
-    width: 1px;
-    height: 16px;
-    background: Theme.edge;
+// Stars, flags and labels of what is selected.
+export component MarkRow inherits HorizontalLayout {
+    spacing: 10px;
+    VerticalLayout {
+        alignment: center;
+        Stars { count: max(0, Details.stars); chosen(n) => { Details.set-stars(n); } }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 1px;
+            for flag in [2, 0]: FlagButton {
+                flag: flag;
+                on: Details.flag == flag;
+                clicked => { Details.set-flag(Details.flag == flag ? 1 : flag); }
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            for label in [1, 2, 3, 4, 5]: LabelDot {
+                label: label;
+                on: Details.label == label;
+                clicked => { Details.set-label(label); }
+            }
+        }
+    }
 }
 
 export component FilterBar inherits Rectangle {
     public function find() { search.take-focus(); }
     background: Theme.panel;
-    height: 36px + (Filters.has-columns ? 170px : 0px);
+    height: 40px + (Filters.has-columns ? 170px : 0px);
     clip: true;
     VerticalLayout {
         // With a width of its own, it cannot push the panels aside in a small window. What
         // does not fit can be scrolled to.
         Flickable {
-            height: 36px;
+            height: 40px;
             interactive: false;
             content-width: max(self.width, row.min-width);
             row := HorizontalLayout {
                 width: parent.content-width;
-                height: 36px;
+                height: 40px;
                 padding-left: 10px;
                 padding-right: 10px;
                 spacing: 8px;
@@ -297,7 +315,8 @@ export component FilterBar inherits Rectangle {
                     horizontal-stretch: 1;
                     search := Field {
                         min-width: 90px;
-                        placeholder: "Find by name, keyword, camera…";
+                        icon: Icons.search;
+                        placeholder: "Find photos";
                         text <=> Filters.text;
                         edited(text) => { Filters.search(text); }
                         accepted => { Keys.release(); }
@@ -358,6 +377,7 @@ export component FilterBar inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     TextButton {
+                        icon: Filters.has-columns ? Icons.up : Icons.down;
                         text: "More";
                         compact: true;
                         active: Filters.has-columns;
@@ -367,7 +387,9 @@ export component FilterBar inherits Rectangle {
                 VerticalLayout {
                     alignment: center;
                     TextButton {
-                        text: "Clear";
+                        icon: Icons.cross;
+                        name: "Clear the filter";
+                        tip: "Clear the filter";
                         compact: true;
                         enabled: !Filters.empty;
                         clicked => { Filters.clear(); }
@@ -423,6 +445,7 @@ export component FilterBar inherits Rectangle {
             }
         }
     }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 }
 
 export struct Tag { name: string, all: bool }
@@ -470,31 +493,10 @@ export global Details {
 component Part inherits VerticalLayout {
     in property <string> title;
     in property <int> index;
-    Rectangle {
-        height: 30px;
-        accessible-role: button;
-        accessible-label: root.title;
-        accessible-expanded: Details.open[root.index];
-        accessible-action-default => { Details.toggle(root.index); }
-        Rectangle { y: 0px; height: 1px; background: Theme.sunken; }
-        touch := TouchArea { clicked => { Details.toggle(root.index); } }
-        Reach { used => { Details.toggle(root.index); } }
-        Path {
-            x: 14px;
-            width: Details.open[root.index] ? 8px : 5px;
-            height: Details.open[root.index] ? 5px : 8px;
-            viewbox-width: Details.open[root.index] ? 8 : 5;
-            viewbox-height: Details.open[root.index] ? 5 : 8;
-            stroke: Theme.quiet;
-            stroke-width: 1.5px;
-            commands: Details.open[root.index] ? "M 0.5 0.5 L 4 4.5 L 7.5 0.5" : "M 0.5 0.5 L 4.5 4 L 0.5 7.5";
-        }
-        Text {
-            x: 30px;
-            text: root.title;
-            color: touch.has-hover ? Theme.bright : Theme.text;
-            font-weight: 600;
-        }
+    PartHeader {
+        text: root.title;
+        open: Details.open[root.index];
+        toggle => { Details.toggle(root.index); }
     }
     Rectangle {
         height: Details.open[root.index] ? inside.preferred-height : 0px;
@@ -530,31 +532,6 @@ component WordField inherits HorizontalLayout {
 }
 
 export component DetailsPanel inherits VerticalLayout {
-    // Where the self-test should click.
-    out property <length> marks-y: marks.absolute-position.y;
-    marks := HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 10px;
-        padding-bottom: 8px;
-        spacing: 6px;
-        Stars { count: max(0, Details.stars); chosen(n) => { Details.set-stars(n); } }
-        HorizontalLayout {
-            for flag in [2, 0]: FlagButton {
-                flag: flag;
-                on: Details.flag == flag;
-                clicked => { Details.set-flag(Details.flag == flag ? 1 : flag); }
-            }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        HorizontalLayout {
-            padding-top: 2px;
-            for label in [1, 2, 3, 4, 5]: LabelDot {
-                label: label;
-                on: Details.label == label;
-                clicked => { Details.set-label(label); }
-            }
-        }
-    }
     ScrollView {
         vertical-stretch: 1;
         content-width: self.visible-width;
@@ -562,31 +539,33 @@ export component DetailsPanel inherits VerticalLayout {
         VerticalLayout {
             alignment: start;
             Part {
-                title: "Quick Develop";
+                title: "Quick develop";
                 index: 0;
                 for name[i] in Details.quick: HorizontalLayout {
-                    height: 25px;
+                    height: 26px;
                     Text { text: name; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
                     for step in [-2, -1, 1, 2]: TextButton {
-                        text: step == -2 ? "− −" : step == -1 ? "−" : step == 1 ? "+" : "+ +";
+                        icon: step == -2 ? Icons.far-left : step == -1 ? Icons.left : step == 1 ? Icons.right : Icons.far-right;
+                        name: name + (step == -2 ? " much lower" : step == -1 ? " lower" : step == 1 ? " higher" : " much higher");
                         compact: true;
-                        width: 34px;
+                        width: 32px;
                         clicked => { Details.nudge(i, step); }
                     }
                 }
                 HorizontalLayout {
                     padding-top: 4px;
                     alignment: space-between;
-                    CommandButton { text: "Copy…"; compact: true; command: "CopySettings"; }
-                    CommandButton { text: "Paste"; compact: true; command: "PasteSettings"; }
-                    CommandButton { text: "Previous"; compact: true; command: "PastePrevious"; }
-                    CommandButton { text: "Reset"; compact: true; command: "Reset"; }
+                    CommandButton { icon: Icons.wand; text: "Auto"; compact: true; command: "AutoTone"; }
+                    CommandButton { icon: Icons.copy; text: "Copy"; compact: true; command: "CopySettings"; }
+                    CommandButton { icon: Icons.paste; text: "Paste"; compact: true; command: "PasteSettings"; }
+                    CommandButton { icon: Icons.reset; compact: true; command: "Reset"; }
                 }
             }
             Part {
                 title: "Keywords";
                 index: 1;
                 Field {
+                    icon: Icons.tag;
                     placeholder: "Add keywords";
                     text <=> Details.typed;
                     edited(text) => { Details.type(text); }
@@ -602,7 +581,7 @@ export component DetailsPanel inherits VerticalLayout {
                     Reach { used => { Details.edit(i); } }
                     Text {
                         x: 6px;
-                        width: parent.width - 70px;
+                        width: parent.width - 40px;
                         text: tag.name + (tag.all ? "" : "  (some)");
                         overflow: elide;
                         color: tag.all ? Theme.text : Theme.quiet;
@@ -610,8 +589,10 @@ export component DetailsPanel inherits VerticalLayout {
                     remove := TextButton {
                         x: parent.width - self.width;
                         visible: line.hovered;
-                        text: "Remove";
+                        icon: Icons.cross;
+                        name: "Remove " + tag.name;
                         compact: true;
+                        tint: Theme.quiet;
                         clicked => { Details.remove(i); }
                     }
                 }
@@ -673,7 +654,7 @@ export component DetailsPanel inherits VerticalLayout {
             color: Theme.quiet;
             vertical-alignment: center;
         }
-        CommandButton { text: "Sync…"; compact: true; command: "Sync"; }
+        CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; command: "Sync"; }
     }
 }
 
@@ -693,6 +674,8 @@ export global Importing {
     in property <int> naming;
     in property <[string]> presets;
     in property <int> preset;
+    in property <[string]> workflows;
+    in property <int> workflow;
     in property <[string]> collections;
     in property <int> collection;
     in property <bool> smart-previews;
@@ -706,6 +689,7 @@ export global Importing {
     callback set-layout(int);
     callback set-naming(int);
     callback set-preset(int);
+    callback set-workflow(int);
     callback set-collection(int);
     callback toggle-smart;
     callback write;
@@ -752,16 +736,16 @@ export component ImportPanel inherits VerticalLayout {
             alignment: start;
             padding: 14px;
             spacing: 9px;
-            Text { text: "Import photos"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+            Text { text: "Import photos"; color: Theme.bright; font-size: 15px; font-weight: 600; }
             Place { name: "From"; folder: Importing.from; which: 0; }
             Text { text: Importing.summary; color: Theme.quiet; wrap: word-wrap; }
             HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
-                TextButton { text: "Tick all"; compact: true; active: true; clicked => { Importing.tick-all(true); } }
-                TextButton { text: "Tick none"; compact: true; active: true; clicked => { Importing.tick-all(false); } }
+                TextButton { text: "Tick all"; compact: true; active: true; enabled: Importing.summary != ""; clicked => { Importing.tick-all(true); } }
+                TextButton { text: "Tick none"; compact: true; active: true; enabled: Importing.summary != ""; clicked => { Importing.tick-all(false); } }
             }
-            Rectangle { height: 1px; background: Theme.edge; }
+            Rectangle { height: 1px; background: Theme.line; }
             Tabs {
                 names: ["Copy", "Move", "Add"];
                 current: Importing.handling;
@@ -795,7 +779,7 @@ export component ImportPanel inherits VerticalLayout {
                 }
             }
             if Importing.handling != 2: Place { name: "2nd copy"; folder: Importing.backup; which: 2; }
-            Rectangle { height: 1px; background: Theme.edge; }
+            Rectangle { height: 1px; background: Theme.line; }
             Line {
                 name: "Preset";
                 Choice {
@@ -803,6 +787,15 @@ export component ImportPanel inherits VerticalLayout {
                     model: Importing.presets;
                     current: Importing.preset;
                     chosen(index) => { Importing.set-preset(index); }
+                }
+            }
+            Line {
+                name: "Workflow";
+                Choice {
+                    horizontal-stretch: 1;
+                    model: Importing.workflows;
+                    current: Importing.workflow;
+                    chosen(index) => { Importing.set-workflow(index); }
                 }
             }
             Line {

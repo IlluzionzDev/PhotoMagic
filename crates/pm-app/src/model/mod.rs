@@ -17,10 +17,12 @@ mod merges;
 mod presets;
 mod rows;
 mod sections;
+mod speed;
 mod spots;
 #[cfg(test)]
 mod tests;
 mod view;
+mod workflows;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -46,7 +48,7 @@ pub use ai::Ai;
 pub use crop::{CropTool, RATIOS};
 pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
-pub use dialogs::{INTERFACE_SIZES, Item};
+pub use dialogs::{INTERFACE_SIZES, Item, ItemKind};
 use dialogs::{Palette, ShortcutEditor};
 pub use exports::{ExportBatch, ExportList};
 pub use import::{Candidate, ImportFolder, ImportScreen};
@@ -61,8 +63,11 @@ pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
 use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
 pub use sections::Section;
+use speed::Speed;
 pub use spots::{HealTool, Healing};
 pub use view::{Compare, ProofView};
+use workflows::Last;
+pub use workflows::{Deed, Noise, Run, Step, StepKind, Workflow, WorkflowForm, WorkflowList};
 
 /// Things that need the window, the disk or the GPU.
 #[derive(Debug, PartialEq)]
@@ -110,7 +115,9 @@ pub enum Action {
     /// Make this spot of the corrected photo neutral grey.
     PickNeutral([f32; 2]),
     PickColour([f32; 2]),
-    AutoTone,
+    /// Something to do to photos in the background.
+    Run(Box<Run>),
+    WorkflowsChanged,
     /// Read a colour or a brightness for a mask from this spot.
     PickSample([f32; 2]),
     PickLightness([f32; 2]),
@@ -148,8 +155,13 @@ pub enum Action {
     ExportPresetsChanged,
     Export(ExportScope),
     ExportPhoto(PhotoId, Arc<ExportBatch>),
-    /// Let exports wait, or carry on.
-    PauseExports,
+    /// Let something in the list of activities wait, or carry on. By its number.
+    PauseTask(i32),
+    StopTask(i32),
+    /// The button next to it was clicked.
+    TakeTaskOffer(i32),
+    /// Clear what has ended out of the list.
+    ForgetTasks,
     /// Stop whatever is going on in the background.
     StopActivity,
     /// Download a trained model, stop doing so, or delete it.
@@ -172,6 +184,8 @@ pub enum Action {
     Warn(String),
     /// The button next to the message was clicked.
     TakeOffer,
+    /// The message has been read.
+    DropMessage,
 }
 
 /// What the button next to a message does.
@@ -179,6 +193,11 @@ pub enum Action {
 pub enum Offer {
     /// Take back whatever was done last.
     UndoLast,
+    /// Take back a batch by its number.
+    UndoBatch(u64),
+    PutBackWorkflow(usize, Box<Workflow>),
+    /// Tell what went wrong, line by line.
+    Report(String, Vec<String>),
     PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
     PutBackPreset(Box<Entry>),
     ShowExported,
@@ -283,6 +302,10 @@ pub enum Dialog {
     /// All models.
     Models,
     Culling,
+    /// How much noise to remove, from many photos.
+    Noise,
+    /// A workflow to make or change, which is in `Model::workflow_form`.
+    Workflow,
     /// Which topic of the help is open.
     Help(usize),
     Welcome,
@@ -298,6 +321,7 @@ pub enum LeftTab {
     #[serde(alias = "Folders")]
     Library,
     Presets,
+    Actions,
     History,
 }
 
@@ -390,10 +414,32 @@ pub struct Model {
     pub copy_groups: Vec<Group>,
     pub auto_sync: bool,
     /// Changes to many photos, done a few at a time.
-    pending: VecDeque<(PhotoId, Change)>,
+    pending: VecDeque<(PhotoId, u64, Change)>,
+    /// The number of the last batch.
+    batches: u64,
+    /// Batches that were undone, so that nothing more comes of them.
+    pub taken_back: Vec<u64>,
+    /// For each batch that is still being worked out: photos that were changed
+    /// after it was asked for, with the settings from before that.
+    changed_since: BTreeMap<u64, HashMap<PhotoId, Settings>>,
+    last_action: Option<Last>,
+    pub workflows: WorkflowList,
+    pub workflow_form: WorkflowForm,
+    pub noise: Noise,
+    /// Remove noise right away rather than when a photo is opened.
+    pub noise_now: bool,
+    /// How long that takes for one photo, in seconds.
+    pub noise_seconds: f32,
+    /// The list of activities is open.
+    pub show_activity: bool,
 
     /// Move on after rating or flagging a photo.
     pub auto_advance: bool,
+    /// Number keys change sliders while they are held.
+    pub speed_edit: bool,
+    speed: Option<Speed>,
+    /// When a slider was last changed by scrolling.
+    glide: Option<Instant>,
     /// Put the selected photos into a new collection.
     pub collect_selected: bool,
     /// The rules being written for a smart collection.
@@ -443,6 +489,8 @@ pub struct Model {
     pub filmstrip: bool,
     /// What the photo is and how it was taken, on top of it.
     pub show_info: bool,
+    /// How long things take, for those who want to know.
+    pub show_timings: bool,
     /// Show a colour chart instead of photos.
     pub chart: bool,
 
@@ -541,7 +589,20 @@ impl Model {
             copy_groups: Group::ALL.into_iter().filter(|g| g.suits_other_photos()).collect(),
             auto_sync: false,
             pending: VecDeque::new(),
+            batches: 0,
+            taken_back: Vec::new(),
+            changed_since: BTreeMap::new(),
+            last_action: None,
+            workflows: WorkflowList::default(),
+            workflow_form: WorkflowForm::default(),
+            noise: Noise::default(),
+            noise_now: true,
+            noise_seconds: 25.0,
+            show_activity: false,
             auto_advance: false,
+            speed_edit: true,
+            speed: None,
+            glide: None,
             collect_selected: true,
             rules: Rules::default(),
             keyword_search: String::new(),
@@ -569,10 +630,11 @@ impl Model {
             wants_search: false,
             thumb_size: 170.0,
             thumb_marks: true,
-            filter_bar: false,
+            filter_bar: true,
             filter_columns: false,
             filmstrip: true,
             show_info: false,
+            show_timings: false,
             chart: false,
             export: ExportOptions::default(),
             export_form: 0,
@@ -701,6 +763,7 @@ impl Model {
             if history.position() != steps {
                 self.log.add(Done::Edit(id));
             }
+            self.keep_from_batches(id, &before);
             self.save(id);
             self.sync_change(&before, label);
         }

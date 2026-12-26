@@ -121,15 +121,31 @@ commands! {
     ToggleStack "Photo" "Open or Close Stack" ["S"] Library;
     TopOfStack "Photo" "Move to Top of Stack" ["Shift+S"] Library;
     StackByTime "Photo" "Stack by Capture Time…" [];
-    AssistCulling "Photo" "Assisted Culling…" ["Cmd+Shift+U"];
     RemovePhotos "Photo" "Remove from Library or Collection" ["Backspace", "Delete"] Library;
     RemoveRejected "Photo" "Remove Rejected Photos…" ["Cmd+Backspace"];
     Crop "Photo" "Crop and Straighten" ["R"];
     PickWhite "Photo" "Pick White Balance" ["W"];
     PickFocus "Photo" "Pick Focus for Lens Blur" [];
-    AutoTone "Photo" "Auto Tone" ["Cmd+U"];
-    BlackAndWhite "Photo" "Black and White" ["V"];
     PickColour "Photo" "Pick a Colour to Change" [];
+
+    AutoTone "Actions" "Auto Tone" ["Cmd+U"];
+    MatchLight "Actions" "Match Light to This Photo" ["Cmd+Alt+Shift+M"];
+    Straighten "Actions" "Straighten" ["Alt+R"];
+    LensFix "Actions" "Fix Lens Distortion and Fringes" ["Alt+L"];
+    BlackAndWhite "Actions" "Black and White" ["V"];
+    RemoveNoise "Actions" "Remove Noise…" ["Alt+N"];
+    LiftSubject "Actions" "Lift Subject" ["Alt+S"];
+    DeepenSky "Actions" "Deepen Sky" ["Alt+K"];
+    SoftenBackground "Actions" "Soften Background" ["Alt+B"];
+    AssistCulling "Actions" "Assisted Culling…" ["Cmd+Shift+U"];
+    RepeatLast "Actions" "Do the Last Action Again" ["Cmd+Shift+D"];
+    NewWorkflow "Actions" "New Workflow…" ["Alt+W"];
+    Workflow1 "Actions" "Run Workflow 1" ["Cmd+1"];
+    Workflow2 "Actions" "Run Workflow 2" ["Cmd+2"];
+    Workflow3 "Actions" "Run Workflow 3" ["Cmd+3"];
+    Workflow4 "Actions" "Run Workflow 4" ["Cmd+4"];
+    Workflow5 "Actions" "Run Workflow 5" ["Cmd+5"];
+
     Heal "Retouch" "Heal, Clone and Red Eye" ["Q"];
     OtherSource "Retouch" "Another Source for This Spot" ["/"] Develop;
     ShowDust "Retouch" "Show Dust" ["A"] Develop;
@@ -203,8 +219,11 @@ commands! {
     SmallerInterface "View" "Smaller Interface" ["Cmd+Alt+-"];
     FolderPanel "View" "Library Panel" ["Cmd+Alt+1"];
     PresetPanel "View" "Presets Panel" ["Cmd+Alt+2"];
-    HistoryPanel "View" "History Panel" ["Cmd+Alt+3"];
+    ActionPanel "View" "Actions Panel" ["Cmd+Alt+3"];
+    HistoryPanel "View" "History Panel" ["Cmd+Alt+4"];
+    Activity "View" "Activity" ["Cmd+J"];
     Theme "View" "Lighter or Darker Surroundings" [];
+    Timings "View" "Show How Long Things Take" [];
 
     NextSlider "Sliders" "Next Slider" ["."];
     PreviousSlider "Sliders" "Previous Slider" [","];
@@ -243,6 +262,7 @@ impl Command {
             Self::Palette
                 | Self::Shortcuts
                 | Self::FullScreen
+                | Self::Activity
                 | Self::Theme
                 | Self::Library
                 | Self::OpenFolder
@@ -285,6 +305,16 @@ impl Command {
     /// Counting from 0.
     pub fn for_favourite(number: usize) -> Self {
         Self::ALL[Self::Favourite1 as usize + number.min(8)]
+    }
+
+    /// The command for one of the first few workflows, counting from 0.
+    pub fn for_workflow(number: usize) -> Option<Self> {
+        (number < 5).then(|| Self::ALL[Self::Workflow1 as usize + number])
+    }
+
+    /// Which workflow this runs, counting from 0.
+    pub fn workflow(self) -> Option<usize> {
+        (self as usize).checked_sub(Self::Workflow1 as usize).filter(|n| *n < 5)
     }
 
     /// Which favourite preset this stands for, counting from 0.
@@ -392,17 +422,19 @@ impl Shortcut {
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Macs have signs for these, always in this order.
         let mac = cfg!(target_os = "macos");
-        for (on, name) in [
-            (self.command, if mac { "Cmd" } else { "Ctrl" }),
-            (self.alt, if mac { "Option" } else { "Alt" }),
-            (self.shift, "Shift"),
-        ] {
-            if on {
-                write!(f, "{name}+")?;
-            }
+        let held = if mac {
+            [(self.alt, "⌥"), (self.shift, "⇧"), (self.command, "⌘")]
+        } else {
+            [(self.command, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")]
+        };
+        for (_, name) in held.into_iter().filter(|(on, _)| *on) {
+            f.write_str(name)?;
         }
         match self.key.as_str() {
+            "backspace" if mac => f.write_str("⌫"),
+            "delete" if mac => f.write_str("⌦"),
             "left" => f.write_str("←"),
             "right" => f.write_str("→"),
             "up" => f.write_str("↑"),
@@ -548,6 +580,9 @@ mod tests {
         assert_eq!(map.find(&slash, Place::Develop), Some(Command::Before));
         assert_eq!(Command::Favourite9.favourite(), Some(8));
         assert_eq!(Command::Library.favourite(), None);
+        assert_eq!(Command::for_workflow(4), Some(Command::Workflow5));
+        assert_eq!(Command::Workflow5.workflow(), Some(4));
+        assert_eq!((Command::for_workflow(5), Command::NewWorkflow.workflow()), (None, None));
     }
 
     #[test]

@@ -1,0 +1,771 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Commands, Keys, Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
+import {
+    Choice, CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap, MenuList,
+    PanelTitle, ProgressLine, Reach, Sheet, SheetTitle, Switch, TextButton, Touch,
+} from "controls.slint";
+
+export struct WorkflowRow { name: string, about: string, keys: string }
+
+// Something that goes on, waits its turn, or has ended.
+export struct JobRow {
+    id: int,
+    name: string,
+    // How far it is, or how it went.
+    about: string,
+    icon: string,
+    share: float,
+    // Waiting, going, paused, done, or something went wrong.
+    state: int,
+    can-pause: bool,
+    can-stop: bool,
+    // What can be done about it now, such as "Undo".
+    offer: string,
+}
+
+// A step of the workflow that is being put together.
+export struct StepForm {
+    icon: string,
+    name: string,
+    choices: [string],
+    choice: int,
+    more-choices: [string],
+    more-choice: int,
+    has-text: bool,
+    text: string,
+    placeholder: string,
+    // Why it cannot be done as it is.
+    problem: string,
+}
+export struct StepKind { icon: string, name: string }
+
+// Doing things to one photo or to many.
+export global Flow {
+    // What actions are for, such as "24 selected photos".
+    in property <string> scope;
+    in property <int> count;
+    // Several are selected, but only the one on screen would change.
+    in property <bool> can-widen;
+    in property <bool> is-wide;
+    // The last action, to do again.
+    in property <string> last;
+    in property <[WorkflowRow]> workflows;
+    in property <[string]> workflow-names;
+    callback run-workflow(int);
+    // The row, and the place in its menu.
+    callback workflow-menu(int, int);
+
+    // The bar over the selected photos.
+    in property <bool> has-bar;
+    in property <[string]> favourites;
+    callback use-favourite(int);
+    callback select-none;
+
+    // What is going on.
+    in property <[JobRow]> jobs;
+    in property <bool> is-open;
+    in property <int> going;
+    in property <float> share;
+    in property <string> summary;
+    in property <bool> has-finished;
+    callback toggle-activity;
+    callback pause(int);
+    callback stop(int);
+    callback take-offer(int);
+    callback clear-finished;
+
+    // Removing noise from many photos.
+    in property <string> noise-scope;
+    in property <bool> noise-by-iso;
+    in property <float> noise-amount;
+    in property <string> noise-text;
+    in property <[string]> noise-from;
+    in property <int> noise-from-at;
+    in property <bool> noise-now;
+    in property <string> noise-note;
+    in property <bool> noise-can-start;
+    callback set-noise-by-iso(bool);
+    callback set-noise-amount(float);
+    callback set-noise-from(int);
+    callback toggle-noise-now;
+    callback start-noise;
+    callback clear-noise;
+
+    // Putting a workflow together.
+    in property <string> form-title;
+    in-out property <string> form-name;
+    in property <[StepForm]> steps;
+    in property <[StepKind]> kinds;
+    in property <bool> only-unedited;
+    in property <string> form-problem;
+    in property <string> form-count;
+    callback type-name(string);
+    callback add-step(int);
+    callback remove-step(int);
+    // The step, and one up or down.
+    callback move-step(int, int);
+    callback choose-option(int, int);
+    callback choose-more(int, int);
+    callback type-option(int, string);
+    callback toggle-unedited;
+    callback save-form(bool);
+}
+
+// One thing to do, with its picture.
+component Tile inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <string> command;
+    in property <bool> enabled: true;
+    horizontal-stretch: 1;
+    // The same for all in a row, whatever their names are.
+    preferred-width: 40px;
+    min-width: 40px;
+    height: 34px;
+    border-radius: Theme.corner;
+    background: !enabled ? transparent : touch.has-hover ? Theme.strong : Theme.hover;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { Commands.run(root.command); }
+    Icon {
+        x: 9px;
+        path: root.icon;
+        size: 16px;
+        colour: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
+    }
+    Text {
+        x: 32px;
+        width: parent.width - 36px;
+        text: root.text;
+        overflow: elide;
+        color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
+    }
+    touch := Touch {
+        enabled: root.enabled;
+        tip: Commands.tip(root.command, Commands.version);
+        clicked => { Commands.run(root.command); }
+    }
+    Reach { usable: root.enabled; used => { Commands.run(root.command); } }
+}
+
+component TileRow inherits HorizontalLayout {
+    padding-left: 10px;
+    padding-right: 10px;
+    padding-bottom: 5px;
+    spacing: 5px;
+}
+
+// The list of things to do, on the left.
+export component ActionsPanel inherits Rectangle {
+    private property <bool> any: Flow.count > 0;
+    private property <int> chosen;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := VerticalLayout {
+            width: parent.visible-width;
+            alignment: start;
+            // What all of this is for comes first.
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 6px;
+                Rectangle {
+                    height: Flow.can-widen ? 58px : 32px;
+                    border-radius: Theme.corner;
+                    background: Flow.count > 1 ? Theme.accent-soft : Theme.sunken;
+                    Icon {
+                        x: 10px;
+                        y: 8px;
+                        path: Flow.count > 1 ? Icons.photos : Icons.photo;
+                        colour: Flow.count > 1 ? Theme.accent : Theme.quiet;
+                    }
+                    Text {
+                        x: 33px;
+                        y: 8px;
+                        width: parent.width - 41px;
+                        text: Flow.scope;
+                        color: Flow.count > 1 ? Theme.bright : Theme.text;
+                        overflow: elide;
+                    }
+                    if Flow.can-widen: Switch {
+                        x: 10px;
+                        y: 30px;
+                        width: parent.width - 20px;
+                        text: "All selected photos";
+                        tip: Commands.tip("AutoSync", Commands.version);
+                        on: Flow.is-wide;
+                        toggled => { Commands.run("AutoSync"); }
+                    }
+                }
+            }
+            PanelTitle { text: "Quick"; }
+            TileRow {
+                Tile { text: "Auto tone"; icon: Icons.wand; command: "AutoTone"; enabled: root.any; }
+                Tile { text: "Straighten"; icon: Icons.level; command: "Straighten"; enabled: root.any; }
+            }
+            TileRow {
+                Tile { text: "Match light"; icon: Icons.match; command: "MatchLight"; enabled: Flow.count > 1; }
+                Tile { text: "B&W"; icon: Icons.monochrome; command: "BlackAndWhite"; enabled: root.any; }
+            }
+            TileRow {
+                Tile { text: "Copy…"; icon: Icons.copy; command: "CopySettings"; enabled: root.any; }
+                Tile { text: "Paste"; icon: Icons.paste; command: "PasteSettings"; enabled: root.any; }
+            }
+            PanelTitle { text: "Smart"; }
+            TileRow {
+                Tile { text: "Denoise…"; icon: Icons.noise; command: "RemoveNoise"; enabled: root.any; }
+                Tile { text: "Cull…"; icon: Icons.cull; command: "AssistCulling"; }
+            }
+            TileRow {
+                Tile { text: "Lift subject"; icon: Icons.subject; command: "LiftSubject"; enabled: root.any; }
+                Tile { text: "Deepen sky"; icon: Icons.sky; command: "DeepenSky"; enabled: root.any; }
+            }
+            TileRow {
+                Tile { text: "Lens blur"; icon: Icons.blur; command: "SoftenBackground"; enabled: root.any; }
+                Tile { text: "Do it again"; icon: Icons.sync; command: "RepeatLast"; enabled: Flow.last != "" && root.any; }
+            }
+            HorizontalLayout {
+                padding-right: 8px;
+                PanelTitle { text: "Workflows"; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    CommandButton { icon: Icons.plus; name: "New workflow"; compact: true; command: "NewWorkflow"; }
+                }
+            }
+            if Flow.workflows.length == 0: HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: "A workflow does several things in a row, to as many photos as you like.";
+                    color: Theme.quiet;
+                    wrap: word-wrap;
+                }
+            }
+            for flow[index] in Flow.workflows: line := Rectangle {
+                height: 46px;
+                private property <bool> hovered: touch.has-hover || more.hovered || go.hovered || Keys.walking;
+                background: hovered ? Theme.hover : transparent;
+                accessible-role: list-item;
+                accessible-label: flow.name;
+                touch := TouchArea {
+                    clicked => { Flow.workflow-menu(index, 0); }
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                            root.open-menu(index,
+                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
+                                self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                        }
+                    }
+                }
+                Reach { ring-radius: 0px; used => { Flow.run-workflow(index); } }
+                Icon {
+                    x: 14px;
+                    path: Icons.workflow;
+                    size: 18px;
+                    colour: line.hovered ? Theme.bright : Theme.quiet;
+                }
+                Text {
+                    x: 42px;
+                    y: 7px;
+                    width: parent.width - self.x - (line.hovered ? 72px : flow.keys != "" ? 62px : 12px);
+                    text: flow.name;
+                    color: line.hovered ? Theme.bright : Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    x: 42px;
+                    y: 24px;
+                    width: parent.width - self.x - (line.hovered ? 72px : 12px);
+                    text: flow.about;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                    overflow: elide;
+                }
+                if flow.keys != "" && !line.hovered: Text {
+                    x: parent.width - self.width - 14px;
+                    y: 8px;
+                    text: flow.keys;
+                    color: Theme.faint;
+                    font-size: Theme.small;
+                }
+                more := TextButton {
+                    x: parent.width - self.width - 38px;
+                    visible: line.hovered;
+                    icon: Icons.dots;
+                    name: "More about " + flow.name;
+                    compact: true;
+                    clicked => { root.open-menu(index, 40px, self.absolute-position.y + self.height - root.absolute-position.y); }
+                }
+                go := TextButton {
+                    x: parent.width - self.width - 10px;
+                    visible: line.hovered;
+                    icon: Icons.play;
+                    primary: true;
+                    enabled: root.any;
+                    compact: true;
+                    tip: "Run on " + Flow.scope;
+                    clicked => { Flow.run-workflow(index); }
+                }
+            }
+            Rectangle { height: 12px; }
+        }
+    }
+    function open-menu(index: int, x: length, y: length) {
+        root.chosen = index;
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+    menu := PopupWindow {
+        x: min(root.menu-x, root.width - self.width - 4px);
+        y: min(root.menu-y, root.height - self.height - 4px);
+        width: 180px;
+        height: 5 * 26px + 8px;
+        MenuList {
+            items: ["Change…", "Run", "Duplicate", "Move up", "Delete"];
+            chosen(index) => {
+                if (index == 1) { Flow.run-workflow(root.chosen); } else { Flow.workflow-menu(root.chosen, index); }
+            }
+        }
+    }
+}
+
+// Appears over the photos as soon as several are selected.
+export component SelectionBar inherits Rectangle {
+    in property <length> room;
+    private property <bool> wide: root.room > 700px;
+    width: min(row.preferred-width, root.room - 20px);
+    height: 44px;
+    border-radius: 12px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #000000a0;
+    TouchArea { }
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        TextButton {
+            icon: Icons.cross;
+            tint: Theme.quiet;
+            tip: Commands.tip("SelectNone", Commands.version);
+            clicked => { Commands.run("SelectNone"); }
+        }
+        HorizontalLayout {
+            padding-right: 8px;
+            spacing: 5px;
+            Text { text: Flow.count; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
+            Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
+        }
+        Gap { }
+        Rectangle { width: 4px; }
+        CommandButton { icon: Icons.wand; text: root.wide ? "Auto" : ""; command: "AutoTone"; }
+        CommandButton { icon: Icons.noise; text: root.wide ? "Denoise" : ""; command: "RemoveNoise"; }
+        CommandButton { icon: Icons.match; text: root.wide ? "Match" : ""; command: "MatchLight"; }
+        CommandButton { icon: Icons.paste; text: root.wide ? "Paste" : ""; command: "PasteSettings"; }
+        Choice {
+            plain: true;
+            upwards: true;
+            list-width: 230px;
+            model: Flow.favourites;
+            current: -1;
+            otherwise: "Preset";
+            chosen(index) => { Flow.use-favourite(index); }
+        }
+        Choice {
+            plain: true;
+            upwards: true;
+            list-width: 230px;
+            model: Flow.workflow-names;
+            current: -1;
+            otherwise: "Workflow";
+            chosen(index) => { Flow.run-workflow(index); }
+        }
+        Rectangle { width: 4px; }
+        CommandButton { icon: Icons.export; text: "Export"; active: true; command: "Export"; }
+    }
+}
+
+component JobLine inherits Rectangle {
+    in property <JobRow> job;
+    height: 58px;
+    Icon {
+        x: 14px;
+        y: 11px;
+        path: job.state == 3 ? Icons.check : job.state == 4 ? Icons.warning : job.icon;
+        colour: job.state == 3 ? Theme.accent : job.state == 4 ? Theme.problem : job.state == 1 ? Theme.bright : Theme.quiet;
+    }
+    Text {
+        x: 40px;
+        y: 10px;
+        width: buttons.x - self.x - 8px;
+        text: job.name;
+        color: job.state >= 3 ? Theme.text : Theme.bright;
+        overflow: elide;
+    }
+    Text {
+        x: 40px;
+        y: 29px;
+        width: job.state == 1 || job.state == 2 ? parent.width - self.x - 14px : buttons.x - self.x - 8px;
+        text: job.about;
+        color: Theme.quiet;
+        font-size: Theme.small;
+        overflow: elide;
+    }
+    if job.state == 1 || job.state == 2: ProgressLine {
+        x: 40px;
+        y: 47px;
+        width: parent.width - 54px;
+        height: 3px;
+        share: job.share;
+        waits: job.state == 2;
+    }
+    buttons := HorizontalLayout {
+        x: parent.width - self.width - 8px;
+        y: 5px;
+        width: self.preferred-width;
+        height: 24px;
+        spacing: 2px;
+        if job.can-pause: TextButton {
+            icon: job.state == 2 ? Icons.play : Icons.pause;
+            name: job.state == 2 ? "Carry on" : "Pause";
+            tip: self.name;
+            compact: true;
+            clicked => { Flow.pause(job.id); }
+        }
+        if job.can-stop: TextButton {
+            icon: Icons.stop;
+            name: "Stop";
+            tip: "Stop";
+            compact: true;
+            clicked => { Flow.stop(job.id); }
+        }
+        if job.offer != "": TextButton {
+            text: job.offer;
+            compact: true;
+            active: true;
+            clicked => { Flow.take-offer(job.id); }
+        }
+    }
+}
+
+// Everything that goes on or has ended since the app was started.
+export component ActivityPanel inherits Sheet {
+    in property <length> room;
+    width: 350px;
+    height: min(root.room, 44px + (Flow.jobs.length == 0 ? 74px : Flow.jobs.length * 58px + 6px));
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 42px;
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: "Activity";
+            color: Theme.bright;
+            font-size: Theme.title;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                if Flow.has-finished: TextButton { text: "Clear"; compact: true; clicked => { Flow.clear-finished(); } }
+                TextButton {
+                    icon: Icons.cross;
+                    name: "Close";
+                    compact: true;
+                    tint: Theme.quiet;
+                    clicked => { Flow.toggle-activity(); }
+                }
+            }
+        }
+    }
+    Rectangle { x: 1px; y: 42px; width: parent.width - 2px; height: 1px; background: Theme.edge; }
+    if Flow.jobs.length == 0: Text {
+        x: 14px;
+        y: 56px;
+        width: parent.width - 28px;
+        text: "Nothing is going on. Exports, imports and bulk edits show up here, and carry on while you work.";
+        color: Theme.quiet;
+        wrap: word-wrap;
+    }
+    if Flow.jobs.length > 0: ListView {
+        x: 1px;
+        y: 44px;
+        width: parent.width - 2px;
+        height: parent.height - 48px;
+        for job in Flow.jobs: JobLine { job: job; }
+    }
+}
+
+// How much noise to remove, and from which photos.
+export component NoiseDialog inherits Sheet {
+    width: 440px;
+    height: content.preferred-height;
+    content := VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        SheetTitle { text: "Remove noise"; about: Flow.noise-scope; }
+        HorizontalLayout {
+            spacing: 8px;
+            for way[index] in [
+                { name: "Match the ISO", about: "More where there is more noise", by-iso: true },
+                { name: "The same for all", about: "One amount for every photo", by-iso: false },
+            ]: Rectangle {
+                horizontal-stretch: 1;
+                preferred-width: 100px;
+                height: 54px;
+                border-radius: 8px;
+                border-width: way.by-iso == Flow.noise-by-iso ? 1.5px : 1px;
+                border-color: way.by-iso == Flow.noise-by-iso ? Theme.accent : Theme.edge;
+                background: way.by-iso == Flow.noise-by-iso ? Theme.accent-soft : over.has-hover ? Theme.hover : transparent;
+                accessible-role: radio-button;
+                accessible-label: way.name;
+                accessible-checked: way.by-iso == Flow.noise-by-iso;
+                Text { x: 12px; y: 10px; text: way.name; color: Theme.bright; font-weight: 600; }
+                Text {
+                    x: 12px;
+                    y: 29px;
+                    width: parent.width - 20px;
+                    text: way.about;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                    overflow: elide;
+                }
+                over := TouchArea { clicked => { Flow.set-noise-by-iso(way.by-iso); } }
+                Reach { in-dialog: true; ring-radius: 8px; used => { Flow.set-noise-by-iso(way.by-iso); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text { width: 74px; text: Flow.noise-by-iso ? "Strength" : "Amount"; color: Theme.quiet; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                DialogLevel {
+                    name: "Amount";
+                    minimum: 5;
+                    maximum: 100;
+                    value: Flow.noise-amount;
+                    changed(value) => { Flow.set-noise-amount(value); }
+                }
+            }
+            Text { width: 74px; text: Flow.noise-text; color: Theme.bright; vertical-alignment: center; horizontal-alignment: right; }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Text { width: 74px; text: "Photos"; color: Theme.quiet; vertical-alignment: center; }
+            DialogChoice {
+                horizontal-stretch: 1;
+                model: Flow.noise-from;
+                current: Flow.noise-from-at;
+                chosen(index) => { Flow.set-noise-from(index); }
+            }
+        }
+        DialogTick {
+            text: "Get the photos ready now, in the background";
+            on: Flow.noise-now;
+            toggled => { Flow.toggle-noise-now(); }
+        }
+        Text { text: Flow.noise-note; color: Theme.quiet; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 6px;
+            DialogButton {
+                text: "Take it back out";
+                tip: "Sets AI denoise to 0 for these photos";
+                clicked => { Flow.clear-noise(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            DialogButton { text: "Cancel"; clicked => { Commands.close-dialog(); } }
+            DialogButton {
+                text: "Remove noise";
+                primary: true;
+                enabled: Flow.noise-can-start;
+                clicked => { Flow.start-noise(); }
+            }
+        }
+    }
+}
+
+component StepLine inherits Rectangle {
+    in property <StepForm> step;
+    in property <int> index;
+    in property <int> count;
+    private property <bool> hovered: over.has-hover || up.hovered || down.hovered || drop.hovered || Keys.tabbing;
+    height: 44px;
+    border-radius: 8px;
+    background: Theme.hover;
+    over := TouchArea { }
+    Text { x: 10px; width: 14px; text: root.index + 1; color: Theme.faint; font-size: Theme.small; horizontal-alignment: center; }
+    Icon { x: 30px; path: step.icon; colour: Theme.text; }
+    Text {
+        x: 54px;
+        width: 110px;
+        text: step.name;
+        color: step.problem == "" ? Theme.bright : Theme.problem;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 164px;
+        width: parent.width - self.x - 88px;
+        height: 28px;
+        spacing: 6px;
+        if step.choices.length > 0: DialogChoice {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            model: step.choices;
+            current: step.choice;
+            otherwise: "Choose…";
+            chosen(at) => { Flow.choose-option(root.index, at); }
+        }
+        if step.more-choices.length > 0: DialogChoice {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            model: step.more-choices;
+            current: step.more-choice;
+            chosen(at) => { Flow.choose-more(root.index, at); }
+        }
+        if step.has-text: DialogField {
+            horizontal-stretch: 1;
+            text: step.text;
+            placeholder: step.placeholder;
+            edited(text) => { Flow.type-option(root.index, text); }
+        }
+    }
+    HorizontalLayout {
+        x: parent.width - self.width - 6px;
+        width: self.preferred-width;
+        height: 24px;
+        up := DialogButton {
+            icon: Icons.up;
+            name: "Move up";
+            compact: true;
+            enabled: root.index > 0;
+            clicked => { Flow.move-step(root.index, -1); }
+        }
+        down := DialogButton {
+            icon: Icons.down;
+            name: "Move down";
+            compact: true;
+            enabled: root.index + 1 < root.count;
+            clicked => { Flow.move-step(root.index, 1); }
+        }
+        drop := DialogButton {
+            icon: Icons.trash;
+            name: "Remove this step";
+            compact: true;
+            tint: Theme.quiet;
+            clicked => { Flow.remove-step(root.index); }
+        }
+    }
+}
+
+// Several things to do in a row.
+export component WorkflowDialog inherits Sheet {
+    in property <length> room;
+    width: 760px;
+    height: min(560px, root.room);
+    VerticalLayout {
+        padding: 18px;
+        spacing: 14px;
+        SheetTitle {
+            text: Flow.form-title;
+            about: "Every step is done to every photo, from top to bottom. It all runs in the background and is one step to undo.";
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 16px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 10px;
+                DialogField {
+                    placeholder: "Name, such as “Evening portraits”";
+                    text <=> Flow.form-name;
+                    focus-at-start: true;
+                    edited(text) => { Flow.type-name(text); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        if Flow.steps.length == 0: Rectangle {
+                            height: 90px;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.edge;
+                            Text { text: "Choose the first step on the right."; color: Theme.quiet; }
+                        }
+                        for step[index] in Flow.steps: StepLine { step: step; index: index; count: Flow.steps.length; }
+                    }
+                }
+                DialogTick {
+                    text: "Leave photos alone that have been edited already";
+                    on: Flow.only-unedited;
+                    toggled => { Flow.toggle-unedited(); }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.edge; }
+            VerticalLayout {
+                width: 178px;
+                PanelTitle { text: "Add a step"; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        for kind[index] in Flow.kinds: Rectangle {
+                            height: 27px;
+                            border-radius: Theme.corner;
+                            background: over.has-hover ? Theme.chosen : transparent;
+                            accessible-role: button;
+                            accessible-label: "Add " + kind.name;
+                            accessible-action-default => { Flow.add-step(index); }
+                            Icon { x: 12px; path: kind.icon; size: 15px; colour: over.has-hover ? Theme.bright : Theme.quiet; }
+                            Text { x: 36px; text: kind.name; color: over.has-hover ? Theme.bright : Theme.text; }
+                            over := TouchArea { clicked => { Flow.add-step(index); } }
+                            Reach { in-dialog: true; used => { Flow.add-step(index); } }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.edge; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: Flow.form-problem;
+                color: Theme.problem;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            DialogButton { text: "Cancel"; clicked => { Commands.close-dialog(); } }
+            DialogButton { text: "Save"; active: true; clicked => { Flow.save-form(false); } }
+            DialogButton {
+                text: Flow.form-count == "" ? "Save and run" : "Save and run on " + Flow.form-count;
+                primary: true;
+                enabled: Flow.count > 0;
+                clicked => { Flow.save-form(true); }
+            }
+        }
+    }
+}

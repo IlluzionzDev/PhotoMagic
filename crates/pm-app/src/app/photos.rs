@@ -4,12 +4,21 @@ use std::time::{Duration, Instant};
 
 use pm_catalog::{FileId, PhotoId};
 use pm_engine::needs_detail;
-use slint::{ComponentHandle, SharedString};
+use slint::ComponentHandle;
 
 use super::App;
 use crate::loader::{Loaded, RawJob};
 use crate::model::{Compare, Model, Screen};
 use crate::{folders, ui};
+
+/// Why there is nothing to see, if something can be done about it.
+#[derive(Clone, Copy)]
+enum Empty {
+    Not = 0,
+    Library = 1,
+    Import = 2,
+    Filtered = 3,
+}
 
 /// GPU memory for decoded photos. The current photo always gets what it needs;
 /// its neighbours are only loaded ahead if they fit as well.
@@ -133,9 +142,9 @@ impl App {
     /// Says what is on screen, or why there is nothing.
     pub(super) fn describe(&self) {
         let model = self.model.borrow();
-        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
         let entry = self.open_file(&model).and_then(|f| self.entries.get(&f));
         let failure = entry.and_then(|e| e.failure.as_ref());
+        let mut empty = Empty::Not;
         let message = match model.current() {
             _ if model.screen == Screen::Import => {
                 let import = &model.import;
@@ -146,7 +155,8 @@ impl App {
                 } else if let Some(from) = &import.plan.from {
                     format!("There are no photos in “{}”.", folders::name(from))
                 } else {
-                    "Choose a folder or a memory card on the right.".into()
+                    empty = Empty::Import;
+                    "Choose a folder or a memory card to see what is on it.".into()
                 }
             }
             Some(id) if model.screen.shows_photo() => match (model.locked.get(&id), failure) {
@@ -158,22 +168,21 @@ impl App {
             Some(_) => String::new(),
             None if self.is_reading() => "Looking for photos…".into(),
             None if model.unfiltered > 0 => {
-                "No photos match the filter. Press Esc to clear it.".into()
+                empty = Empty::Filtered;
+                "No photos match the filter.".into()
             }
-            None if model.library.live().next().is_none() => format!(
-                "Open a folder of photos ({key}+O), or import them from a memory card \
-                 ({key}+Shift+I)."
-            ),
+            None if model.library.live().next().is_none() => {
+                empty = Empty::Library;
+                "Open a folder of photos to edit them where they are, or import them from a \
+                 memory card."
+                    .into()
+            }
             None => format!("There are no photos in “{}”.", model.source_name()),
         };
         let stage = self.ui.global::<ui::Stage>();
         stage.set_message(message.into());
+        stage.set_empty(empty as i32);
         stage.set_is_over_photo(model.screen.shows_photo() && failure.is_some());
-        let name = model.current().filter(|_| model.screen != Screen::Import).map(|id| {
-            let name = model.name_of(id);
-            format!("{name}   {} of {}", model.index + 1, model.photos.len())
-        });
-        self.ui.set_photo_name(name.map_or_else(SharedString::default, Into::into));
     }
 
     pub(super) fn loaded(&mut self, loaded: Loaded) {

@@ -11,8 +11,10 @@ use pm_catalog::{
     Reader, Source, Write, find_photos, size_and_time, time,
 };
 
+use super::jobs::IMPORTS;
 use super::{App, Message};
-use crate::model::{Action, Candidate, Dialog, ImportFolder};
+use crate::flow::Picture;
+use crate::model::{Action, Candidate, Dialog, ImportFolder, Offer};
 use crate::sidecars::{Batch, Written};
 use crate::{bin, folders};
 
@@ -399,6 +401,10 @@ impl App {
                 }
                 self.model.borrow_mut().relist();
                 self.import_finished(plan, added, known, &problems, failed, cancelled);
+                // A stopped import is not what was wanted, so nothing more is done to it.
+                if let Some(name) = plan.workflow.as_ref().filter(|_| !plan.quiet && !cancelled) {
+                    self.model.borrow_mut().run_after_import(name, running.new);
+                }
             }
         }
     }
@@ -434,6 +440,7 @@ impl App {
             text += &format!(", {known} already in the library");
         }
         if lines.is_empty() {
+            self.ended(IMPORTS, Picture::Import, "Import".into(), text.clone(), false, None);
             self.say(text, false);
         } else {
             match failed {
@@ -441,6 +448,8 @@ impl App {
                 n => text += &format!(", {n} failed"),
             }
             self.status = None;
+            let report = Some(Offer::Report(text.clone(), lines.clone()));
+            self.ended(IMPORTS, Picture::Import, "Import".into(), text.clone(), failed > 0, report);
             self.model.borrow_mut().dialog = Some(Dialog::Report(text, lines));
         }
         self.describe();
@@ -455,43 +464,16 @@ impl App {
         !self.imports.is_empty() || !self.reading.is_empty()
     }
 
-    /// What is going on in the background, how far it is, and whether it can be
-    /// stopped.
-    pub(super) fn activity(&self) -> Option<(String, f32)> {
-        let mut parts = Vec::new();
-        let (mut done, mut total) = (0.0, 0.0);
-        for running in &self.imports {
-            let verb = if running.job.plan.quiet { "Reading" } else { "Importing" };
-            parts.push(format!("{verb} {} of {}", running.done, running.total));
-            done += running.done as f32;
-            total += running.total as f32;
+    /// What is being read in: whether nobody asked for it, how many photos are
+    /// done, and how many there are.
+    pub(super) fn importing(&self) -> Vec<(bool, usize, usize)> {
+        self.imports.iter().map(|r| (r.job.plan.quiet, r.done, r.total)).collect()
+    }
+
+    pub(super) fn stop_import(&self, at: usize) {
+        if let Some(running) = self.imports.get(at) {
+            running.job.cancel();
         }
-        if self.is_exporting() {
-            let all = self.exports.total + self.model.borrow().exports_pending();
-            let verb = if self.is_export_paused() { "Paused at" } else { "Exporting" };
-            parts.push(format!("{verb} {} of {all}", (self.exports.done + 1).min(all)));
-            done += self.exports.done as f32 + self.assist.export;
-            total += all as f32;
-        }
-        if let Some((verb, share)) = self.merge_activity() {
-            parts.push(verb.into());
-            done += share;
-            total += 1.0;
-        }
-        for (what, share) in self.cull_activity().into_iter().chain(self.assist_activity()) {
-            parts.push(what);
-            done += share;
-            total += 1.0;
-        }
-        if self.smart_left > 0 {
-            parts.push(format!("Smart previews: {} left", self.smart_left));
-        }
-        // A few are ready before anyone has read this.
-        if self.ahead_left > 100 {
-            parts.push(format!("Thumbnails: {} left", self.ahead_left));
-        }
-        let share = if total == 0.0 { 0.0 } else { done / total };
-        (!parts.is_empty()).then(|| (parts.join("   "), share))
     }
 
     /// Whether something is going on that should not stop when nobody is there.
@@ -501,7 +483,8 @@ impl App {
             || self.merge_activity().is_some()
             || self.is_culling()
             || self.smart_left > 0
-            || !self.assist_activity().is_empty()
+            || self.works_for_long()
+            || self.is_assisting()
     }
 
     pub(super) fn stop_activity(&mut self) {
@@ -512,7 +495,12 @@ impl App {
         self.stop_merge();
         self.stop_culling();
         self.stop_assist();
-        // Thumbnails are made when they are needed, or the next time.
+        self.stop_jobs();
+        self.stop_loader();
+    }
+
+    /// Thumbnails are made when they are needed, or the next time.
+    pub(super) fn stop_loader(&mut self) {
         self.loader.stop();
         (self.smart_left, self.ahead_left) = (0, 0);
     }

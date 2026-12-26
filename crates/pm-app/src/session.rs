@@ -10,7 +10,7 @@ use pm_export::ExportOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    Brush, CullOptions, Healing, LeftTab, MergeOptions, Model, ProofView, Screen, Section,
+    Brush, CullOptions, Healing, LeftTab, MergeOptions, Model, Noise, ProofView, Screen, Section,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -26,6 +26,8 @@ pub struct Session {
     pub editor: Option<PathBuf>,
     pub merge: MergeOptions,
     pub cull: CullOptions,
+    pub noise: Noise,
+    pub noise_later: bool,
     /// How the panels are arranged. `None` uses whatever is usual.
     pub panels: Option<Panels>,
     pub view: Option<LibraryView>,
@@ -57,10 +59,12 @@ pub struct LibraryView {
     pub this_folder_only: bool,
     pub thumb_size: f32,
     pub plain_thumbs: bool,
-    pub filter_bar: bool,
+    pub no_filter_bar: bool,
     pub no_filmstrip: bool,
     pub show_info: bool,
+    pub show_timings: bool,
     pub auto_advance: bool,
+    pub no_speed_edit: bool,
     pub open_folders: BTreeSet<PathBuf>,
     pub closed_sets: BTreeSet<CollectionId>,
     pub closed_details: BTreeSet<usize>,
@@ -87,6 +91,8 @@ impl Session {
             editor: model.editor.clone(),
             merge: model.merge,
             cull: model.cull,
+            noise: model.noise,
+            noise_later: !model.noise_now,
             second_window: model.second_window,
             panels: Some(Panels {
                 left: model.left_tab,
@@ -104,10 +110,12 @@ impl Session {
                 this_folder_only: !model.query.subfolders,
                 thumb_size: model.thumb_size,
                 plain_thumbs: !model.thumb_marks,
-                filter_bar: model.filter_bar,
+                no_filter_bar: !model.filter_bar,
                 no_filmstrip: !model.filmstrip,
                 show_info: model.show_info,
+                show_timings: model.show_timings,
                 auto_advance: model.auto_advance,
+                no_speed_edit: !model.speed_edit,
                 open_folders: model.open_folders.clone(),
                 closed_sets: model.closed_sets.clone(),
                 closed_details: model.closed_details.clone(),
@@ -124,6 +132,7 @@ impl Session {
         model.merge = self.merge;
         model.second_window = self.second_window;
         model.change_culling(|c| *c = self.cull);
+        (model.noise, model.noise_now) = (self.noise, !self.noise_later);
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);
             (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);
@@ -137,9 +146,11 @@ impl Session {
             if view.thumb_size >= 90.0 {
                 model.thumb_size = view.thumb_size.min(420.0);
             }
-            (model.thumb_marks, model.filter_bar) = (!view.plain_thumbs, view.filter_bar);
+            (model.thumb_marks, model.filter_bar) = (!view.plain_thumbs, !view.no_filter_bar);
             (model.filmstrip, model.show_info) = (!view.no_filmstrip, view.show_info);
             model.auto_advance = view.auto_advance;
+            model.speed_edit = !view.no_speed_edit;
+            model.show_timings = view.show_timings;
             (model.open_folders, model.closed_sets) = (view.open_folders, view.closed_sets);
             model.closed_details = view.closed_details;
             model.import.plan = view.import;

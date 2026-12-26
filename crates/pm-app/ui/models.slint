@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogButton as TextButton } from "controls.slint";
+import { DialogButton as TextButton, ProgressLine, Sheet, SheetTitle } from "controls.slint";
 
 // Something that a trained model makes possible.
 export struct AiRow {
@@ -33,43 +33,14 @@ export global AiModels {
     callback close;
 }
 
-component Bar inherits Rectangle {
-    in property <float> share;
-    height: 3px;
-    border-radius: 1.5px;
-    background: Theme.edge;
-    Rectangle {
-        x: 0px;
-        width: parent.width * clamp(root.share, 0, 1);
-        border-radius: 1.5px;
-        background: Theme.text;
-    }
-}
-
-component Sheet inherits Rectangle {
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
-}
-
 // Asks for a model that a tool needs.
 export component GetModelDialog inherits Sheet {
     width: 440px;
     height: content.preferred-height;
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text {
-            text: "Download “" + AiModels.wanted.title + "”?";
-            color: Theme.bright;
-            font-size: 14px;
-            font-weight: 600;
-        }
+        SheetTitle { text: "Download “" + AiModels.wanted.title + "”?"; }
         Text {
             text: "This tool " + AiModels.wanted.about + ". It needs a trained model of " + AiModels.wanted.size
                 + ", which is downloaded once and then works without the internet.";
@@ -81,7 +52,7 @@ export component GetModelDialog inherits Sheet {
             color: Theme.quiet;
             wrap: word-wrap;
         }
-        if AiModels.wanted.is-coming: Bar { share: AiModels.wanted.share; }
+        if AiModels.wanted.is-coming: ProgressLine { share: AiModels.wanted.share; }
         if AiModels.wanted.problem != "": Text {
             text: "It did not arrive: " + AiModels.wanted.problem;
             color: Theme.problem;
@@ -112,9 +83,9 @@ export component ModelsDialog inherits Sheet {
     width: 560px;
     height: min(content.preferred-height, root.room);
     content := VerticalLayout {
-        padding: 16px;
+        padding: 18px;
         spacing: 12px;
-        Text { text: "AI models"; color: Theme.bright; font-size: 14px; font-weight: 600; }
+        SheetTitle { text: "AI models"; }
         Text {
             text: "Some tools need a trained model. Each is downloaded once and then works without the internet. Everything runs on this computer, and your photos never leave it.";
             color: Theme.text;
@@ -185,9 +156,10 @@ export component ModelsDialog inherits Sheet {
                             }
                         }
                     }
-                    if row.is-coming: Bar {
+                    if row.is-coming: ProgressLine {
                         x: 90px;
                         y: parent.height - 5px;
+                        height: 3px;
                         width: parent.width - 98px;
                         share: row.share;
                     }

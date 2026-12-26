@@ -341,27 +341,20 @@ impl App {
         }
     }
 
-    /// What the models are doing, and how far it is.
-    pub(super) fn assist_activity(&self) -> Vec<(String, f32)> {
+    /// Whether noise is being removed from a photo on screen.
+    pub(super) fn is_cleaning(&self) -> bool {
+        self.assist.asked[1].is_some()
+    }
+
+    /// How far that is.
+    pub(super) fn cleaning_share(&self) -> Option<f32> {
+        self.assist.asked[1].as_ref().map(|asked| asked.share)
+    }
+
+    /// Whether models are at work, or on their way here.
+    pub(super) fn is_assisting(&self) -> bool {
         let model = self.model.borrow();
-        let with = |text: &str, share: f32| (format!("{text} {:.0}%", share * 100.0), share);
-        let mut all: Vec<_> = self
-            .assist
-            .asked
-            .iter()
-            .flatten()
-            .map(|a| match a.need {
-                // These are quick, and nobody can tell how long they take.
-                Need::Maps(_) | Need::Fills(_) => (doing(&a.need).to_owned(), a.share),
-                Need::Clean => with(doing(&a.need), a.share),
-            })
-            .collect();
-        for known in pm_ai::Models::all() {
-            if let Some(share) = model.ai.coming(known.skill).share {
-                all.push(with(&format!("Downloading “{}”", known.title), share));
-            }
-        }
-        all
+        !self.is_assisted() || pm_ai::Models::all().iter().any(|m| model.ai.is_coming(m.skill))
     }
 
     /// Whether the photos in view look as their settings say, for the self-test.

@@ -20,7 +20,7 @@ pub fn show(ui: &ui::App, model: &Model) {
     culling.set_scope(format!("Suggestions for the {all} {scope}.").into());
     culling.set_unseen(match found.unseen.len() {
         0 => "".into(),
-        n if n == form.photos.len() => "Nobody has looked at them yet.".into(),
+        n if n == form.photos.len() => "They have not been analysed yet.".into(),
         1 => "1 of them has not been looked at yet.".into(),
         n => format!("{n} of them have not been looked at yet.").into(),
     });

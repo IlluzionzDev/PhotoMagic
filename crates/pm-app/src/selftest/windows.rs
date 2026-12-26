@@ -220,7 +220,7 @@ fn larger(app: &mut App, folder: &Path) -> Result<()> {
     // What the panels leave for the photo. The window may grow to fit it all.
     let fits = |app: &App, scale: f32| {
         let window = app.ui.window().size().width as f32;
-        let (found, expected) = (app.photo_width(), window - (224.0 + 300.0) * scale);
+        let (found, expected) = (app.photo_width(), window - (236.0 + 300.0) * scale);
         ensure!((found - expected).abs() < 2.0, "{found} pixels for the photo, not {expected}");
         Ok(())
     };

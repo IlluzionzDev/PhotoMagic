@@ -3,17 +3,22 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use anyhow::ensure;
 use pm_ai::needed;
 use pm_catalog::{Notes, PhotoId, open_either};
 use pm_engine::{Develop, Photo};
-use pm_export::{Afterwards, Complete, Existing, Exporter, Job, Made, Outcome, Output, Sidecar};
+use pm_export::{
+    Afterwards, Complete, Existing, ExportOptions, Exporter, Job, Made, Outcome, Output, Sidecar,
+};
 
 use pm_raw::RawPhoto;
 
 use super::actions::choose_folder;
+use super::jobs::EXPORTS;
 use super::{App, Message, Status};
+use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
 use crate::model::{ExportBatch, ExportFile, ExportScope, Offer};
@@ -34,6 +39,9 @@ pub(super) struct Exports {
     /// What to do with new files once all are there.
     to_show: Option<PathBuf>,
     to_open: Vec<(PathBuf, Vec<PathBuf>)>,
+    /// When the first of them was begun, put off by however long they waited.
+    began: Option<Instant>,
+    paused: Option<Instant>,
 }
 
 fn photos(n: usize) -> String {
@@ -151,6 +159,38 @@ impl App {
         self.save_session();
     }
 
+    /// Names the files that a workflow makes, and asks what is still open. Nothing
+    /// if the user would rather not.
+    pub(super) fn plan_export(
+        &mut self,
+        photos: &[PhotoId],
+        mut options: ExportOptions,
+    ) -> Option<Arc<ExportBatch>> {
+        if options.folder.is_none() {
+            if self.model.borrow().export.folder.is_none() && !self.choose_export_folder() {
+                return None;
+            }
+            options.folder.clone_from(&self.model.borrow().export.folder);
+        }
+        let mut batch = self.model.borrow().export_batch(photos, vec![options]);
+        self.ask_about_existing(&mut batch).then(|| Arc::new(batch))
+    }
+
+    pub(super) fn export_planned(&mut self, photos: &[PhotoId], batch: Arc<ExportBatch>) {
+        self.start_batch();
+        self.model.borrow_mut().export_photos(photos, batch);
+    }
+
+    /// Files that are done, all of them, and how many seconds are left if anyone
+    /// can tell.
+    pub(super) fn export_progress(&self) -> (usize, usize, Option<f32>) {
+        let (done, total) = (self.exports.done, self.exports.total);
+        let all = total + self.model.borrow().exports_pending();
+        let spent = self.exports.began.map(|t| t.elapsed().as_secs_f32());
+        let left = spent.filter(|_| done > 0).map(|s| s / done as f32 * (all - done) as f32);
+        (done, all, left)
+    }
+
     /// Starts counting afresh, unless there is still something to do.
     pub(super) fn start_batch(&mut self) {
         if !self.is_exporting() {
@@ -188,6 +228,7 @@ impl App {
         let (path, smart) = (source.clone(), self.smart.clone());
         let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
         self.exports.total += outputs.len();
+        self.exports.began.get_or_insert_with(Instant::now);
         self.exports.several |= outputs.len() > 1;
         let exporter = self.exporter.get_or_insert_with(|| {
             let send = self.send.clone();
@@ -262,9 +303,16 @@ impl App {
         self.exports.done
     }
 
-    pub fn pause_exports(&self) {
+    pub fn pause_exports(&mut self) {
         if let Some(exporter) = &self.exporter {
             exporter.pause(!exporter.is_paused());
+            let exports = &mut self.exports;
+            match exports.paused.take() {
+                Some(since) => {
+                    exports.began = exports.began.map(|began| began + since.elapsed());
+                }
+                None => exports.paused = Some(Instant::now()),
+            }
         }
     }
 
@@ -300,7 +348,12 @@ impl App {
         let what = if self.exports.several { files } else { photos };
         if let Some(first) = failures.first() {
             let failed = failures.len();
-            let text = format!("{} exported, {failed} failed{there}. {first}", what(made));
+            let about = format!("{} exported, {failed} failed{there}", what(made));
+            let text = format!("{about}. {first}");
+            let title = format!("{failed} of {} could not be exported", files(done));
+            let report = Some(Offer::Report(title, failures.clone()));
+            self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, report);
+            let failures = &self.exports.failures;
             self.status = Some(Status { text, is_problem: true, until: None, offer });
             if failed > 1 {
                 let title = format!("{failed} of {} could not be exported", files(done));
@@ -317,10 +370,12 @@ impl App {
                 n => format!(", {n} of them from smart previews, as those files are not there"),
             };
             let stopped = if self.exports.stopped { "Stopped. " } else { "" };
-            self.say(format!("{stopped}{} exported{smart}{there}", what(made)), false);
+            let text = format!("{stopped}{} exported{smart}{there}", what(made));
+            self.say(text.clone(), false);
             if let Some(status) = &mut self.status {
-                status.offer = offer;
+                status.offer.clone_from(&offer);
             }
+            self.ended(EXPORTS, Picture::Export, "Export".into(), text, false, offer);
         }
         if self.self_test.is_some() {
             return;

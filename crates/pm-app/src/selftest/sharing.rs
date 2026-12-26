@@ -125,7 +125,7 @@ fn exports(app: &mut App, folder: &Path) -> Result<()> {
         ensure!(start.elapsed() < Duration::from_secs(90), "the first export took too long");
         app.idle()?;
         app.draw()?;
-        shares.push(app.ui.get_activity_share());
+        shares.push(app.ui.global::<ui::Flow>().get_share());
         std::thread::sleep(Duration::from_millis(20));
     }
     shares.dedup();
@@ -135,7 +135,9 @@ fn exports(app: &mut App, folder: &Path) -> Result<()> {
         start.elapsed().as_secs_f64(),
         shares.len()
     );
-    while start.elapsed() < Duration::from_secs(90) && app.ui.get_activity_share() < 0.35 {
+    while start.elapsed() < Duration::from_secs(90)
+        && app.ui.global::<ui::Flow>().get_share() < 0.35
+    {
         settle(app)?;
     }
     screenshot(app, folder, "125-exporting")?;

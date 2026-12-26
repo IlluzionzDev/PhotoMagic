@@ -1,0 +1,110 @@
+import { Theme } from "theme.slint";
+
+// Drawn for PhotoMagic, on a grid of 20 by 20, as lines with round ends.
+export global Icons {
+    // Screens.
+    out property <string> grid: "M 3.5 3.5 H 8.5 V 8.5 H 3.5 Z M 11.5 3.5 H 16.5 V 8.5 H 11.5 Z M 3.5 11.5 H 8.5 V 16.5 H 3.5 Z M 11.5 11.5 H 16.5 V 16.5 H 11.5 Z";
+    out property <string> photo: "M 2.8 4.5 H 17.2 V 15.5 H 2.8 Z M 3 13.6 L 7.2 9.4 L 10.6 12.8 L 12.8 10.8 L 17 14.4";
+    out property <string> compare: "M 2.5 4.5 H 8.5 V 15.5 H 2.5 Z M 11.5 4.5 H 17.5 V 15.5 H 11.5 Z";
+    out property <string> survey: "M 2.5 4 H 11 V 9.2 H 2.5 Z M 13.5 4 H 17.5 V 9.2 H 13.5 Z M 2.5 11.7 H 6.5 V 16.5 H 2.5 Z M 9 11.7 H 17.5 V 16.5 H 9 Z";
+    out property <string> sliders: "M 2.8 6.2 H 9 M 13.4 6.2 H 17.2 M 2.8 13.8 H 6.6 M 11 13.8 H 17.2 M 9 6.2 A 2.2 2.2 0 1 0 13.4 6.2 A 2.2 2.2 0 1 0 9 6.2 M 6.6 13.8 A 2.2 2.2 0 1 0 11 13.8 A 2.2 2.2 0 1 0 6.6 13.8";
+    // Files.
+    out property <string> import: "M 10 3 V 12 M 6.4 8.6 L 10 12.2 L 13.6 8.6 M 3.5 12.8 V 16.5 H 16.5 V 12.8";
+    out property <string> export: "M 10 12 V 3.4 M 6.4 6.8 L 10 3.2 L 13.6 6.8 M 3.5 11 V 16.5 H 16.5 V 11";
+    out property <string> folder: "M 2.5 15.8 V 4.5 H 7.8 L 9.6 6.6 H 17.5 V 15.8 Z";
+    out property <string> photos: "M 5.4 6.4 H 17.5 V 16 H 5.4 Z M 2.5 13 V 3.6 H 14.4 M 5.6 14.4 L 9.2 11 L 12 13.6 L 13.8 12.1 L 17.4 15";
+    out property <string> collection: "M 3 7.4 H 17 V 16.5 H 3 Z M 4.8 5 H 15.2 M 6.8 2.7 H 13.2";
+    out property <string> set: "M 3 4 H 17 V 8.2 H 3 Z M 3 11.6 H 17 V 15.8 H 3 Z";
+    out property <string> rules: "M 3 4 H 17 L 11.8 10.2 V 16 L 8.2 14.2 V 10.2 Z";
+    out property <string> target: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 6.8 V 13.2 M 6.8 10 H 13.2";
+    out property <string> trash: "M 3.5 5.6 H 16.5 M 7.8 5.4 V 3.3 H 12.2 V 5.4 M 5 5.8 L 5.8 16.7 H 14.2 L 15 5.8 M 8.5 8.7 V 13.6 M 11.5 8.7 V 13.6";
+    out property <string> tag: "M 3 3.2 H 9.4 L 17 10.8 L 10.8 17 L 3 9.4 Z M 5.9 6.6 A 0.7 0.7 0 1 0 7.3 6.6 A 0.7 0.7 0 1 0 5.9 6.6";
+    // Editing.
+    out property <string> undo: "M 7.4 4 L 3.4 8 L 7.4 12 M 3.6 8 H 12 A 4.2 4.2 0 0 1 12 16.4 H 8.4";
+    out property <string> redo: "M 12.6 4 L 16.6 8 L 12.6 12 M 16.4 8 H 8 A 4.2 4.2 0 0 0 8 16.4 H 11.6";
+    out property <string> crop: "M 5.6 2.6 V 14.4 H 17.4 M 2.6 5.6 H 14.4 V 17.4";
+    out property <string> heal: "M 4.1 11.3 L 11.3 4.1 A 3.25 3.25 0 0 1 15.9 8.7 L 8.7 15.9 A 3.25 3.25 0 0 1 4.1 11.3 Z M 6.7 8.8 L 11.2 13.3 M 8.8 6.7 L 13.3 11.2";
+    out property <string> mask: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 3 V 17 M 10 6.5 H 15.8 M 10 10 H 17 M 10 13.5 H 15.8";
+    out property <string> copy: "M 7 7 H 16.6 V 16.6 H 7 Z M 13 6.8 V 3.4 H 3.4 V 13 H 6.8";
+    out property <string> paste: "M 6.8 4.6 H 4 V 17 H 16 V 4.6 H 13.2 M 7 3 H 13 V 6.6 H 7 Z";
+    out property <string> reset: "M 3.8 3.8 V 8 H 8 M 4.2 7.8 A 6.6 6.6 0 1 1 3.6 11.6";
+    out property <string> sync: "M 3.4 8.2 A 6.9 6.9 0 0 1 15.9 6.6 M 16.4 2.9 V 6.9 H 12.4 M 16.6 11.8 A 6.9 6.9 0 0 1 4.1 13.4 M 3.6 17.1 V 13.1 H 7.6";
+    out property <string> picker: "M 10.6 5.6 L 14.4 9.4 M 11.8 6.9 L 4.8 13.9 L 3.6 16.4 L 6.1 15.2 L 13.1 8.2 M 12 6.4 L 14.1 4.1 A 1.3 1.3 0 0 1 15.9 5.9 L 13.6 8";
+    out property <string> turn-left: "M 3.6 3.2 V 7.6 H 8 M 4 7.4 A 6.6 6.6 0 1 1 3.6 11.8";
+    out property <string> turn-right: "M 16.4 3.2 V 7.6 H 12 M 16 7.4 A 6.6 6.6 0 1 0 16.4 11.8";
+    // Quick and smart actions.
+    out property <string> wand: "M 3.4 16.6 L 11.6 8.4 M 14 2.8 V 6.4 M 12.2 4.6 H 15.8 M 16.4 9.2 V 11.8 M 15.1 10.5 H 17.7 M 8 2.9 V 5.5 M 6.7 4.2 H 9.3";
+    out property <string> sparkle: "M 8.8 4 Q 9.7 9.7 15.4 10.6 Q 9.7 11.5 8.8 17.2 Q 7.9 11.5 2.2 10.6 Q 7.9 9.7 8.8 4 Z M 15.4 2.6 V 6 M 13.7 4.3 H 17.1";
+    out property <string> bolt: "M 11.2 2.6 L 4.6 11.4 H 9.4 L 8.6 17.4 L 15.4 8.4 H 10.5 Z";
+    out property <string> match: "M 3 5 H 17 M 5 16.5 V 9 M 10 16.5 V 9 M 15 16.5 V 9";
+    out property <string> level: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 3.5 12.2 L 16.5 7.8";
+    out property <string> noise: "M 4 4.4 H 4.1 M 8 6 H 8.1 M 4.6 9 H 4.7 M 8.4 11 H 8.5 M 4 13.6 H 4.1 M 7.6 15.8 H 7.7 M 12.6 3.4 V 16.6 M 16.4 3.4 V 16.6";
+    out property <string> subject: "M 6.9 6.6 A 3.1 3.1 0 1 0 13.1 6.6 A 3.1 3.1 0 1 0 6.9 6.6 M 3.8 16.8 A 6.2 5.4 0 0 1 16.2 16.8";
+    out property <string> sky: "M 6 15.6 A 3.5 3.5 0 0 1 5.6 8.7 A 4.8 4.8 0 0 1 14.7 8.4 A 3.65 3.65 0 0 1 14.4 15.6 Z";
+    out property <string> blur: "M 10 2.8 C 10 2.8 4.4 8.8 4.4 12 A 5.6 5.4 0 0 0 15.6 12 C 15.6 8.8 10 2.8 10 2.8 Z M 7.2 12.2 A 2.9 2.9 0 0 0 9.8 14.8";
+    out property <string> monochrome: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 3 V 17 M 12.3 3.6 V 16.4 M 14.6 5 V 15";
+    out property <string> lens: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 7 10 A 3 3 0 1 0 13 10 A 3 3 0 1 0 7 10";
+    out property <string> workflow: "M 2.5 7.4 H 7 V 12.6 H 2.5 Z M 13 2.8 H 17.5 V 7.6 H 13 Z M 13 12.4 H 17.5 V 17.2 H 13 Z M 7 10 H 10 M 13 5.2 H 10 V 14.8 H 13";
+    out property <string> cull: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 6.8 10.3 L 9.1 12.6 L 13.4 7.6";
+    // Masks.
+    out property <string> people: "M 4.6 6.4 A 2.4 2.4 0 1 0 9.4 6.4 A 2.4 2.4 0 1 0 4.6 6.4 M 2.4 16 V 14.4 A 3.6 3.6 0 0 1 6 10.8 H 8 A 3.6 3.6 0 0 1 11.6 14.4 V 16 M 12.4 4.2 A 2.4 2.4 0 0 1 12.4 8.8 M 14 10.9 A 3.6 3.6 0 0 1 17.6 14.4 V 16";
+    out property <string> background: "M 3 6 V 3 H 6 M 14 3 H 17 V 6 M 17 14 V 17 H 14 M 6 17 H 3 V 14 M 7.6 8 A 2.4 2.4 0 1 0 12.4 8 A 2.4 2.4 0 1 0 7.6 8 M 6.4 14 A 3.6 3 0 0 1 13.6 14";
+    out property <string> brush: "M 16.8 3.2 L 9 11 M 8.6 10.4 A 2.6 2.6 0 0 0 4.6 12.8 C 4.6 14.6 3.6 15.6 2.8 16 C 5.4 17 9.8 16.8 9.6 13 Z";
+    out property <string> linear: "M 3 4 H 17 M 3 8 H 17 M 5.4 12 H 14.6 M 8 16 H 12";
+    out property <string> radial: "M 6.4 10 A 3.6 3.6 0 1 0 13.6 10 A 3.6 3.6 0 1 0 6.4 10 M 8.2 2.8 A 7.4 7.4 0 0 1 11.8 2.8 M 15.1 4.6 A 7.4 7.4 0 0 1 17 7.8 M 17.2 11.8 A 7.4 7.4 0 0 1 15.4 15.1 M 11.8 17.2 A 7.4 7.4 0 0 1 8.2 17.2 M 4.6 15.1 A 7.4 7.4 0 0 1 2.8 11.8 M 3 7.8 A 7.4 7.4 0 0 1 4.9 4.6";
+    out property <string> light: "M 6.8 10 A 3.2 3.2 0 1 0 13.2 10 A 3.2 3.2 0 1 0 6.8 10 M 10 2.4 V 4 M 10 16 V 17.6 M 2.4 10 H 4 M 16 10 H 17.6 M 4.6 4.6 L 5.7 5.7 M 14.3 14.3 L 15.4 15.4 M 15.4 4.6 L 14.3 5.7 M 5.7 14.3 L 4.6 15.4";
+    // Marks.
+    out property <string> star: "M 10 2.4 L 12.35 7.4 L 17.8 8.1 L 13.8 11.9 L 14.8 17.3 L 10 14.7 L 5.2 17.3 L 6.2 11.9 L 2.2 8.1 L 7.65 7.4 Z";
+    out property <string> flag: "M 5 17.4 V 3 L 15.6 6.6 L 5 10.4";
+    out property <string> cross: "M 5 5 L 15 15 M 15 5 L 5 15";
+    out property <string> check: "M 4 10.6 L 8.2 14.8 L 16 5.8";
+    out property <string> info: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 9.2 V 13.8 M 10 6.3 V 6.4";
+    out property <string> warning: "M 10 3.2 L 17.6 16.4 H 2.4 Z M 10 8 V 11.8 M 10 14 V 14.1";
+    // Around the window.
+    out property <string> search: "M 3.4 8.8 A 5.2 5.2 0 1 0 13.8 8.8 A 5.2 5.2 0 1 0 3.4 8.8 M 12.4 12.6 L 16.8 17";
+    out property <string> activity: "M 2.4 10.6 H 5.6 L 8 4.4 L 12 15.6 L 14.4 10.6 H 17.6";
+    out property <string> history: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 5.8 V 10.2 L 13 12";
+    out property <string> presets: "M 6.2 7 A 3.8 3.8 0 1 0 13.8 7 A 3.8 3.8 0 1 0 6.2 7 M 2.8 13 A 3.8 3.8 0 1 0 10.4 13 A 3.8 3.8 0 1 0 2.8 13 M 9.6 13 A 3.8 3.8 0 1 0 17.2 13 A 3.8 3.8 0 1 0 9.6 13";
+    out property <string> plus: "M 10 4 V 16 M 4 10 H 16";
+    out property <string> minus: "M 4 10 H 16";
+    out property <string> dots: "M 4.3 10 A 0.5 0.5 0 1 0 5.3 10 A 0.5 0.5 0 1 0 4.3 10 M 9.5 10 A 0.5 0.5 0 1 0 10.5 10 A 0.5 0.5 0 1 0 9.5 10 M 14.7 10 A 0.5 0.5 0 1 0 15.7 10 A 0.5 0.5 0 1 0 14.7 10";
+    out property <string> play: "M 6.4 4 L 15.6 10 L 6.4 16 Z";
+    out property <string> pause: "M 7 4.6 V 15.4 M 13 4.6 V 15.4";
+    out property <string> stop: "M 5.4 5.4 H 14.6 V 14.6 H 5.4 Z";
+    out property <string> down: "M 5 7.6 L 10 12.6 L 15 7.6";
+    out property <string> up: "M 5 12.4 L 10 7.4 L 15 12.4";
+    out property <string> right: "M 7.6 5 L 12.6 10 L 7.6 15";
+    out property <string> left: "M 12.4 5 L 7.4 10 L 12.4 15";
+    out property <string> far-right: "M 4.8 5 L 9.8 10 L 4.8 15 M 10.4 5 L 15.4 10 L 10.4 15";
+    out property <string> far-left: "M 15.2 5 L 10.2 10 L 15.2 15 M 9.6 5 L 4.6 10 L 9.6 15";
+    out property <string> descending: "M 6 3.6 V 16 M 2.8 12.8 L 6 16 L 9.2 12.8 M 11.6 4.6 H 17.2 M 11.6 9 H 15.8 M 11.6 13.4 H 14.4";
+    out property <string> ascending: "M 6 16.4 V 4 M 2.8 7.2 L 6 4 L 9.2 7.2 M 11.6 4.6 H 14.4 M 11.6 9 H 15.8 M 11.6 13.4 H 17.2";
+    out property <string> split: "M 2.8 4.5 H 17.2 V 15.5 H 2.8 Z M 10 2.6 V 17.4";
+    out property <string> before: "M 2.8 4.5 H 17.2 V 15.5 H 2.8 Z M 10 2.6 V 17.4 M 5.4 7.6 H 7.4 M 5.4 10 H 7.4 M 5.4 12.4 H 7.4";
+    out property <string> filmstrip: "M 2.8 4 H 17.2 V 16 H 2.8 Z M 2.8 11.6 H 17.2 M 7.6 11.6 V 16 M 12.4 11.6 V 16";
+    out property <string> panels: "M 2.8 4 H 17.2 V 16 H 2.8 Z M 7 4 V 16 M 13 4 V 16";
+    out property <string> filter: "M 3 5.4 H 17 M 5.6 10 H 14.4 M 8.2 14.6 H 11.8";
+}
+
+export component Icon inherits Rectangle {
+    in property <string> path;
+    in property <length> size: 16px;
+    in property <brush> colour: Theme.text;
+    in property <length> thickness: 1.35px;
+    // Filled in as well, for things that are on or off.
+    in property <bool> solid;
+    width: root.size;
+    height: root.size;
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: root.colour;
+        stroke-width: root.thickness;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: root.solid ? root.colour : transparent;
+        commands: root.path;
+    }
+}

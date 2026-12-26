@@ -10,7 +10,7 @@ use super::crop::Grip;
 use super::masks::ShapeKind;
 use super::presets::Purpose;
 use super::rows::Row;
-use super::{Action, Change, Compare, Dialog, ExportScope, LeftTab, Model, Screen, Tool};
+use super::{Action, Change, Compare, Dialog, ExportScope, LeftTab, Model, Screen, Step, Tool};
 use crate::commands::{Command, Place, Shortcut};
 
 /// The mouse pointer to show over the photo.
@@ -46,6 +46,9 @@ pub const FOOTER: f32 = 17.0;
 pub const STRIP: f32 = 76.0;
 const STRIP_CELL: (f32, f32) = (90.0, 60.0);
 
+/// The room that the bar over the selected photos takes up.
+const SELECTION_BAR: f32 = 64.0;
+
 /// Sizes that thumbnails can have.
 const THUMB_SIZES: (f32, f32) = (90.0, 420.0);
 
@@ -60,7 +63,9 @@ impl Model {
     }
 
     pub(super) fn scroll_end(&self) -> f32 {
-        (self.grid_layout().content_height(self.photos.len()) - self.area.1).max(0.0)
+        // The last row can be moved out from under the bar with things to do.
+        let bar = if self.has_selection_bar() { SELECTION_BAR * self.scale } else { 0.0 };
+        (self.grid_layout().content_height(self.photos.len()) + bar - self.area.1).max(0.0)
     }
 
     /// Where the selected photos go when they are all shown at once: as large as
@@ -68,7 +73,9 @@ impl Model {
     pub fn survey_rects(&self) -> Vec<(usize, [f32; 4])> {
         let shown: Vec<usize> = self.selection.iter().copied().take(super::MOST_SURVEYED).collect();
         let gap = 14.0 * self.scale;
-        let (width, height) = self.area;
+        // The bar with the actions stays clear of them.
+        let bar = if self.has_selection_bar() { SELECTION_BAR * self.scale } else { 0.0 };
+        let (width, height) = (self.area.0, (self.area.1 - bar).max(1.0));
         let count = shown.len().max(1);
         let cell = |columns: usize| {
             let rows = count.div_ceil(columns);
@@ -133,7 +140,7 @@ impl Model {
         let at = [x * self.scale, y * self.scale];
         self.pointer = at;
         self.finish_drag();
-        if !self.screen.shows_photo() || self.browse.is_some() {
+        if self.speed_pressed(x) || !self.screen.shows_photo() || self.browse.is_some() {
             return;
         }
         let grip = self.grip_at(at);
@@ -177,6 +184,9 @@ impl Model {
     pub fn dragged(&mut self, x: f32, y: f32) {
         let at = [x * self.scale, y * self.scale];
         self.pointer = at;
+        if self.speed_dragged(x) {
+            return;
+        }
         if let Tool::Crop(_) = self.tool {
             self.crop_drag(at);
         } else if let Tool::Guide(_) = self.tool {
@@ -231,6 +241,9 @@ impl Model {
 
     /// Scrolls the grid, zooms with the command key, or pans a zoomed photo.
     pub fn scrolled(&mut self, dx: f32, dy: f32, command: bool) {
+        if self.speed_scrolled(dx, dy) {
+            return;
+        }
         let (dx, dy) = (dx * self.scale, dy * self.scale);
         if self.screen == Screen::Grid && command {
             self.resize_thumbs((dy / self.scale / 300.0).exp());
@@ -261,6 +274,9 @@ impl Model {
     }
 
     pub fn clicked(&mut self, x: f32, y: f32) {
+        if self.speed.is_some() {
+            return;
+        }
         let (x, y) = (x * self.scale, y * self.scale);
         if let Some(browse) = self.browse {
             let choices = self.choices();
@@ -349,17 +365,16 @@ impl Model {
         self.held.command || self.held.shift
     }
 
-    /// The zoom, or how many photos there are.
-    pub fn corner_text(&self) -> String {
-        if self.screen.shows_photo() {
-            return self.zoom_label();
-        }
+    /// Where the photo on screen is among the others, or how many there are.
+    pub fn place_text(&self) -> String {
         let (shown, chosen) = (self.photos.len(), self.selection.len());
-        let mut text = match shown {
-            _ if self.screen == Screen::Import || shown == 0 => return String::new(),
-            1 => "1 photo".to_owned(),
-            n => format!("{n} photos"),
-        };
+        if self.screen == Screen::Import || shown == 0 {
+            return String::new();
+        }
+        if self.screen.shows_photo() {
+            return format!("{} of {shown}", self.index + 1);
+        }
+        let mut text = if shown == 1 { "1 photo".to_owned() } else { format!("{shown} photos") };
         if shown < self.unfiltered && !self.query.filter.is_empty() && self.filter_on {
             text += &format!(" of {}", self.unfiltered);
         }
@@ -403,6 +418,9 @@ impl Model {
     }
 
     pub fn double_clicked(&mut self, x: f32, y: f32) {
+        if self.speed_reset() {
+            return;
+        }
         match (self.screen, &self.tool) {
             (Screen::Grid, _) => {
                 let layout = self.grid_layout();
@@ -528,6 +546,7 @@ impl Model {
     /// Whatever was held down may have been released elsewhere.
     pub fn forget_keys(&mut self) {
         self.space = None;
+        self.speed_forget();
     }
 }
 
@@ -599,6 +618,8 @@ impl Model {
     fn escape(&mut self) -> bool {
         if self.preview.is_some() {
             self.end_preview();
+        } else if self.show_activity {
+            self.show_activity = false;
         } else if let Tool::Crop(_) = self.tool {
             self.cancel_crop();
         } else if self.tool != Tool::None {
@@ -614,6 +635,8 @@ impl Model {
             self.leave_import();
         } else if matches!(self.screen, Screen::Loupe | Screen::Compare | Screen::Survey) {
             self.show_screen(Screen::Grid);
+        } else if self.screen == Screen::Grid && self.selection.len() > 1 {
+            self.selection = [self.index].into();
         } else if self.screen == Screen::Grid && self.filter_on && !self.query.filter.is_empty() {
             self.change_filter(|f| *f = pm_catalog::Filter::default());
         } else {
@@ -633,6 +656,8 @@ impl Model {
             Dialog::Settings => Command::Settings,
             Dialog::Models => Command::Models,
             Dialog::Culling => Command::AssistCulling,
+            Dialog::Noise => Command::RemoveNoise,
+            Dialog::Workflow => Command::NewWorkflow,
             Dialog::Problem(_) => Command::ReportProblem,
             Dialog::Help(_) => Command::Help,
             Dialog::Welcome => Command::Welcome,
@@ -824,11 +849,17 @@ impl Model {
             C::PickFocus if develop => self.pick_focus(),
             C::PickColour if develop => self.toggle_tool(Tool::PickColour),
             C::GuidedUpright if develop => self.toggle_tool(Tool::Guide(None)),
-            C::AutoTone if develop && self.can_edit() => {
-                self.finish_drag();
-                self.actions.push(Action::AutoTone);
-            }
-            C::BlackAndWhite if develop => self.toggle_monochrome(),
+            C::AutoTone => self.act_on_photos(Step::AutoTone),
+            C::MatchLight => self.act_on_photos(Step::MatchLight),
+            C::Straighten => self.act_on_photos(Step::Straighten),
+            C::LensFix => self.act_on_photos(Step::FixLens),
+            C::LiftSubject => self.act_on_photos(Step::LiftSubject),
+            C::DeepenSky => self.act_on_photos(Step::DeepenSky),
+            C::SoftenBackground => self.act_on_photos(Step::SoftenBackground),
+            C::RemoveNoise => self.open_noise(),
+            C::RepeatLast => self.repeat_last(),
+            C::NewWorkflow => self.edit_workflow(None),
+            C::BlackAndWhite => self.turn_grey(),
             C::RotateLeft | C::RotateRight => {
                 let turns = if command == C::RotateLeft { 3 } else { 1 };
                 if self.targets().len() > 1 {
@@ -911,8 +942,11 @@ impl Model {
             }
             C::FolderPanel => self.show_left(LeftTab::Library),
             C::PresetPanel => self.show_left(LeftTab::Presets),
+            C::ActionPanel => self.show_left(LeftTab::Actions),
             C::HistoryPanel => self.show_left(LeftTab::History),
+            C::Activity => self.show_activity = !self.show_activity,
             C::Theme => self.light_theme = !self.light_theme,
+            C::Timings => self.show_timings = !self.show_timings,
 
             C::NextSlider if develop => self.select_row(1),
             C::PreviousSlider if develop => self.select_row(-1),
@@ -931,9 +965,10 @@ impl Model {
                     self.row_reset(row.id());
                 }
             }
-            _ => match command.favourite() {
-                Some(number) => self.apply_favourite(number),
-                None => return false,
+            _ => match (command.favourite(), command.workflow()) {
+                (Some(number), _) => self.apply_favourite(number),
+                (_, Some(number)) => self.run_workflow(number),
+                _ => return false,
             },
         }
         true

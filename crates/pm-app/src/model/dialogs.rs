@@ -15,6 +15,8 @@ enum Target {
     Command(Command),
     Row(Row),
     Preset(String),
+    /// By its place in the list.
+    Workflow(usize),
     /// `None` goes back to what the photo says.
     Lens(Option<String>),
     /// Stack photos taken within so many seconds.
@@ -22,13 +24,43 @@ enum Target {
     Collection(CollectionId),
 }
 
+/// What a line in a list is about, for its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ItemKind {
+    #[default]
+    Command,
+    Slider,
+    Preset,
+    Workflow,
+    Collection,
+    Lens,
+}
+
 /// A line in a list to search through.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
+    pub kind: ItemKind,
     pub label: String,
-    /// A shortcut or a kind, shown on the right.
+    /// Where it belongs, shown on the right.
     pub hint: String,
+    /// Its shortcut.
+    pub keys: String,
+    /// Other words to find it by.
+    pub words: String,
     target: Target,
+}
+
+impl Item {
+    fn new(kind: ItemKind, label: impl Into<String>, target: Target) -> Self {
+        Self {
+            kind,
+            label: label.into(),
+            hint: String::new(),
+            keys: String::new(),
+            words: String::new(),
+            target,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,7 +82,12 @@ impl Palette {
     }
 
     fn search(&mut self, typed: &str) {
-        let scored = self.all.iter().filter_map(|i| Some((match_words(&i.label, typed)?, i)));
+        // The name counts for more than the other words.
+        let score = |i: &Item| {
+            let by_words = || Some(200 + match_words(&format!("{} {}", i.label, i.words), typed)?);
+            match_words(&i.label, typed).or_else(by_words)
+        };
+        let scored = self.all.iter().filter_map(|i| Some((score(i)?, i)));
         let mut found: Vec<_> = scored.collect();
         // Those that match equally well keep their order.
         found.sort_by_key(|(score, _)| *score);
@@ -70,48 +107,85 @@ pub struct ShortcutEditor {
     pub message: String,
 }
 
+/// What people may call a command when they look for it.
+fn other_words(command: Command) -> &'static str {
+    use Command as C;
+    match command {
+        C::RemoveNoise => "denoise grain ai batch",
+        C::AutoTone => "enhance magic exposure automatic",
+        C::MatchLight => "exposure brightness total same smart",
+        C::Straighten => "horizon level rotate tilt",
+        C::LensFix => "distortion chromatic aberration profile vignette",
+        C::BlackAndWhite => "monochrome grey",
+        C::LiftSubject => "pop person bright ai",
+        C::DeepenSky => "blue clouds ai",
+        C::SoftenBackground => "blur bokeh lens backdrop ai",
+        C::AssistCulling => "cull select best blurry closed eyes ai",
+        C::Sync | C::PasteSettings | C::PastePrevious => "batch apply edits copy",
+        C::NewWorkflow => "action macro batch automation",
+        C::Activity => "queue jobs progress background",
+        C::Heal => "remove object spot erase",
+        C::Export => "save jpeg share",
+        C::Survey | C::CompareTwo => "side by side",
+        C::Filters | C::FilterBar | C::Find => "search",
+        _ => "",
+    }
+}
+
 /// Sizes of the interface to choose from, in percent.
 pub const INTERFACE_SIZES: [u32; 6] = [90, 100, 110, 125, 140, 160];
 
 impl Model {
     pub(super) fn open_palette(&mut self) {
         self.finish_drag();
-        let commands = Command::offered().filter(|c| *c != Command::Palette).map(|c| {
-            let label = c.label().trim_end_matches('…').to_owned();
-            Item { label, hint: self.keymap.text(c), target: Target::Command(c) }
+        // Workflows are there by name.
+        let is_listed = |c: &Command| *c != Command::Palette && c.workflow().is_none();
+        // Things to do to photos come before the rest.
+        let (actions, others): (Vec<_>, Vec<_>) =
+            Command::offered().filter(is_listed).partition(|c| c.menu() == "Actions");
+        let commands = actions.into_iter().chain(others).map(|c| Item {
+            hint: c.menu().into(),
+            keys: self.keymap.keys(c).first().map(Shortcut::to_string).unwrap_or_default(),
+            words: other_words(c).into(),
+            ..Item::new(ItemKind::Command, c.label().trim_end_matches('…'), Target::Command(c))
+        });
+        let workflows = self.workflows.workflows.iter().enumerate().map(|(i, flow)| Item {
+            hint: "Workflow".into(),
+            keys: self.workflow_keys(i),
+            words: "run workflow".into(),
+            ..Item::new(ItemKind::Workflow, &flow.name, Target::Workflow(i))
         });
         let sliders = Slider::ALL.iter().map(|s| Item {
-            label: Row::Slider(*s).full_name(),
             hint: "Slider".into(),
-            target: Target::Row(Row::Slider(*s)),
+            ..Item::new(ItemKind::Slider, Row::Slider(*s).full_name(), Target::Row(Row::Slider(*s)))
         });
         let presets = self.presets.entries().iter().map(|e| Item {
-            label: e.preset.name.clone(),
-            hint: format!("Preset in {}", e.group),
-            target: Target::Preset(e.id()),
+            hint: e.group.clone(),
+            words: "preset".into(),
+            ..Item::new(ItemKind::Preset, &e.preset.name, Target::Preset(e.id()))
         });
         let collections = self.library.collections().map(|c| Item {
-            label: c.name.clone(),
             hint: "Collection".into(),
-            target: Target::Collection(c.id),
+            ..Item::new(ItemKind::Collection, &c.name, Target::Collection(c.id))
         });
-        let all = commands.chain(sliders).chain(presets).chain(collections);
+        // What was done last is what is wanted next, as often as not.
+        let last = Some(self.last_name()).filter(|name| !name.is_empty()).map(|name| Item {
+            hint: "Do it again".into(),
+            keys: self.keymap.text(Command::RepeatLast),
+            ..Item::new(ItemKind::Command, name, Target::Command(Command::RepeatLast))
+        });
+        let all = last.into_iter().chain(workflows).chain(commands);
+        let all = all.chain(sliders).chain(presets).chain(collections);
         self.palette = Palette::new(all.collect());
         self.dialog = Some(Dialog::Palette);
     }
 
     /// `possible` are the lenses that fit the camera.
     pub fn open_lenses(&mut self, possible: Vec<String>) {
-        let automatic = Item {
-            label: "Automatic, from the photo".into(),
-            hint: String::new(),
-            target: Target::Lens(None),
-        };
-        let lenses = possible.into_iter().map(|name| Item {
-            label: name.clone(),
-            hint: String::new(),
-            target: Target::Lens(Some(name)),
-        });
+        let automatic = Item::new(ItemKind::Lens, "Automatic, from the photo", Target::Lens(None));
+        let lenses = possible
+            .into_iter()
+            .map(|name| Item::new(ItemKind::Lens, name.clone(), Target::Lens(Some(name))));
         self.palette = Palette::new(std::iter::once(automatic).chain(lenses).collect());
         self.dialog = Some(Dialog::Palette);
     }
@@ -119,10 +193,9 @@ impl Model {
     pub(super) fn open_stack_times(&mut self) {
         let times = [(1, "1 second"), (3, "3 seconds"), (10, "10 seconds"), (30, "30 seconds")];
         let more = [(60, "1 minute"), (300, "5 minutes"), (3600, "1 hour")];
-        let item = |(seconds, name): (i64, &str)| Item {
-            label: format!("Within {name} of the photo before"),
-            hint: String::new(),
-            target: Target::StackTime(seconds),
+        let item = |(seconds, name): (i64, &str)| {
+            let label = format!("Within {name} of the photo before");
+            Item::new(ItemKind::Collection, label, Target::StackTime(seconds))
         };
         self.palette = Palette::new(times.into_iter().chain(more).map(item).collect());
         self.dialog = Some(Dialog::Palette);
@@ -186,6 +259,7 @@ impl Model {
                 self.go_to_row(row);
             }
             Target::Preset(id) => self.apply_preset(&id),
+            Target::Workflow(at) => self.run_workflow(at),
             Target::Lens(name) => {
                 let detail = name.clone().unwrap_or_else(|| "automatic".into());
                 self.edit("Lens", &detail, |s| {
@@ -200,7 +274,10 @@ impl Model {
     pub fn shortcut_list(&self) -> Vec<(Command, bool)> {
         let mut menu = "";
         let suits = |c: &Command| {
-            let text = format!("{} {} {}", c.label(), c.menu(), self.keymap.text(*c));
+            // Keys can be looked for by their signs or by their names.
+            let keys: Vec<String> = self.keymap.keys(*c).iter().map(Shortcut::written).collect();
+            let keys = format!("{} {}", self.keymap.text(*c), keys.join(" "));
+            let text = format!("{} {} {keys}", c.label(), c.menu());
             match_words(&text, &self.shortcuts.search).is_some()
         };
         Command::offered()

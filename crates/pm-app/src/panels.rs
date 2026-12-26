@@ -9,12 +9,12 @@ use slint::{Brush, ComponentHandle, Model as _, ModelRc, SharedString, VecModel}
 
 use crate::commands::{Command, Shortcut};
 use crate::model::{
-    Action, Compare, Dialog, Item, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS, Row,
-    RowState, Screen, Section, ShapeKind, Tool,
+    Action, Compare, Dialog, Item, ItemKind, LIGHTS, LeftTab, Model, PresetRow, Purpose, RATIOS,
+    Row, RowState, Screen, Section, ShapeKind, Tool,
 };
 use crate::pictures::Label;
 use crate::shelf::{self, Shelf};
-use crate::{colours, culling, exporting, folders, help, lightroom, merging, trained, ui};
+use crate::{colours, culling, exporting, flow, folders, help, lightroom, merging, trained, ui};
 
 const UPRIGHT: [UprightMode; 6] = [
     UprightMode::Off,
@@ -29,7 +29,7 @@ const HEALING: [SpotKind; 4] =
     [SpotKind::Heal, SpotKind::Clone, SpotKind::Remove, SpotKind::RedEye];
 const WAYS: [Combine; 3] = [Combine::Add, Combine::Subtract, Combine::Intersect];
 
-const TABS: [LeftTab; 3] = [LeftTab::Library, LeftTab::Presets, LeftTab::History];
+const TABS: [LeftTab; 4] = [LeftTab::Library, LeftTab::Presets, LeftTab::Actions, LeftTab::History];
 
 /// What the list of presets was last made from.
 type PresetsFrom = (String, Vec<String>, Option<String>, usize);
@@ -177,7 +177,18 @@ impl Panels {
         });
         ui.set_filter_bar(model.filter_bar && model.bars && model.screen.is_library());
         ui.set_filmstrip(model.has_strip());
-        ui.set_zoom_label(model.corner_text().into());
+        ui.set_zoom_label(model.zoom_label().into());
+        // Several are selected, so one name would say little.
+        let named = model.screen != Screen::Import && !model.has_selection_bar();
+        let name = model.current().filter(|_| named).map(|id| model.name_of(id));
+        ui.set_photo_name(name.unwrap_or_default().into());
+        ui.set_photo_place(model.place_text().into());
+        ui.set_comparing(match model.compare {
+            Compare::Before if model.screen == Screen::Develop => 1,
+            Compare::SideBySide if model.screen == Screen::Develop => 2,
+            _ => 0,
+        });
+        flow::show(ui, model);
         ui.set_side_panels(model.side_panels);
         ui.set_bars(model.bars);
         ui.global::<ui::Theme>().set_light(model.light_theme);
@@ -185,7 +196,9 @@ impl Panels {
         self.show_retouch(ui, model);
         let mut shelf = self.shelf.borrow_mut();
         shelf.show_filters(ui, model);
+        shelf.show_marks(ui, model);
         if model.side_panels {
+            self.show_shot(ui, model);
             match model.screen {
                 Screen::Develop => {
                     // The sections cannot be seen while masking or healing.
@@ -208,9 +221,23 @@ impl Panels {
         self.show_dialog(ui, model);
     }
 
+    /// What goes with the histogram.
+    fn show_shot(&self, ui: &ui::App, model: &Model) {
+        let adjust = ui.global::<ui::Adjust>();
+        let exposure = model.current().map(|id| model.exposure_parts(id)).unwrap_or_default();
+        let exposure = exposure.into_iter().map(SharedString::from);
+        set_list(adjust.get_exposure(), exposure.collect(), |l| adjust.set_exposure(l));
+        adjust.set_warn_highlights(model.warnings.highlights);
+        adjust.set_warn_shadows(model.warnings.shadows);
+    }
+
     fn show_stage(&self, ui: &ui::App, model: &Model) {
         let stage = ui.global::<ui::Stage>();
         stage.set_pointer(model.pointer_shape() as i32);
+        stage.set_speed(match model.speed_state() {
+            Some((row, state)) => self.slider(row, state),
+            None => ui::SliderRow::default(),
+        });
         let frame = model.crop_frame();
         stage.set_cropping(frame.is_some());
         if let Some([x, y, width, height]) = frame.map(|f| f.map(|v| v / model.scale)) {
@@ -226,14 +253,20 @@ impl Panels {
             stage.set_info(info.into());
         }
         let (left, right) = match model.compare {
-            _ if !model.screen.shows_photo() || !model.can_edit() => ("".into(), ""),
-            Compare::Nothing => ("".into(), ""),
-            Compare::Before => ("Before".into(), ""),
-            Compare::SideBySide => ("Before".into(), "After"),
-            Compare::Reference(id) if model.screen == Screen::Compare => {
-                (format!("Best so far: {}", model.name_of(id)), "Next one")
+            _ if !model.screen.shows_photo() || !model.can_edit() => (String::new(), String::new()),
+            Compare::Nothing => (String::new(), String::new()),
+            Compare::Before => ("Before".into(), String::new()),
+            Compare::SideBySide => ("Before".into(), "After".into()),
+            Compare::Reference(id) if model.screen == Screen::Compare => (
+                format!("Best so far: {}", model.name_of(id)),
+                model
+                    .current()
+                    .map(|id| format!("Next: {}", model.name_of(id)))
+                    .unwrap_or_default(),
+            ),
+            Compare::Reference(id) => {
+                (format!("Reference: {}", model.name_of(id)), "This photo".into())
             }
-            Compare::Reference(id) => (format!("Reference: {}", model.name_of(id)), "This photo"),
         };
         stage.set_left_name(left.into());
         stage.set_right_name(right.into());
@@ -370,8 +403,9 @@ impl Panels {
         let adjust = ui.global::<ui::Adjust>();
         let settings = model.settings();
         adjust.set_can_edit(model.can_edit());
-        adjust.set_warn_highlights(model.warnings.highlights);
-        adjust.set_warn_shadows(model.warnings.shadows);
+        adjust.set_has_crop(settings.crop.is_some());
+        adjust.set_has_spots(!settings.spots.is_empty());
+        adjust.set_has_masks(!settings.masks.is_empty());
         adjust.set_profile(settings.profile.map_or("Standard".into(), |p| p.name).into());
         adjust.set_monochrome(model.is_grey);
         adjust.set_light(model.light().map_or(-1, |i| i as i32));
@@ -425,7 +459,7 @@ impl Panels {
         let tab = TABS.iter().position(|t| *t == model.left_tab);
         browse.set_tab(tab.unwrap_or_default() as i32);
         match model.left_tab {
-            LeftTab::Library => {}
+            LeftTab::Library | LeftTab::Actions => {}
             LeftTab::Presets => {
                 if browse.get_search_text() != model.preset_search.as_str() {
                     browse.set_search_text(model.preset_search.as_str().into());
@@ -517,9 +551,19 @@ impl Panels {
             Some(Dialog::Palette) => {
                 if opened || self.items != model.palette.found {
                     self.items.clone_from(&model.palette.found);
+                    let icons = ui.global::<ui::Icons>();
                     let items = self.items.iter().map(|i| ui::ItemRow {
+                        icon: match i.kind {
+                            ItemKind::Command => icons.get_bolt(),
+                            ItemKind::Slider => icons.get_sliders(),
+                            ItemKind::Preset => icons.get_presets(),
+                            ItemKind::Workflow => icons.get_workflow(),
+                            ItemKind::Collection => icons.get_collection(),
+                            ItemKind::Lens => icons.get_lens(),
+                        },
                         label: i.label.as_str().into(),
                         hint: i.hint.as_str().into(),
+                        keys: i.keys.as_str().into(),
                     });
                     dialogs.set_items(model_of(items.collect::<Vec<_>>()));
                 }
@@ -598,6 +642,14 @@ impl Panels {
                 culling::show(ui, model);
                 dialogs.set_current(ui::Dialog::Culling);
             }
+            Some(Dialog::Noise) => {
+                flow::show_noise(ui, model);
+                dialogs.set_current(ui::Dialog::Noise);
+            }
+            Some(Dialog::Workflow) => {
+                flow::show_form(ui, model, opened);
+                dialogs.set_current(ui::Dialog::Workflow);
+            }
             Some(Dialog::GetModel(skill)) => {
                 trained::show_wanted(ui, model, *skill);
                 dialogs.set_current(ui::Dialog::GetModel);
@@ -654,6 +706,7 @@ pub fn connect(
     model: &Rc<RefCell<Model>>,
     base_key: impl Fn(&str) -> SharedString + 'static,
 ) {
+    let base_key = Rc::new(base_key);
     // `release` gives the keyboard back to the photo afterwards, in case it was
     // still in a text field.
     macro_rules! on {
@@ -739,7 +792,7 @@ pub fn connect(
     on!(Retouch.on_set_kind release, |m, i| m.set_heal_kind(HEALING[(i as usize).min(3)]));
     on!(Retouch.on_delete_spots release, |m| m.delete_spots());
 
-    on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(2)]);
+    on!(Browse.on_choose_tab release, |m, i| m.left_tab = TABS[(i as usize).min(3)]);
     on!(Browse.on_search keep, |m, text| {
         m.preset_search = text.into();
         m.dirty |= m.browse.is_some();
@@ -794,10 +847,9 @@ pub fn connect(
     let state = model.clone();
     ui.on_status_clicked(move || state.borrow_mut().actions.push(Action::TakeOffer));
     let state = model.clone();
-    ui.on_activity_clicked(move || state.borrow_mut().actions.push(Action::StopActivity));
-    let state = model.clone();
-    ui.on_pause_clicked(move || state.borrow_mut().actions.push(Action::PauseExports));
+    ui.on_status_dismissed(move || state.borrow_mut().actions.push(Action::DropMessage));
     exporting::connect(ui, model);
+    flow::connect(ui, model);
     merging::connect(ui, model);
     culling::connect(ui, model);
     help::connect(ui, model);
@@ -812,15 +864,24 @@ pub fn connect(
         let hint = |c| state.borrow().keymap.hint(c);
         Command::named(&id).map(hint).unwrap_or_default().into()
     });
+    let state = model.clone();
+    ui.global::<ui::Commands>().on_keys(move |id, _| {
+        let keys = |c| state.borrow().keymap.text(c);
+        Command::named(&id).map(keys).unwrap_or_default().into()
+    });
+    on!(Commands.on_close_dialog release, |m| m.close_dialog());
     let weak = ui.as_weak();
     ui.global::<ui::Keys>().on_release(move || {
         if let Some(ui) = weak.upgrade() {
             ui.invoke_focus_photo();
         }
     });
+    let released_key = base_key.clone();
     on!(Keys.on_released keep, |m, text| {
         if text == " " {
             m.space_released();
+        } else if m.is_speed_key(&released_key(&text)) {
+            m.speed_release();
         }
     });
     let (state, weak) = (model.clone(), ui.as_weak());
@@ -844,6 +905,9 @@ pub fn connect(
         let same = base == text.to_lowercase().as_str();
         let plain = Shortcut::pressed(&base, command, shift, alt);
         let sign = Shortcut::pressed(&text, command, false, false).filter(|_| !same);
+        if plain.as_ref().is_some_and(|key| model.speed_press(key, repeat)) {
+            return true;
+        }
         [plain, sign].into_iter().flatten().any(|key| {
             let held = |c: Command| repeat && !c.repeats();
             // Holding a key down should not switch something on and off.

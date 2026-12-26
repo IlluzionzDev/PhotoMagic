@@ -1,6 +1,7 @@
 import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogButton as TextButton, DialogTick as Tick, Reach } from "controls.slint";
+import { Icon, Icons } from "icons.slint";
+import { DialogButton as TextButton, DialogTick as Tick, Reach, Sheet, SheetTitle } from "controls.slint";
 
 export struct HelpLine { text: string, point: bool }
 
@@ -27,31 +28,13 @@ export global Helping {
     callback close;
 }
 
-component Sheet inherits Rectangle {
-    background: Theme.raised;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: Theme.edge;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #000000a0;
-    // Clicks here must not reach what is behind.
-    TouchArea { }
-}
-
-component Heading inherits Text {
-    color: Theme.bright;
-    font-size: 14px;
-    font-weight: 600;
-    accessible-role: text;
-}
-
 export component HelpDialog inherits Sheet {
     in property <length> room;
     width: 680px;
     height: min(480px, root.room);
     HorizontalLayout {
-        padding: 12px;
-        spacing: 12px;
+        padding: 14px;
+        spacing: 18px;
         VerticalLayout {
             width: 180px;
             alignment: start;
@@ -74,7 +57,7 @@ export component HelpDialog inherits Sheet {
         }
         VerticalLayout {
             spacing: 10px;
-            Heading { text: Helping.topics[Helping.topic]; }
+            SheetTitle { text: Helping.topics[Helping.topic]; }
             scroll := ScrollView {
                 vertical-stretch: 1;
                 property <int> topic: Helping.topic;
@@ -107,23 +90,25 @@ export component HelpDialog inherits Sheet {
 }
 
 component Way inherits Rectangle {
+    in property <string> icon;
     in property <string> title;
     in property <string> about;
     callback clicked;
-    height: 52px;
-    border-radius: 6px;
+    height: 58px;
+    border-radius: 8px;
     background: touch.has-hover ? Theme.hover : Theme.sunken;
     accessible-role: button;
     accessible-label: root.title;
     accessible-description: root.about;
     accessible-action-default => { root.clicked(); }
-    Text { x: 12px; y: 9px; text: root.title; color: Theme.bright; font-weight: 600; }
-    Text { x: 12px; y: 28px; text: root.about; color: Theme.quiet; }
+    Icon { x: 17px; path: root.icon; size: 22px; colour: touch.has-hover ? Theme.accent : Theme.text; }
+    Text { x: 56px; y: 12px; text: root.title; color: Theme.bright; font-weight: 600; }
+    Text { x: 56px; y: 31px; text: root.about; color: Theme.quiet; }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Reach { in-dialog: true; ring-radius: 6px; used => { root.clicked(); } }
+    Reach { in-dialog: true; ring-radius: 8px; used => { root.clicked(); } }
 }
 
 export component WelcomeDialog inherits Sheet {
@@ -139,16 +124,19 @@ export component WelcomeDialog inherits Sheet {
             wrap: word-wrap;
         }
         Way {
+            icon: Icons.folder;
             title: "Open a folder";
             about: "The photos stay where they are";
             clicked => { Helping.open-folder(); }
         }
         Way {
+            icon: Icons.import;
             title: "Copy photos from a card";
             about: "Into folders by date, for example";
             clicked => { Helping.import(); }
         }
         Way {
+            icon: Icons.collection;
             title: "Bring over a Lightroom Classic catalog";
             about: "With edits, ratings, keywords and collections";
             clicked => { Helping.import-lightroom(); }

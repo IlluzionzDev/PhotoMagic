@@ -37,6 +37,7 @@ pub struct Shelf {
     columns_from: Option<ColumnsFrom>,
     /// The photos and the state of the library that the details are of.
     details_from: Option<(u64, Vec<PhotoId>)>,
+    marks_from: Option<(u64, Vec<PhotoId>)>,
     typed: Option<String>,
     tags: Vec<Tag>,
     suggested: Vec<Tag>,
@@ -175,6 +176,24 @@ impl Shelf {
         update(&self.columns, columns);
     }
 
+    /// Stars, flags and labels, which are along the bottom everywhere.
+    pub fn show_marks(&mut self, ui: &ui::App, model: &Model) {
+        let targets = model.targets();
+        let from = Some((model.library.revision, targets));
+        if self.marks_from == from {
+            return;
+        }
+        self.marks_from = from;
+        let details = ui.global::<ui::Details>();
+        let count = self.marks_from.as_ref().map_or(0, |d| d.1.len());
+        details.set_any(count > 0);
+        details.set_count(count as i32);
+        let (stars, flag, label) = model.common_marks();
+        details.set_stars(stars.map_or(-1, i32::from));
+        details.set_flag(flag.map_or(-1, |f| f as i32));
+        details.set_label(label.map_or(-1, |l| l as i32));
+    }
+
     pub fn show_details(&mut self, ui: &ui::App, model: &Model) {
         let details = ui.global::<ui::Details>();
         let open: Vec<bool> = (0..4).map(|i| !model.closed_details.contains(&i)).collect();
@@ -194,13 +213,6 @@ impl Shelf {
         let same_photos = matches!((&self.details_from, &from), (Some(a), Some(b)) if a.1 == b.1);
         self.details_from = from;
         let count = self.details_from.as_ref().map_or(0, |d| d.1.len());
-        details.set_any(count > 0);
-        details.set_count(count as i32);
-        let (stars, flag, label) = model.common_marks();
-        details.set_stars(stars.map_or(-1, i32::from));
-        details.set_flag(flag.map_or(-1, |f| f as i32));
-        details.set_label(label.map_or(-1, |l| l as i32));
-
         self.tags = model.tags();
         let tags = self.tags.iter().map(|t| ui::Tag { name: t.name.as_str().into(), all: t.all });
         set_list(details.get_tags(), tags.collect(), |l| details.set_tags(l));
@@ -268,6 +280,13 @@ impl Shelf {
         let naming = NAMES.iter().position(|(pattern, _)| *pattern == plan.naming);
         importing.set_naming(naming.unwrap_or(0) as i32);
         importing.set_smart_previews(plan.smart_previews);
+        let flows = &model.workflows.workflows;
+        let all = std::iter::once("None").chain(flows.iter().map(|w| w.name.as_str()));
+        set_list(importing.get_workflows(), all.map(Into::into).collect(), |l| {
+            importing.set_workflows(l);
+        });
+        let flow = plan.workflow.as_ref().and_then(|n| flows.iter().position(|w| w.name == *n));
+        importing.set_workflow(flow.map_or(0, |i| i as i32 + 1));
 
         let from = Some((import.round, model.library.revision, presets_changed));
         if self.import_from != from {
@@ -392,6 +411,7 @@ impl Shelf {
             Some(Dialog::Settings) => {
                 dialogs.set_sidecars(model.library.setting("sidecars") == Some("on"));
                 dialogs.set_auto_advance(model.auto_advance);
+                dialogs.set_speed_edit(model.speed_edit);
                 dialogs.set_updates(model.library.setting("updates") == Some("on"));
                 dialogs.set_has_page(!HOME.is_empty());
                 let at = INTERFACE_SIZES.iter().position(|s| *s == model.interface_size());
@@ -624,6 +644,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
     on!(Importing.on_set_preset release, |m, s, i| {
         m.import.plan.preset = place(i).checked_sub(1).and_then(|i| s.presets.get(i).cloned());
     });
+    on!(Importing.on_set_workflow release, |m, s, i| {
+        let flow = place(i).checked_sub(1).and_then(|i| m.workflows.workflows.get(i));
+        m.import.plan.workflow = flow.map(|w| w.name.clone());
+    });
     on!(Importing.on_set_collection release, |m, s, i| {
         let at = place(i).checked_sub(1);
         m.import.plan.collection = at.and_then(|i| s.collections.get(i).copied());
@@ -698,6 +722,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
     });
     on!(Dialogs.on_toggle_updates keep, |m, s| m.toggle_updates());
     on!(Dialogs.on_toggle_auto_advance keep, |m, s| m.auto_advance = !m.auto_advance);
+    on!(Dialogs.on_toggle_speed_edit keep, |m, s| m.speed_edit = !m.speed_edit);
     on!(Dialogs.on_set_cache_size keep, |m, s, i| {
         let size = CACHE_SIZES[place(i).min(CACHE_SIZES.len() - 1)];
         m.library.set_setting("cache_gb", size.to_string());

@@ -1,23 +1,40 @@
-// Neutral greys only: tinted surroundings change how a photo's colours look.
+// Neutral greys only: tinted surroundings change how a photo's colours look. The one
+// accent is for small things that matter: the main button, progress and what is selected.
 export global Theme {
     in-out property <bool> light;
-    out property <color> panel: light ? #d2d2d2 : #262626;
-    out property <color> raised: light ? #e4e4e4 : #303030;
-    // Behind lists and curves.
-    out property <color> sunken: light ? #c0c0c0 : #1e1e1e;
-    out property <color> edge: light ? #a4a4a4 : #4a4a4a;
+    out property <color> panel: light ? #d2d2d2 : #242424;
+    // Whatever lies on top of something else.
+    out property <color> raised: light ? #e6e6e6 : #2d2d2d;
+    // Behind lists, fields and curves.
+    out property <color> sunken: light ? #c2c2c2 : #1a1a1a;
+    // Around the photo, the same as the engine draws there.
+    out property <color> surround: light ? #9e9e9e : #1d1d1d;
+    out property <color> edge: light ? #a8a8a8 : #434343;
+    // Between parts of a panel.
+    out property <color> line: light ? #bdbdbd : #313131;
     out property <color> track: light ? #a8a8a8 : #474747;
-    out property <color> knob: light ? #4a4a4a : #c4c4c4;
-    out property <color> text: light ? #2a2a2a : #d8d8d8;
-    out property <color> quiet: light ? #4c4c4c : #a8a8a8;
-    out property <color> faint: light ? #8e8e8e : #5c5c5c;
-    out property <color> bright: light ? #000000 : #f2f2f2;
-    out property <color> hover: light ? #c4c4c4 : #333333;
-    out property <color> chosen: light ? #b4b4b4 : #444444;
-    out property <color> strong: light ? #989898 : #5a5a5a;
+    out property <color> knob: light ? #4a4a4a : #d0d0d0;
+    out property <color> text: light ? #2a2a2a : #d6d6d6;
+    out property <color> quiet: light ? #4a4a4a : #a0a0a0;
+    out property <color> faint: light ? #8a8a8a : #666666;
+    out property <color> bright: light ? #000000 : #f5f5f5;
+    // These go on top of any of the greys.
+    out property <color> hover: light ? #00000012 : #ffffff10;
+    out property <color> chosen: light ? #00000022 : #ffffff1e;
+    out property <color> strong: light ? #00000032 : #ffffff30;
+    out property <color> accent: light ? #a86400 : #f2b544;
+    out property <color> accent-hover: light ? #8f5500 : #ffc75f;
+    // Text on the accent, and a tint of it behind other things.
+    out property <color> on-accent: light ? #ffffff : #20180a;
+    out property <color> accent-soft: light ? #a8640024 : #f2b54422;
     out property <color> problem: light ? #a02810 : #ff9a80;
     out property <length> small: 11px;
     out property <length> body: 12px;
+    out property <length> title: 14px;
+    // Corners of buttons and fields, and of what floats.
+    out property <length> corner: 6px;
+    out property <length> round: 10px;
+    out property <duration> quick: 110ms;
 }
 
 // One small hint at a time, shown after resting on a button.
@@ -50,5 +67,9 @@ export global Commands {
     // What a command does and its shortcut. The number changes with the
     // shortcuts, which keeps hints up to date.
     pure callback tip(string, int) -> string;
+    // Only the shortcut, or nothing.
+    pure callback keys(string, int) -> string;
     in property <int> version;
+    // Closes whatever dialog is open.
+    callback close-dialog;
 }
