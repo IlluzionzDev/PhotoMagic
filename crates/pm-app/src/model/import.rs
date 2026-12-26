@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use pm_catalog::{Handling, ImportPlan};
 
+use super::ai::Then;
 use super::{Action, Model, Screen};
 use crate::commands::Command;
 
@@ -125,13 +126,21 @@ impl Model {
         self.dirty = true;
     }
 
-    /// The search has ended. Everything new starts out ticked.
+    /// The search has ended.
     pub fn import_found(&mut self, found: Vec<Candidate>, others: usize, paired: usize) {
+        self.import_finds(found);
         let import = &mut self.import;
         import.looking = false;
         (import.others, import.paired) = (others, paired);
-        import.found = found;
-        import.ticked = import.those(Ticks::New);
+    }
+
+    /// Some more photos. Everything new starts out ticked.
+    pub fn import_finds(&mut self, found: Vec<Candidate>) {
+        let import = &mut self.import;
+        let from = import.found.len();
+        let new = found.iter().enumerate().filter(|(_, c)| !c.known);
+        import.ticked.extend(new.map(|(i, _)| from + i));
+        import.found.extend(found);
         self.rearrange();
         self.dirty = true;
     }
@@ -265,20 +274,58 @@ impl Model {
         if import.looking {
             "Looking for photos…"
         } else if import.found.is_empty() {
-            "Choose a folder or a memory card."
+            "Choose a folder or a memory card"
         } else if import.ticked.is_empty() {
-            "Click the photos to import."
-        } else if import.plan.handling != Handling::Add && import.plan.into.as_os_str().is_empty() {
-            "Choose where the photos go."
+            "Click the photos to import"
         } else {
             ""
         }
     }
 
+    /// The photos go somewhere, and nobody has said where.
+    fn needs_place(&self) -> bool {
+        let plan = &self.import.plan;
+        plan.handling != Handling::Add && plan.into.as_os_str().is_empty()
+    }
+
+    /// Starts the import once everything that comes after it can be done as well, as
+    /// nobody may be there any more by then.
     pub fn confirm_import(&mut self) {
         let problem = self.import_problem();
         if !problem.is_empty() {
             return self.say(problem);
+        }
+        if self.needs_place() {
+            // Goes on from here once there is one.
+            return self.actions.push(Action::PlaceForImport);
+        }
+        if let Some(name) = self.import.plan.workflow.clone() {
+            match self.missing_for(&name) {
+                Err(problem) => {
+                    let text = format!("“{name}” cannot be run after the import. {problem}");
+                    return self.actions.push(Action::Warn(text));
+                }
+                Ok(Some(skill)) => {
+                    self.has_or_ask(skill, Then::Import);
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+        if let Some(id) = &self.import.plan.preset
+            && self.presets.find(id).is_none()
+        {
+            return self.say("The preset for the import is not there any more. Choose another.");
+        }
+        self.start_import();
+    }
+
+    /// Without looking at what comes after it.
+    pub fn start_import(&mut self) {
+        let name = self.import.plan.workflow.clone();
+        if name.is_some_and(|name| self.wants_folder(&name)) {
+            // The rest is done once there is one.
+            return self.actions.push(Action::FolderForImport);
         }
         let import = &mut self.import;
         let mut plan = import.plan.clone();

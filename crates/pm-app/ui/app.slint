@@ -46,6 +46,7 @@ export global Stage {
     in property <int> pointer;
     in property <bool> cropping;
     in property <Frame> crop-frame;
+    in property <string> crop-outside;
     // Lines the user has drawn, as path commands in interface units.
     in property <string> guide-path;
     in property <[TileLabel]> tiles;
@@ -215,7 +216,7 @@ component EmptyState inherits VerticalLayout {
             text: Stage.empty-title;
             overflow: elide;
             color: Theme.bright;
-            font-size: 17px;
+            font-size: Theme.head;
             font-weight: 600;
             horizontal-alignment: center;
         }
@@ -253,7 +254,7 @@ component PhotoArea inherits Rectangle {
         border-radius: Theme.corner;
         border-color: Theme.accent;
     }
-    if Stage.cropping: CropFrame { frame: Stage.crop-frame; }
+    if Stage.cropping: CropFrame { frame: Stage.crop-frame; outside: Stage.crop-outside; }
     if Stage.guide-path != "": Rectangle {
         // A dark line under a light one shows up on any photo.
         for thin in [false, true]: Path {
@@ -367,7 +368,7 @@ component PhotoArea inherits Rectangle {
             text: Stage.message;
             width: parent.width - 32px;
             color: Stage.is-over-photo ? Theme.text : Theme.quiet;
-            font-size: 14px;
+            font-size: Theme.body;
             wrap: word-wrap;
             horizontal-alignment: center;
         }
@@ -393,6 +394,7 @@ component ScreenButton inherits Rectangle {
     label := Text { x: 31px; text: root.text; color: root.ink; }
     touch := Touch {
         tip: Commands.tip(root.command, Commands.version);
+        about: Commands.about(root.command);
         clicked => { Commands.run(root.command); }
     }
     Reach { used => { Commands.run(root.command); } }
@@ -400,7 +402,7 @@ component ScreenButton inherits Rectangle {
 
 // Finds anything by name.
 component SearchPill inherits Rectangle {
-    private property <bool> roomy: self.width > 150px;
+    private property <bool> roomy: self.width > 110px;
     height: 28px;
     border-radius: Theme.corner;
     border-width: 1px;
@@ -424,10 +426,14 @@ component SearchPill inherits Rectangle {
     }
     keys := KeyCap {
         x: parent.width - self.width - 6px;
-        visible: root.roomy && self.text != "";
+        visible: root.width > 190px && self.text != "";
         text: Commands.keys("Palette", Commands.version);
     }
-    touch := Touch { tip: root.roomy ? "" : Commands.tip("Palette", Commands.version); clicked => { Commands.run("Palette"); } }
+    touch := Touch {
+        tip: Commands.tip("Palette", Commands.version);
+        about: Commands.about("Palette");
+        clicked => { Commands.run("Palette"); }
+    }
     Reach { used => { Commands.run("Palette"); } }
 }
 
@@ -464,7 +470,11 @@ component ActivityButton inherits Rectangle {
         height: 2px;
         share: Flow.share;
     }
-    touch := Touch { tip: "Exports, imports and bulk edits"; clicked => { Flow.toggle-activity(); } }
+    touch := Touch {
+        tip: Commands.tip("Activity", Commands.version);
+        about: Commands.about("Activity");
+        clicked => { Flow.toggle-activity(); }
+    }
     Reach { used => { Flow.toggle-activity(); } }
 }
 
@@ -486,6 +496,9 @@ component Toast inherits Rectangle {
     drop-shadow-blur: 20px;
     drop-shadow-offset-y: 4px;
     drop-shadow-color: #00000090;
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.fade; easing: ease-out; }
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
     TouchArea { }
@@ -580,6 +593,8 @@ export component App inherits Window {
 
     private property <bool> light: Theme.light;
     changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    // The panels give some of their room to the photos.
+    private property <bool> tight: root.width < 1100px;
     private property <bool> shows-photo: root.screen == 1 || root.screen == 2 || root.screen == 4;
 
     public function focus-photo() { if (!Keys.staying) { keys.focus(); } }
@@ -595,6 +610,11 @@ export component App inherits Window {
         key-released(event) => { Keys.released(event.text); reject }
 
         VerticalLayout {
+            // Said here, so that how wide the window is does not depend on what is in it.
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
             top-bar := Rectangle {
                 height: root.bars ? 44px : 0px;
                 visible: root.bars;
@@ -646,6 +666,16 @@ export component App inherits Window {
                         enabled: Flow.count > 0 && root.screen != 5;
                         command: "Export";
                     }
+                    Rectangle { width: 2px; }
+                    // What belongs to the app rather than to the photos.
+                    TextButton {
+                        icon: Icons.dots;
+                        name: "More";
+                        tip: "Settings, shortcuts, AI models and help";
+                        clicked => {
+                            Commands.app-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height + 5px);
+                        }
+                    }
                 }
             }
             Rectangle { height: root.bars ? 1px : 0px; background: Theme.line; }
@@ -656,7 +686,8 @@ export component App inherits Window {
                     // Nothing in there has to do with an import.
                     private property <bool> shown: root.left-panel && root.screen != 5;
                     visible: self.shown;
-                    width: self.shown ? 236px : 0px;
+                    alone: !root.right-panel;
+                    width: !self.shown ? 0px : root.tight ? 224px : 248px;
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -713,7 +744,7 @@ export component App inherits Window {
                 right := RightPanel {
                     mode: root.screen == 4 ? 0 : root.screen == 5 ? 2 : 1;
                     visible: root.right-panel;
-                    width: root.right-panel ? 300px : 0px;
+                    width: !root.right-panel ? 0px : root.tight ? 268px : 300px;
                 }
             }
 
@@ -723,9 +754,16 @@ export component App inherits Window {
                 visible: root.bars;
                 background: Theme.panel;
                 clip: true;
+                if root.screen != 5: CommandButton {
+                    x: 8px;
+                    icon: Icons.panel-left;
+                    compact: true;
+                    tint: root.left-panel ? Theme.text : Theme.quiet;
+                    command: "LeftPanel";
+                }
                 HorizontalLayout {
-                    x: 14px;
-                    width: (root.screen == 5 ? tools.x : marks.x) - 28px;
+                    x: root.screen == 5 ? 14px : 42px;
+                    width: (root.screen == 5 ? tools.x : marks.x) - self.x - 14px;
                     spacing: 10px;
                     alignment: start;
                     if root.photo-name != "": Text {
@@ -759,7 +797,7 @@ export component App inherits Window {
                     }
                 }
                 marks := MarkRow {
-                    x: clamp((parent.width - self.width) / 2, 120px, max(120px, parent.width - tools.width - self.width - 16px));
+                    x: clamp((parent.width - self.width) / 2, 150px, max(150px, parent.width - tools.width - self.width - 16px));
                     width: self.preferred-width;
                     visible: root.screen != 5;
                     opacity: Details.any ? 1 : 0.4;
@@ -837,6 +875,12 @@ export component App inherits Window {
                             clicked => { Stage.zoom-menu(self.absolute-position.x, self.absolute-position.y - 4px); }
                         }
                     }
+                    CommandButton {
+                        icon: Icons.panel-right;
+                        compact: true;
+                        tint: root.right-panel ? Theme.text : Theme.quiet;
+                        command: "RightPanel";
+                    }
                 }
             }
         }
@@ -866,12 +910,19 @@ export component App inherits Window {
         if Sources.carrying != "": Carried { }
         if PopupMenu.is-open: MenuLayer { width: 100%; height: 100%; }
 
+        // How wide the sentence would be in one line.
+        whole := Text { visible: false; text: Tip.about; font-size: Theme.small; }
         if Tip.text != "": Rectangle {
-            x: min(max(6px, Tip.x - self.width / 2), root.width - self.width - 6px);
+            x: Tip.beside ? left.absolute-position.x + left.width + 6px
+                : min(max(6px, Tip.x - self.width / 2), root.width - self.width - 6px);
             // Above the pointer when there is no room below.
-            y: Tip.y + self.height > root.height - 6px ? Tip.y - self.height - 40px : Tip.y;
-            width: tip.preferred-width + 18px;
-            height: tip.preferred-height + 11px;
+            y: Tip.beside ? clamp(Tip.y - self.height / 2, 6px, root.height - self.height - 6px)
+                : Tip.y + self.height > root.height - 6px ? Tip.y - self.height - 40px : Tip.y;
+            width: max(name.preferred-width, Tip.about == "" ? 0px : min(whole.preferred-width, 236px)) + 20px;
+            height: words.preferred-height;
+            opacity: 0;
+            init => { self.opacity = 1; }
+            animate opacity { duration: Theme.fade; easing: ease-out; }
             border-radius: Theme.corner;
             border-width: 1px;
             border-color: Theme.edge;
@@ -879,7 +930,16 @@ export component App inherits Window {
             drop-shadow-blur: 10px;
             drop-shadow-offset-y: 2px;
             drop-shadow-color: #00000080;
-            tip := Text { text: Tip.text; color: Theme.text; font-size: Theme.small; }
+            words := VerticalLayout {
+                width: parent.width;
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 2px;
+                name := Text { text: Tip.text; color: Theme.bright; font-size: Theme.small; }
+                if Tip.about != "": Text { text: Tip.about; color: Theme.quiet; font-size: Theme.small; wrap: word-wrap; }
+            }
         }
     }
 }

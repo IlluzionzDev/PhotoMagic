@@ -96,7 +96,7 @@ component Way inherits Rectangle {
     callback clicked;
     height: 58px;
     border-radius: Theme.corner;
-    background: touch.has-hover ? Theme.hover : Theme.sunken;
+    background: touch.has-hover ? Theme.strong : Theme.hover;
     accessible-role: button;
     accessible-label: root.title;
     accessible-description: root.about;
@@ -117,7 +117,7 @@ export component WelcomeDialog inherits Sheet {
     content := VerticalLayout {
         padding: 20px;
         spacing: 10px;
-        Text { text: "Welcome to PhotoMagic"; color: Theme.bright; font-size: 18px; font-weight: 600; }
+        Text { text: "Welcome to PhotoMagic"; color: Theme.bright; font-size: Theme.head; font-weight: 600; }
         Text {
             text: "Your original photos are never changed. Everything you do is saved at once, and exports make new files.";
             color: Theme.text;

@@ -31,6 +31,8 @@ export global Sources {
     callback toggle(int);
     // The row, and where in the window its menu should open.
     callback menu(int, length, length);
+    // For the button that makes new collections.
+    callback add-menu(length, length);
     // Photos that are being dragged, in words, and where the pointer is in the window.
     in property <string> carrying;
     in property <length> carry-x;
@@ -107,8 +109,12 @@ export component SourceList inherits Rectangle {
                 y: 8px;
                 width: self.preferred-width;
                 height: 22px;
-                CommandButton { icon: Icons.rules; compact: true; command: "NewSmartCollection"; }
-                CommandButton { icon: Icons.plus; compact: true; command: "NewCollection"; }
+                TextButton {
+                    icon: Icons.plus;
+                    compact: true;
+                    tip: "New collection, smart collection or set";
+                    clicked => { Sources.add-menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
+                }
             }
             if row.has-inside: Rectangle {
                 x: 8px + row.depth * 12px;
@@ -281,7 +287,7 @@ export component Stars inherits HorizontalLayout {
             size: 14px;
             thickness: 1.1px;
             solid: i < root.count;
-            colour: i < root.count ? Theme.bright : touch.has-hover ? Theme.text : Theme.faint;
+            colour: i < root.count ? Theme.bright : touch.has-hover ? Theme.text : Theme.unset;
         }
         touch := Touch {
             tip: root.explains ? Commands.tip("Stars" + (i + 1), Commands.version) : "";
@@ -342,7 +348,28 @@ export component MarkRow inherits HorizontalLayout {
 
 // The flags, stars, labels and states that photos have to have.
 component FilterMarks inherits HorizontalLayout {
+    in property <bool> wide;
     spacing: 8px;
+    HorizontalLayout {
+        spacing: 6px;
+        padding-left: 4px;
+        Icon { y: (parent.height - self.height) / 2; path: Icons.filter; size: 14px; colour: Filters.empty ? Theme.quiet : Theme.accent; }
+        if root.wide: Text { text: "Show only"; color: Theme.quiet; vertical-alignment: center; }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            TextButton {
+                text: ["at least", "exactly", "at most"][Filters.compare];
+                tip: ["Photos with this many stars or more", "Photos with exactly this many stars", "Photos with this many stars or fewer"][Filters.compare];
+                about: "Click to change it.";
+                compact: true;
+                clicked => { Filters.next-compare(); }
+            }
+            Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
+        }
+    }
+    Gap { }
     VerticalLayout {
         alignment: center;
         HorizontalLayout {
@@ -353,19 +380,6 @@ component FilterMarks inherits HorizontalLayout {
                 on: Filters.flags[flag];
                 clicked => { Filters.toggle-flag(flag); }
             }
-        }
-    }
-    Gap { }
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            TextButton {
-                text: ["≥", "=", "≤"][Filters.compare];
-                tip: ["At least this many stars", "Exactly this many stars", "At most this many stars"][Filters.compare];
-                compact: true;
-                clicked => { Filters.next-compare(); }
-            }
-            Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
         }
     }
     Gap { }
@@ -397,7 +411,7 @@ component FilterMarks inherits HorizontalLayout {
 export component FilterBar inherits Rectangle {
     public function find() { search.take-focus(); }
     // In a small window the marks get a row of their own.
-    private property <bool> narrow: self.width < 680px;
+    private property <bool> narrow: self.width < 710px;
     out property <length> needed: (narrow ? 72px : 40px) + (Filters.has-columns ? 170px : 0px);
     background: Theme.panel;
     height: self.needed;
@@ -424,7 +438,7 @@ export component FilterBar inherits Rectangle {
                 accepted => { Keys.release(); }
             }
         }
-        if !root.narrow: FilterMarks { }
+        if !root.narrow: FilterMarks { wide: root.width > 800px; }
         VerticalLayout {
             alignment: center;
             HorizontalLayout {
@@ -438,8 +452,7 @@ export component FilterBar inherits Rectangle {
                     clicked => { Filters.toggle-columns(); }
                 }
                 if !Filters.empty: TextButton {
-                    text: "Clear";
-                    name: "Clear the filter";
+                    text: "Clear filter";
                     compact: true;
                     clicked => { Filters.clear(); }
                 }
@@ -841,7 +854,7 @@ export component ImportPanel inherits VerticalLayout {
             spacing: 9px;
             HorizontalLayout {
                 padding-left: 6px;
-                Text { text: "Import photos"; color: Theme.bright; font-size: 15px; font-weight: 600; }
+                Text { text: "Import photos"; color: Theme.bright; font-size: Theme.title; font-weight: 600; }
             }
             Place { name: "From"; folder: Importing.from; which: 0; }
             if Importing.summary != "": Words { text: Importing.summary; }

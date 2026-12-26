@@ -39,6 +39,7 @@ pub fn dialog(app: &mut App, folder: &Path, which: Command, name: &str) -> Resul
 
 pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::Library)?;
+    wait_until(app, "loading thumbnails", |app| app.blank_cells == 0)?;
     look(app, folder, "a1-grid")?;
     app.model.borrow_mut().filter_columns = true;
     look(app, folder, "a2-grid-columns")?;

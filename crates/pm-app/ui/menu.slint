@@ -38,6 +38,9 @@ component MenuBox inherits Rectangle {
     drop-shadow-blur: 22px;
     drop-shadow-offset-y: 5px;
     drop-shadow-color: #00000090;
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.fade; easing: ease-out; }
     // Clicks between the lines do nothing.
     TouchArea { }
     content := VerticalLayout {

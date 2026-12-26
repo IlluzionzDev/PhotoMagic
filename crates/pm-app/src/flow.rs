@@ -7,7 +7,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, SharedString};
 
 use crate::commands::Command;
-use crate::model::{Action, Model, Noise, Offer, Screen, StepKind, ToBin};
+use crate::model::{Action, LeftTab, Model, Noise, Offer, Screen, StepKind, ToBin};
 use crate::panels::{model_of, names, set_list};
 use crate::ui;
 
@@ -47,6 +47,8 @@ pub struct Task {
     /// Nobody has asked for it, so it does not need any attention.
     pub is_quiet: bool,
     pub offer: Option<Offer>,
+    /// It can be taken back, though that is not what is offered.
+    pub can_undo: bool,
 }
 
 /// Such as "1 photo" or "12 photos".
@@ -78,7 +80,11 @@ pub fn offer_text(offer: &Offer) -> &'static str {
         Offer::GoOnWithWorkflow(_) | Offer::GoOnWithRules(..) => "Go on with it…",
         Offer::TryAgain(_) => "Try again",
         Offer::GoOn(_) => "Go on",
-        Offer::ExportRest(_) => "Export the rest",
+        Offer::DoRest(left) if left.iter().all(|a| a.wish.planned.is_some()) => "Export the rest",
+        Offer::DoRest(_) => "Do the rest",
+        Offer::DoAnyway(_) => "Do it anyway",
+        Offer::Continue(_) => "Do it now",
+        Offer::FromLibrary(_) => "Remove from the library",
         Offer::ShowImport(_) => "Show them",
         _ => "Undo",
     }
@@ -134,7 +140,18 @@ pub fn command_icon(icons: &ui::Icons<'_>, command: Command) -> SharedString {
         C::Red | C::Yellow | C::Green | C::Blue | C::Purple => icons.get_label(),
         C::Crop => icons.get_crop(),
         C::GuidedUpright | C::Straighten => icons.get_level(),
-        C::PickWhite | C::PickColour | C::PickFocus => icons.get_picker(),
+        C::PickWhite | C::PickColour | C::ColourMask => icons.get_picker(),
+        C::PickFocus => icons.get_focus(),
+        C::ObjectMask => icons.get_object(),
+        C::DepthMask => icons.get_depth(),
+        C::SubjectMask => icons.get_subject(),
+        C::BackgroundMask => icons.get_background(),
+        C::SkyMask => icons.get_sky(),
+        C::PeopleMask => icons.get_people(),
+        C::BrushMask | C::LargerBrush | C::SmallerBrush => icons.get_brush(),
+        C::LinearMask => icons.get_linear(),
+        C::RadialMask => icons.get_radial(),
+        C::LuminanceMask => icons.get_light(),
         C::RotateLeft => icons.get_turn_left(),
         C::RotateRight => icons.get_turn_right(),
         C::AutoTone => icons.get_wand(),
@@ -151,9 +168,12 @@ pub fn command_icon(icons: &ui::Icons<'_>, command: Command) -> SharedString {
         C::CompareTwo | C::Reference => icons.get_compare(),
         C::Survey => icons.get_survey(),
         C::Develop => icons.get_sliders(),
-        C::Before | C::SideBySide => icons.get_before(),
+        C::Before => icons.get_before(),
+        C::SideBySide => icons.get_split(),
         C::Filmstrip => icons.get_filmstrip(),
-        C::SidePanels | C::LeftPanel | C::RightPanel | C::AllPanels => icons.get_panels(),
+        C::LeftPanel => icons.get_panel_left(),
+        C::RightPanel => icons.get_panel_right(),
+        C::SidePanels | C::AllPanels => icons.get_panels(),
         C::Zoom | C::ZoomIn | C::ZoomOut | C::ZoomFit => icons.get_zoom(),
         C::HistoryPanel => icons.get_history(),
         C::Activity => icons.get_activity(),
@@ -215,14 +235,24 @@ pub fn show_tasks(ui: &ui::App, model: &Model, tasks: &[Task]) {
         can_pause: t.can_pause,
         can_stop: t.can_stop,
         offer: t.offer.as_ref().map_or("", offer_text).into(),
+        can_undo: t.can_undo,
     });
     set_list(flow.get_jobs(), rows.collect(), |l| flow.set_jobs(l));
+}
+
+/// Such as "Edit all 5", or "Edit 2 of 5" if the others are rejected.
+fn edit_text(verb: &str, all: usize, rejected: usize) -> String {
+    match rejected {
+        0 => format!("{verb} all {all}"),
+        _ => format!("{verb} {} of {all}", all - rejected),
+    }
 }
 
 /// What can be done, and to which photos.
 pub fn show(ui: &ui::App, model: &Model) {
     let flow = ui.global::<ui::Flow>();
-    let count = model.targets().len();
+    let (photos, left_out) = model.edit_targets();
+    let count = photos.len();
     if flow.get_scope() != model.scope().as_str() {
         flow.set_scope(model.scope().into());
     }
@@ -230,9 +260,13 @@ pub fn show(ui: &ui::App, model: &Model) {
     flow.set_can_widen(model.screen == Screen::Develop && model.selection.len() > 1);
     flow.set_is_wide(model.auto_sync);
     flow.set_selected(model.selection.len() as i32);
+    let (_, rejected) = model.selection_to_edit();
+    flow.set_widen((edit_text("Edit", model.selection.len(), rejected) + " selected").into());
+    flow.set_edits(edit_text("Edits", count + left_out, left_out).into());
     flow.set_last(model.last_name().into());
     flow.set_can_paste(model.has_copied());
     flow.set_has_bar(model.has_selection_bar());
+    flow.set_is_brief(model.left_panel && model.left_tab == LeftTab::Actions);
     let list = &model.workflows.workflows;
     let rows = list.iter().enumerate().map(|(i, w)| ui::WorkflowRow {
         name: w.name.as_str().into(),
@@ -245,7 +279,7 @@ pub fn show(ui: &ui::App, model: &Model) {
 pub fn show_noise(ui: &ui::App, model: &Model) {
     let flow = ui.global::<ui::Flow>();
     let (noise, found) = (&model.noise, model.noise_count());
-    flow.set_noise_scope(model.scope().into());
+    flow.set_noise_scope(model.whole_scope().into());
     flow.set_noise_by_iso(noise.by_iso);
     flow.set_noise_amount(noise.amount);
     set_list(flow.get_noise_from(), Noise::FROM.map(|f| f.1.into()).into(), |l| {
@@ -372,7 +406,7 @@ pub fn show_form(ui: &ui::App, model: &Model, opened: bool) {
     flow.set_only_unedited(form.workflow.only_unedited);
     flow.set_skip_rejected(form.workflow.skip_rejected);
     flow.set_form_problem(model.form_problem().into());
-    flow.set_form_count(match model.targets().len() {
+    flow.set_form_count(match model.form_photos() {
         0 => "".into(),
         n => count(n, "photo").into(),
     });
@@ -438,11 +472,13 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_workflow_menu release, |m, i, x, y| m.open_workflow_menu(at(i), [x, y]));
     on!(on_preset_menu release, |m, x, y| m.open_preset_list([x, y]));
     on!(on_run_menu release, |m, x, y| m.open_workflow_list([x, y]));
+    on!(on_action_menu release, |m, command, x, y| m.open_action_menu(&command, [x, y]));
     on!(on_more_menu release, |m, x, y| m.open_more_list([x, y]));
     on!(on_toggle_activity release, |m| m.show_activity = !m.show_activity);
     on!(on_pause release, |m, id| m.actions.push(Action::PauseTask(id)));
     on!(on_stop release, |m, id| m.actions.push(Action::StopTask(id)));
     on!(on_take_offer release, |m, id| m.actions.push(Action::TakeTaskOffer(id)));
+    on!(on_undo_task release, |m, id| m.actions.push(Action::UndoTask(id)));
     on!(on_clear_finished release, |m| m.actions.push(Action::ForgetTasks));
 
     on!(on_set_noise_by_iso keep, |m, on| {

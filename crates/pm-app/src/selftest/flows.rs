@@ -170,12 +170,15 @@ fn pausing(app: &mut App) -> Result<()> {
     ensure!(edited(app) == kept, "something still arrived after it was stopped");
     println!("pausing: held at {held}, stopped at {kept} of 50 photos");
     // The list can take it back, however it ended.
-    let row = jobs(app).into_iter().find(|j| j.offer == "Undo").context("there is no way back")?;
+    let row = jobs(app).into_iter().find(|j| j.can_undo).context("there is no way back")?;
     ensure!(row.about.starts_with("Stopped"), "the list says “{}”", row.about);
-    app.ui.global::<ui::Flow>().invoke_take_offer(row.id);
+    ensure!(row.offer == "Do the rest", "the list offers “{}”", row.offer);
+    app.ui.global::<ui::Flow>().invoke_undo_task(row.id);
     app.act()?;
     settle(app)?;
     ensure!(edited(app) == 0, "{} photos are still edited", edited(app));
+    let row = jobs(app).into_iter().find(|j| j.id == row.id).context("it is gone")?;
+    ensure!(row.offer.is_empty() && !row.can_undo, "it still offers “{}”", row.offer);
     Ok(())
 }
 

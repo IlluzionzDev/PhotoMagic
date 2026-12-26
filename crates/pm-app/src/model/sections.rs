@@ -62,7 +62,7 @@ impl Section {
             S::Mixer => &[Group::Mixer],
             S::PointColour => &[Group::PointColour],
             S::Grading => &[Group::Grading],
-            S::Detail => &[Group::Sharpening, Group::Noise],
+            S::Detail => &[Group::Sharpening, Group::Noise, Group::Denoise],
             S::Lens => &[Group::Lens],
             S::Transform => &[Group::Transform],
             S::Blur => &[Group::Blur],

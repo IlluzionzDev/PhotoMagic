@@ -178,6 +178,7 @@ component ToolRow inherits HorizontalLayout {
         text: tool.name;
         icon: tool.icon;
         tip: Commands.tip(tool.name, Commands.version);
+        about: Commands.about(tool.name);
         active: tool.number == 0 ? Adjust.cropping : Retouch.tool == tool.number;
         used: tool.number == 0 ? Adjust.has-crop : tool.number == 1 ? Adjust.has-masks : Adjust.has-spots;
         enabled: Adjust.can-edit;
@@ -216,6 +217,7 @@ component CropPanel inherits Rectangle {
         AdjustmentSlider { data: Adjust.angle; }
         HorizontalLayout {
             padding: 8px;
+            padding-left: 6px;
             alignment: start;
             spacing: 4px;
             CommandButton { icon: Icons.level; text: "Straighten"; compact: true; command: "Straighten"; }
@@ -355,7 +357,7 @@ component Extras inherits VerticalLayout {
         spacing: 8px;
         padding-bottom: 4px;
         CommandButton {
-            icon: Icons.target;
+            icon: Icons.focus;
             text: Adjust.picking-focus ? "Stop picking" : "Pick focus";
             compact: true;
             active: true;
@@ -544,7 +546,7 @@ export component RightPanel inherits Rectangle {
             spacing: 10px;
             Switch {
                 horizontal-stretch: 1;
-                text: "Edit all " + Adjust.selected-count + " selected";
+                text: Flow.widen;
                 tip: Commands.tip("AutoSync", Commands.version);
                 on: Adjust.auto-sync;
                 toggled => { Commands.run("AutoSync"); }
@@ -558,7 +560,7 @@ export component RightPanel inherits Rectangle {
             spacing: 2px;
             Text {
                 horizontal-stretch: 1;
-                text: "Edits all " + Details.count;
+                text: Flow.edits;
                 color: Theme.quiet;
                 vertical-alignment: center;
                 overflow: elide;
@@ -570,11 +572,13 @@ export component RightPanel inherits Rectangle {
         // Always in the same place, so that it is found without looking.
         if root.edits && !Adjust.cropping && !(root.mode == 1 && Details.count > 1): HorizontalLayout {
             padding: 8px;
+            padding-left: 6px;
+            padding-right: 6px;
             alignment: space-between;
-            CommandButton { icon: Icons.wand; text: "Auto"; compact: true; enabled: root.usable; command: "AutoTone"; }
-            CommandButton { icon: Icons.copy; text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
-            CommandButton { icon: Icons.paste; text: "Paste"; compact: true; enabled: root.usable && Flow.can-paste; command: "PasteSettings"; }
-            CommandButton { icon: Icons.reset; text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
+            CommandButton { text: "Auto tone"; compact: true; enabled: root.usable; command: "AutoTone"; }
+            CommandButton { text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
+            CommandButton { text: "Paste"; compact: true; enabled: root.usable && Flow.can-paste; command: "PasteSettings"; }
+            CommandButton { text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
         }
         if root.edits && Adjust.cropping: HorizontalLayout {
             padding: 6px;

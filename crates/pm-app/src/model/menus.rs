@@ -3,12 +3,18 @@
 
 use std::path::PathBuf;
 
-use pm_catalog::{CollectionId, QUICK, Source};
+use pm_catalog::{CollectionId, ExportState, QUICK, Source};
 
-use super::{Action, Dialog, Model, RowKind, Screen, SourceRow, Tool};
+use super::{Action, Dialog, Model, RowKind, Screen, SourceRow, StepKind, Tool};
 use crate::commands::Command;
 use crate::flow::count;
 
+/// Whether files were made of a photo. The first is also true if it has changed since.
+const EXPORTED: [(&str, ExportState); 3] = [
+    ("Exported", ExportState::Done),
+    ("Not exported", ExportState::Never),
+    ("Changed since export", ExportState::Outdated),
+];
 /// What a look at a photo can find wrong with it. The last is either of them.
 const FLAWS: [&str; 3] = ["Out of focus", "Eyes closed", "Any flaw"];
 
@@ -43,6 +49,10 @@ pub enum Act {
     ImportFrom(Option<PathBuf>),
     /// Shows only photos with or without edits, or all of them again.
     Edited(Option<bool>),
+    /// Shows only photos that were exported, or not, or have changed since.
+    Exported(Option<ExportState>),
+    /// Takes away what an action did to the selected photos.
+    TakeAway(StepKind),
     /// Shows only photos with something wrong, as in `look_for_flaws`.
     Flaws(usize),
 }
@@ -175,7 +185,8 @@ impl Model {
         menu.command(C::EditIn, raw);
         menu.add(
             if many {
-                format!("Export {}…", count(targets.len(), "photo"))
+                let photos = self.without_rejected(targets.clone()).len();
+                format!("Export {}…", count(photos, "photo"))
             } else {
                 "Export…".into()
             },
@@ -248,6 +259,11 @@ impl Model {
             let on = edited == Some(which);
             menu.add(name, Act::Edited((!on).then_some(which))).on = on;
         }
+        menu.rule();
+        for (name, which) in EXPORTED {
+            let on = self.query.filter.exported == Some(which);
+            menu.add(name, Act::Exported((!on).then_some(which))).on = on;
+        }
         // Finding out about those takes a model.
         if flaws > 0 || self.ai.has(pm_ai::Skill::Cull) {
             menu.rule();
@@ -266,17 +282,70 @@ impl Model {
             Some(false) => Some("Not edited"),
             None => None,
         };
+        let exported = self.query.filter.exported;
+        let exported = EXPORTED.iter().find(|e| Some(e.1) == exported).map(|e| e.0);
         let flaw = self.flaws_shown().checked_sub(1).map(|i| FLAWS[i.min(2)]);
-        match (edited, flaw) {
-            (None, None) => String::new(),
-            (Some(one), None) | (None, Some(one)) => one.into(),
-            (Some(one), Some(_)) => format!("{one} +1"),
+        let all: Vec<&str> = [edited, exported, flaw].into_iter().flatten().collect();
+        match all[..] {
+            [] => String::new(),
+            [one] => one.into(),
+            [one, ..] => format!("{one} +{}", all.len() - 1),
         }
     }
 
     fn flaws_shown(&self) -> usize {
         let filter = &self.query.filter;
         usize::from(filter.soft_below.is_some()) + 2 * usize::from(filter.closed_eyes)
+    }
+
+    /// For one of the actions, by the name of its command.
+    pub fn open_action_menu(&mut self, command: &str, at: [f32; 2]) {
+        let Some(command) = Command::named(command) else { return };
+        let Some(kind) = StepKind::ALL.into_iter().find(|k| k.command() == Some(command)) else {
+            return;
+        };
+        let (photos, _) = self.edit_targets();
+        let mut menu = Menu::new(at);
+        menu.command(command, !photos.is_empty());
+        if let Some((words, _)) = kind.undoing() {
+            let of = match photos.len() {
+                0 | 1 => String::new(),
+                n => format!(" from {n} photos"),
+            };
+            menu.add(format!("{words}{of}"), Act::TakeAway(kind)).usable = !photos.is_empty();
+        }
+        self.menu = Some(menu);
+    }
+
+    /// What belongs to the app rather than to the photos.
+    pub fn open_app_menu(&mut self, at: [f32; 2]) {
+        use Command as C;
+        const GROUPS: [&[Command]; 3] = [
+            &[C::Settings, C::Shortcuts, C::Models],
+            &[C::SecondWindow, C::Theme],
+            &[C::Help, C::Welcome, C::LookForUpdate, C::ReportProblem, C::About],
+        ];
+        let mut menu = Menu::new(at);
+        for group in GROUPS {
+            menu.rule();
+            for command in group.iter().filter(|c| Command::offered().any(|o| o == **c)) {
+                let usable = self.screen != Screen::Import || command.works_while_importing();
+                menu.command(*command, usable);
+            }
+        }
+        self.menu = Some(menu);
+        self.dirty = true;
+    }
+
+    /// The kinds of collections that can be made.
+    pub fn open_add_menu(&mut self, at: [f32; 2]) {
+        use Command as C;
+        let mut menu = Menu::new(at);
+        for command in [C::NewCollection, C::NewSmartCollection, C::NewCollectionSet] {
+            menu.command(command, true);
+        }
+        self.menu = Some(menu);
+        self.dirty = true;
     }
 
     /// What does not fit on the bar in a small window.
@@ -495,6 +564,8 @@ impl Model {
                 self.actions.push(Action::ChooseImportFolder(super::ImportFolder::From));
             }
             Act::Edited(edited) => self.change_filter(|f| f.edited = edited),
+            Act::Exported(state) => self.change_filter(|f| f.exported = state),
+            Act::TakeAway(kind) => self.take_away(kind),
             Act::Flaws(which) => self.look_for_flaws(which),
         }
     }

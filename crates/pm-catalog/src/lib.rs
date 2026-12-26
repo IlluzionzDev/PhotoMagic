@@ -33,8 +33,8 @@ pub use import::{
 };
 pub use legacy::OldEdits;
 pub use library::{
-    Added, Arrival, Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo,
-    QUICK, Step, Words, Write,
+    Added, Arrival, Collection, ExportState, Exported, Facts, File, Flag, Keyword, Kind, Label,
+    Library, Looked, Photo, QUICK, Step, Words, Write,
 };
 pub use lightroom::{Arrangement, Lightroom, Overview, Root};
 pub use previews::{PreviewCache, Small};

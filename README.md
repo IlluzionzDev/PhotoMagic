@@ -81,7 +81,7 @@ Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset
 | Cmd+E | Edit in another app |
 | S in Develop | Soft proof: see the photo in the colours of a printer or file |
 | Cmd+Shift+H / Cmd+Shift+M | Merge the selected photos to HDR / to a panorama |
-| Cmd+Shift+U | Assisted culling: find soft photos, closed eyes and repeats |
+| Cmd+Shift+U | Cull: find soft photos, closed eyes and repeats |
 | Cmd+1 to Cmd+5 | Run a workflow on the selected photos |
 | Cmd+Shift+D | Do the last action again, to whatever is selected now |
 | Cmd+J | Activity: what is going on, with pause, stop and undo |
@@ -103,7 +103,9 @@ Select several photos in the grid, and a bar with the usual actions appears over
 
 A **workflow** does several of these in a row, along with presets, stars, labels, keywords and an export. Four are there to start with. Option+W makes a new one, and the import screen can run one on all new photos.
 
-Everything runs in the background while you go on working, and one Undo takes a whole job back. What you change by hand in the meantime is kept. Rejected photos are left out of whatever takes long, and the message at the end says how many that were. If you quit in the middle, PhotoMagic offers to go on with the rest the next time.
+Everything runs in the background while you go on working, and one Undo takes a whole job back. What you change by hand in the meantime is kept. A job that was stopped offers to do the rest, or to take back what it did. If you quit in the middle, PhotoMagic offers to go on with the rest the next time.
+
+Rejected photos are left out of whatever takes long, and of settings that are given to several photos at once, unless only rejected ones are selected. The message at the end says how many that were. Stars, labels, keywords and collections go to all of them.
 
 ## Masks and healing
 
@@ -141,13 +143,13 @@ Some tools need a trained model. The first time you use one, PhotoMagic asks bef
 | Masks for any object: click it or draw a box around it | Masks | 156 MB |
 | Masks by distance, and Lens Blur | Masks, Lens Blur | 99 MB |
 | Remove: paint over something to make it disappear | Heal (Q) | 208 MB |
-| Assisted Culling | Actions | 2 MB |
+| Cull | Actions | 2 MB |
 
 AI masks can be copied to other photos and saved in presets. They are worked out again for each photo.
 
-**Assisted Culling** looks at the selected photos, or at all on show, and finds those that are out of focus, where someone's eyes are closed, or that repeat a shot. It only suggests: you choose whether to select, stack or reject them. Photos that you have picked, rated or edited are left alone.
+**Cull** looks at the selected photos, or at all on show, and finds those that are out of focus, where someone's eyes are closed, or that repeat a shot. It only suggests: you choose whether to select, stack or reject them. Photos that you have picked, rated or edited are left alone.
 
-File > AI Models lists all models, who made them and their licences, and can delete them again. If removing noise gives strange results, start PhotoMagic with `PHOTOMAGIC_NO_CHIP=1` to do it without the graphics chip.
+The “…” menu at the top right has AI Models. It lists all models, who made them and their licences, and can delete them again. If removing noise gives strange results, start PhotoMagic with `PHOTOMAGIC_NO_CHIP=1` to do it without the graphics chip.
 
 ## Presets and profiles
 
@@ -168,7 +170,7 @@ Your own presets are readable files in the `presets` folder, next to `edits` bel
 
 ## Export
 
-Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing.
+Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing. With the filter "State" the grid shows which photos were exported, which were not, and which have changed since.
 
 Photos with an HDR amount above 0 shine on screens that can show it. As JPEG they get a gain map, so they also look right everywhere else.
 

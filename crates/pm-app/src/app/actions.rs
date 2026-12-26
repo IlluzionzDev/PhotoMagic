@@ -123,6 +123,18 @@ impl App {
                 self.describe();
             }
             Action::StartImport(plan) => self.begin_import(*plan),
+            Action::PlaceForImport => {
+                self.choose_import_folder(ImportFolder::Into);
+                let mut model = self.model.borrow_mut();
+                if !model.import.plan.into.as_os_str().is_empty() {
+                    model.confirm_import();
+                }
+            }
+            Action::FolderForImport => {
+                if self.choose_export_folder() {
+                    self.model.borrow_mut().start_import();
+                }
+            }
             Action::StopActivity => self.stop_activity(),
             Action::ChooseFolder => {
                 let start = self.model.borrow().folder();
@@ -166,7 +178,7 @@ impl App {
             Action::PickDepth(at) => self.pick(|app, photo, settings| {
                 match app.develop.pick_depth(photo, settings, at)? {
                     Some(depth) => app.model.borrow_mut().picked_depth(depth),
-                    None => app.say("The distances in this photo are not known yet.", false),
+                    None => app.say("The distances in this photo are not known yet", false),
                 }
                 Ok(())
             }),
@@ -250,6 +262,7 @@ impl App {
             Action::PauseTask(id) => self.pause_task(id),
             Action::StopTask(id) => self.stop_task(id),
             Action::TakeTaskOffer(id) => self.take_task_offer(id),
+            Action::UndoTask(id) => self.undo_task(id),
             Action::ForgetTasks => self.forget_tasks(),
             Action::Copy(text) => {
                 let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
@@ -289,7 +302,7 @@ impl App {
     }
 
     pub(super) fn take(&mut self, offer: Offer) {
-        if matches!(offer, Offer::GoOn(_) | Offer::ExportRest(_) | Offer::TryAgain(_)) {
+        if matches!(offer, Offer::GoOn(_) | Offer::DoRest(_) | Offer::TryAgain(_)) {
             self.withdraw(&offer);
         }
         match offer {
@@ -302,12 +315,16 @@ impl App {
             Offer::GoOnWithRules(id, name, rules) => {
                 self.model.borrow_mut().go_on_with_rules(id, name, rules);
             }
-            Offer::GoOn(left) | Offer::ExportRest(left) => {
+            Offer::GoOn(left) | Offer::DoRest(left) => {
                 let mut model = self.model.borrow_mut();
                 left.into_iter().for_each(|again| model.try_again(again));
             }
             Offer::ShowImport(import) => self.show_import(import),
-            Offer::TryAgain(again) => self.model.borrow_mut().try_again(*again),
+            Offer::TryAgain(again) | Offer::DoAnyway(again) => {
+                self.model.borrow_mut().try_again(*again);
+            }
+            Offer::FromLibrary(photos) => self.model.borrow_mut().remove_from_library(&photos),
+            Offer::Continue(then) => self.model.borrow_mut().continue_with(then),
             Offer::Report(report) => _ = self.model.borrow_mut().report(report),
             Offer::PutBackSnapshot(photo, at, snapshot) => {
                 self.model.borrow_mut().put_back_snapshot(photo, at, *snapshot);

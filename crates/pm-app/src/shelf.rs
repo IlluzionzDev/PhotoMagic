@@ -15,7 +15,7 @@ use slint::{ComponentHandle, Model as _, SharedString, VecModel};
 use crate::flow::{bin_text, count};
 use crate::model::{
     Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, Offer, QUICK_DEVELOP, RowKind,
-    Screen, SourceRow, Tag, Ticks,
+    Screen, SourceRow, Tag, Ticks, group_name,
 };
 use crate::panels::{model_of, names, set_list, update};
 use crate::updates::{HOME, problem_page};
@@ -369,7 +369,8 @@ impl Shelf {
             }
             let entries = model.presets.entries();
             self.presets = entries.iter().map(|e| e.id()).collect();
-            let named = entries.iter().map(|e| format!("{}: {}", e.group, e.preset.name));
+            let named =
+                entries.iter().map(|e| format!("{}: {}", group_name(&e.group), e.preset.name));
             let all: Vec<String> = std::iter::once("None".to_owned()).chain(named).collect();
             importing.set_presets(names(all.iter().map(String::as_str)));
             let mut manual: Vec<&Collection> =
@@ -491,6 +492,10 @@ impl Shelf {
                 dialogs.set_current(ui::Dialog::Problem);
             }
             Some(Dialog::Settings) => {
+                dialogs.set_appearance(match (model.follows_system, model.light_theme) {
+                    (true, _) => 2,
+                    (_, light) => light.into(),
+                });
                 dialogs.set_sidecars(model.library.setting("sidecars") == Some("on"));
                 dialogs.set_auto_advance(model.auto_advance);
                 dialogs.set_speed_edit(model.speed_edit);
@@ -618,6 +623,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
             }
         });
     });
+    on!(Sources.on_add_menu release, |m, s, x, y| m.open_add_menu([x, y]));
     on!(Filters.on_state_menu release, |m, s, x, y| {
         m.open_state_menu([x, y]);
         m.dirty = true;
@@ -777,6 +783,12 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         }
     });
     on!(Dialogs.on_remove_rejected keep, |m, s, files| m.remove_rejected(files));
+    on!(Dialogs.on_set_appearance keep, |m, s, i| {
+        m.follows_system = i == 2;
+        if i < 2 {
+            m.light_theme = i == 1;
+        }
+    });
     on!(Dialogs.on_toggle_sidecars keep, |m, s| {
         let on = m.library.setting("sidecars") == Some("on");
         m.library.set_setting("sidecars", if on { "off" } else { "on" });

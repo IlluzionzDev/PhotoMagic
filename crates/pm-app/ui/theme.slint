@@ -2,53 +2,66 @@
 // accent is for small things that matter: the main button, progress and what is selected.
 export global Theme {
     in-out property <bool> light;
-    out property <color> panel: light ? #d2d2d2 : #242424;
+    out property <color> panel: light ? #e8e8e8 : #242424;
     // Whatever lies on top of something else.
-    out property <color> raised: light ? #e6e6e6 : #2d2d2d;
+    out property <color> raised: light ? #f8f8f8 : #2d2d2d;
     // Behind lists, fields and curves.
-    out property <color> sunken: light ? #c2c2c2 : #1a1a1a;
+    out property <color> sunken: light ? #d9d9d9 : #1a1a1a;
     // Around the photo, the same as the engine draws there.
-    out property <color> surround: light ? #9e9e9e : #1d1d1d;
+    out property <color> surround: light ? #b4b4b4 : #1d1d1d;
     // Where something can be typed.
-    out property <color> field: light ? #ececec : #1a1a1a;
-    out property <color> edge: light ? #a8a8a8 : #434343;
+    out property <color> field: light ? #fafafa : #1a1a1a;
+    out property <color> edge: light ? #bcbcbc : #454545;
+    // Around what can be typed in or ticked, which has to be found.
+    out property <color> rim: light ? #a6a6a6 : #505050;
+    // Stars and boxes that are not used, but can be.
+    out property <color> unset: light ? #7c7c7c : #7e7e7e;
     // Between parts of a panel.
-    out property <color> line: light ? #bdbdbd : #313131;
-    out property <color> track: light ? #a8a8a8 : #474747;
+    out property <color> line: light ? #d0d0d0 : #333333;
+    out property <color> track: light ? #b0b0b0 : #4a4a4a;
     out property <color> knob: light ? #4a4a4a : #d0d0d0;
-    out property <color> text: light ? #2a2a2a : #d6d6d6;
+    out property <color> text: light ? #262626 : #d6d6d6;
     out property <color> quiet: light ? #4a4a4a : #a0a0a0;
     // What a field is for and which keys do the same: still easy to read.
-    out property <color> hint: light ? #666666 : #8c8c8c;
+    out property <color> hint: light ? #646464 : #8f8f8f;
     // What cannot be used right now.
-    out property <color> faint: light ? #8f8f8f : #666666;
+    out property <color> faint: light ? #9c9c9c : #686868;
     out property <color> bright: light ? #000000 : #f5f5f5;
     // These go on top of any of the greys.
-    out property <color> hover: light ? #00000012 : #ffffff10;
-    out property <color> chosen: light ? #00000022 : #ffffff1e;
-    out property <color> strong: light ? #00000032 : #ffffff30;
-    out property <color> accent: light ? #a86400 : #f2b544;
+    out property <color> hover: light ? #0000000f : #ffffff10;
+    out property <color> chosen: light ? #0000001d : #ffffff1e;
+    out property <color> strong: light ? #0000002c : #ffffff30;
+    out property <color> accent: light ? #a05e00 : #f2b544;
     out property <color> accent-hover: light ? #8f5500 : #ffc75f;
     // Text on the accent, and a tint of it behind other things.
     out property <color> on-accent: light ? #ffffff : #20180a;
-    out property <color> accent-soft: light ? #a8640024 : #f2b54422;
+    out property <color> accent-soft: light ? #a05e0024 : #f2b54422;
     out property <color> problem: light ? #a02810 : #ff9a80;
     out property <length> small: 11px;
     out property <length> body: 12px;
-    out property <length> title: 14px;
+    // Of a dialog or a panel that floats, and what a whole screen has to say.
+    out property <length> title: 15px;
+    out property <length> head: 18px;
     // Corners of what is inside of something else, of buttons and fields, and of
     // what floats.
     out property <length> small-corner: 4px;
     out property <length> corner: 6px;
     out property <length> round: 10px;
     out property <duration> quick: 110ms;
+    // How long what floats takes to appear. The self-test does not wait for it.
+    in property <duration> fade: 90ms;
 }
 
 // One small hint at a time, shown after resting on a button.
 export global Tip {
     in-out property <string> text;
+    // What it is good for, below its name.
+    in-out property <string> about;
     in-out property <length> x;
     in-out property <length> y;
+    // Goes beside the panel on the left, so that it covers nothing in there. Then `y`
+    // is the middle of it.
+    in-out property <bool> beside;
 }
 
 // The keyboard.
@@ -76,9 +89,13 @@ export global Commands {
     // What a command does and its shortcut. The number changes with the
     // shortcuts, which keeps hints up to date.
     pure callback tip(string, int) -> string;
+    // What it is good for, in a sentence, or nothing.
+    pure callback about(string) -> string;
     // Only the shortcut, or nothing.
     pure callback keys(string, int) -> string;
     in property <int> version;
+    // Opens the menu with what belongs to the app, at a place in the window.
+    callback app-menu(length, length);
     // Closes whatever dialog is open.
     callback close-dialog;
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CollectionId, FolderId, KeywordId, PhotoId, StackId};
-use crate::library::{File, Flag, Kind, Label, Library, Photo};
+use crate::library::{ExportState, File, Flag, Kind, Label, Library, Photo};
 use crate::time::{Civil, DAY};
 
 /// Where photos come from.
@@ -127,6 +127,7 @@ pub struct Filter {
     pub compare: Compare,
     pub labels: BTreeSet<Label>,
     pub edited: Option<bool>,
+    pub exported: Option<ExportState>,
     /// Only photos with something wrong: those less sharp than this, and those
     /// where somebody's eyes are closed.
     pub soft_below: Option<u8>,
@@ -139,7 +140,7 @@ impl Filter {
         *self == Self { compare: self.compare, ..Self::default() }
     }
 
-    fn matcher(&self, library: &Library) -> impl Fn(&Photo, &File) -> bool + '_ {
+    fn matcher<'a>(&'a self, library: &'a Library) -> impl Fn(&Photo, &File) -> bool + 'a {
         let words: Vec<String> =
             self.text.split_whitespace().map(|w| w.trim_matches(',').to_lowercase()).collect();
         // The folder counts too, and the one around it.
@@ -147,13 +148,18 @@ impl Filter {
             let names = path.iter().rev().take(2);
             names.into_iter().any(|n| n.to_string_lossy().to_lowercase().contains(word))
         };
-        let with_folders = |word: &String| -> (String, HashSet<FolderId>) {
+        // So do the collections that it was put into.
+        let with_places = |word: &String| {
             let folders = library.folders().filter(|(_, path)| in_name(path, word));
-            (word.clone(), folders.map(|(id, _)| id).collect())
+            let folders: HashSet<FolderId> = folders.map(|(id, _)| id).collect();
+            let named = library.collections().filter(|c| c.name.to_lowercase().contains(word));
+            let photos: HashSet<PhotoId> =
+                named.filter_map(|c| c.items()).flatten().copied().collect();
+            (word.clone(), folders, photos)
         };
         let terms: Vec<_> = terms(&words)
             .into_iter()
-            .map(|(words, date)| (words.iter().map(with_folders).collect::<Vec<_>>(), date))
+            .map(|(words, date)| (words.iter().map(with_places).collect::<Vec<_>>(), date))
             .collect();
         move |photo, file| {
             let stars = match self.compare {
@@ -169,10 +175,17 @@ impl Filter {
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
                 && self.edited.is_none_or(|e| e == (photo.look != 0))
+                && match (self.exported, library.export_state(photo)) {
+                    (None, _) => true,
+                    (Some(ExportState::Done), state) => state != ExportState::Never,
+                    (Some(wanted), state) => state == wanted,
+                }
                 && terms.iter().all(|(words, date)| {
                     date.as_ref().is_some_and(|d| d.is_of(file.facts.time()))
-                        || words.iter().all(|(word, folders)| {
-                            photo.text.contains(&**word) || folders.contains(&file.folder)
+                        || words.iter().all(|(word, folders, photos)| {
+                            photo.text.contains(&**word)
+                                || folders.contains(&file.folder)
+                                || photos.contains(&photo.id)
                         })
                 })
                 && self.columns.iter().all(|(c, wanted)| in_column(*c, wanted, photo, file))

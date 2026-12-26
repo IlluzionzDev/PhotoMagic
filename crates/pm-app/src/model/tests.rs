@@ -14,6 +14,7 @@ use super::*;
 use crate::commands::{Command, Place, Shortcut};
 
 mod library;
+mod trust;
 mod workflows;
 
 const SHOT: WhiteBalance = WhiteBalance { kelvin: 5200.0, tint: 10.0 };
@@ -1169,7 +1170,9 @@ fn only_ticked_photos_are_imported() {
     m.import_found(vec![found("x", false), found("a", true), found("y", false)], 2, 0);
     assert_eq!(m.import.ticked, [0, 2].into(), "what is there already is not ticked");
     m.import.plan.handling = Handling::Copy;
-    assert!(!m.import_problem().is_empty(), "there is nowhere to copy them to");
+    m.actions.clear();
+    press(&mut m, "Enter");
+    assert_eq!(m.actions, [Action::PlaceForImport], "there is nowhere to copy them to");
     m.import.plan.into = "/photos".into();
     m.actions.clear();
     press(&mut m, "Enter");

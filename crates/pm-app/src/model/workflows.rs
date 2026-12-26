@@ -20,6 +20,7 @@ use super::exports::{Planned, keep_apart};
 use super::library::{Batch, Done};
 use super::{Action, Change, Dialog, Model, Offer, Screen, Shot, keyword_paths};
 use crate::commands::Command;
+use crate::flow::count;
 
 /// How much noise to take out of photos.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -302,6 +303,8 @@ pub enum Deed {
     Grey(bool),
     /// Added once, however often it is done.
     Mask(Box<Mask>),
+    /// Takes it away again, unless somebody has worked on it since.
+    Unmask(Box<Mask>),
     Blur(f32),
     /// Warmer in percent, and more magenta.
     WhiteBalance(f32, f32),
@@ -364,6 +367,9 @@ impl Deed {
                 }
                 new = new.sanitised();
             }
+            (Self::Unmask(mask), _) => {
+                new.masks.retain(|m| m.name != mask.name || m.adjust != mask.adjust);
+            }
             (Self::Blur(amount), _) => new.blur_amount = *amount,
             (Self::WhiteBalance(warmer, tint), _) => {
                 if let Some(light) = now.white_balance.or(photo.map(Photo::as_shot)) {
@@ -385,9 +391,57 @@ impl Deed {
     }
 }
 
-fn mask(name: &str, shape: Shape, amount: f32, adjust: Local) -> Deed {
+fn mask(name: &str, shape: Shape, amount: f32, adjust: Local) -> Box<Mask> {
     let parts = vec![shape.into()];
-    Deed::Mask(Box::new(Mask { name: name.into(), amount, parts, adjust, ..Mask::default() }))
+    Box::new(Mask { name: name.into(), amount, parts, adjust, ..Mask::default() })
+}
+
+fn lifted_subject(amount: f32) -> Box<Mask> {
+    let adjust = Local { exposure: 0.35, shadows: 12.0, clarity: 6.0, ..Local::default() };
+    mask("Lifted subject", Shape::Subject, amount, adjust)
+}
+
+fn deeper_sky(amount: f32) -> Box<Mask> {
+    let adjust = Local {
+        exposure: -0.35,
+        highlights: -30.0,
+        dehaze: 12.0,
+        saturation: 8.0,
+        ..Local::default()
+    };
+    mask("Deeper sky", Shape::Sky, amount, adjust)
+}
+
+impl StepKind {
+    /// The command that does the same, if there is one.
+    pub fn command(self) -> Option<Command> {
+        Some(match self {
+            Self::AutoTone => Command::AutoTone,
+            Self::MatchLight => Command::MatchLight,
+            Self::Straighten => Command::Straighten,
+            Self::FixLens => Command::LensFix,
+            Self::Denoise => Command::RemoveNoise,
+            Self::LiftSubject => Command::LiftSubject,
+            Self::DeepenSky => Command::DeepenSky,
+            Self::SoftenBackground => Command::SoftenBackground,
+            Self::BlackAndWhite => Command::BlackAndWhite,
+            _ => return None,
+        })
+    }
+
+    /// How it is taken away again, in words and as something to do, where that can be
+    /// told apart from what else was done to a photo.
+    pub fn undoing(self) -> Option<(&'static str, Deed)> {
+        Some(match self {
+            Self::Denoise => {
+                ("Remove denoise", Deed::Denoise(Noise { by_iso: false, amount: 0.0, from: 0 }))
+            }
+            Self::LiftSubject => ("Remove lifted subject", Deed::Unmask(lifted_subject(0.0))),
+            Self::DeepenSky => ("Remove deeper sky", Deed::Unmask(deeper_sky(0.0))),
+            Self::SoftenBackground => ("Remove lens blur", Deed::Blur(0.0)),
+            _ => return None,
+        })
+    }
 }
 
 /// Several things in a row, on their way to some photos.
@@ -438,6 +492,12 @@ impl Spared {
 }
 
 impl Run {
+    /// Whether this is not about one photo by itself, and then whether it is part of
+    /// an import.
+    pub fn together(&self) -> Option<bool> {
+        (self.wish.arrives || self.photos.len() > 1).then_some(self.wish.arrives)
+    }
+
     pub fn looks(&self) -> bool {
         self.deeds.iter().any(Deed::looks)
     }
@@ -580,6 +640,9 @@ pub struct Wish {
     /// The rest of an export. The steps are only for what comes after it.
     #[serde(default)]
     pub planned: Option<Box<Planned>>,
+    /// Part of an import, so nobody has worked on the photos yet after it.
+    #[serde(default)]
+    pub arrives: bool,
 }
 
 impl Wish {
@@ -592,6 +655,7 @@ impl Wish {
             photos: None,
             reference: None,
             planned: None,
+            arrives: false,
             steps: vec![step],
         }
     }
@@ -623,6 +687,7 @@ impl Wish {
             photos,
             reference: None,
             planned: None,
+            arrives: false,
         }
     }
 }
@@ -651,7 +716,7 @@ impl Model {
         self.finish_draft();
         let mut photos = wish.photos.clone().unwrap_or_else(|| self.targets());
         if photos.is_empty() {
-            return self.say("There is no photo to do this to.");
+            return self.say("There is no photo to do this to");
         }
         let skills = wish.steps.iter().flat_map(Step::skills);
         if let Some(missing) = skills.into_iter().find(|s| !self.ai.has(*s)) {
@@ -675,14 +740,19 @@ impl Model {
             spared.rejected = asked - photos.len();
         }
         if wish.only_unedited {
-            photos.retain(|id| !self.is_edited(*id));
-            spared.edited = asked - spared.rejected - photos.len();
+            let all = photos.clone();
+            photos.retain(|id| !self.is_changed(*id));
+            spared.edited = all.len() - photos.len();
             if photos.is_empty() {
                 let name = &wish.name;
-                return self.say(match asked {
-                    1 => format!("“{name}” leaves this photo alone, as it is edited already."),
-                    _ => format!("“{name}” leaves these photos alone. All are edited already."),
-                });
+                let text = match all.len() {
+                    1 => format!("“{name}” leaves this photo alone, as it is edited already"),
+                    _ => format!("“{name}” leaves these photos alone, as all are edited already"),
+                };
+                let wish = Wish { only_unedited: false, photos: None, ..wish };
+                let again = super::Again { wish, photos: all, unready: Vec::new() };
+                let offer = Some(Offer::DoAnyway(Box::new(again)));
+                return self.actions.push(Action::Say { text, offer });
             }
         }
         let (deeds, exports) = match &wish.planned {
@@ -827,24 +897,8 @@ impl Model {
                 Step::Straighten => Deed::Straighten,
                 Step::FixLens => Deed::FixLens,
                 Step::Denoise(noise) => Deed::Denoise(*noise),
-                Step::LiftSubject(amount) => mask(
-                    "Lifted subject",
-                    Shape::Subject,
-                    *amount,
-                    Local { exposure: 0.35, shadows: 12.0, clarity: 6.0, ..Local::default() },
-                ),
-                Step::DeepenSky(amount) => mask(
-                    "Deeper sky",
-                    Shape::Sky,
-                    *amount,
-                    Local {
-                        exposure: -0.35,
-                        highlights: -30.0,
-                        dehaze: 12.0,
-                        saturation: 8.0,
-                        ..Local::default()
-                    },
-                ),
+                Step::LiftSubject(amount) => Deed::Mask(lifted_subject(*amount)),
+                Step::DeepenSky(amount) => Deed::Mask(deeper_sky(*amount)),
                 Step::SoftenBackground(amount) => Deed::Blur((0.4 * amount).round().min(100.0)),
                 Step::WhiteBalance { warmer, tint } => Deed::WhiteBalance(*warmer, *tint),
                 Step::Preset { id, name, amount } => match self.presets.find(id) {
@@ -854,7 +908,7 @@ impl Model {
                 Step::BlackAndWhite => Deed::Grey(true),
                 Step::Paste => match &self.copied {
                     Some(patch) => Deed::Paste(patch.clone()),
-                    None => return Err("Copy the settings of a photo first.".into()),
+                    None => return Err("Copy the settings of a photo first".into()),
                 },
                 Step::Export(name) => {
                     match self.exports.presets.iter().find(|p| p.name == *name) {
@@ -924,10 +978,12 @@ impl Model {
         id: PhotoId,
         base: &Settings,
         new: Settings,
+        together: Option<bool>,
     ) -> bool {
         if !self.load_document(id) {
             return true;
         }
+        let by_hand = self.is_worked_on(id);
         let Some(document) = self.documents.get_mut(&id) else { return true };
         if document.history.now != *base || !document.history.is_committed() {
             return false;
@@ -943,6 +999,9 @@ impl Model {
             self.log.batch(batch, label).photos.push((id, at));
             self.save(id);
             self.dirty = true;
+            if let Some(arrives) = together.filter(|arrives| *arrives || !by_hand) {
+                self.library.note_look(id, arrives);
+            }
         }
         true
     }
@@ -960,7 +1019,7 @@ impl Model {
         self.finish_pending();
         match self.log.take(batch) {
             Some(done) => _ = self.retrace_done(done, false, false),
-            None if self.log.is_undone(batch) => self.say("That was undone already."),
+            None if self.log.is_undone(batch) => self.say("That was undone already"),
             None => self.say(
                 "Too much has been done since to undo this in one go. \
                  Each photo still has it in its history.",
@@ -971,7 +1030,7 @@ impl Model {
 
     pub(super) fn repeat_last(&mut self) {
         match self.last_action.clone() {
-            None => self.say("Nothing was done to a photo yet that could be done again."),
+            None => self.say("Nothing was done to a photo yet that could be done again"),
             Some(Last::Steps(wish)) => self.carry_out(wish),
             Some(Last::Preset(id)) => self.apply_preset(&id),
             Some(Last::Change(_, change)) => {
@@ -1021,10 +1080,22 @@ impl Model {
 
     /// What actions are for, in words.
     pub fn scope(&self) -> String {
-        match &self.targets()[..] {
+        self.words_for(self.edit_targets())
+    }
+
+    /// The same without leaving anything out.
+    pub fn whole_scope(&self) -> String {
+        self.words_for((self.targets(), 0))
+    }
+
+    fn words_for(&self, (photos, left_out): (Vec<PhotoId>, usize)) -> String {
+        match &photos[..] {
             [] => "No photo".into(),
-            [only] => self.name_of(*only),
-            many => format!("{} selected photos", many.len()),
+            [only] if left_out == 0 => self.name_of(*only),
+            some if left_out > 0 => {
+                format!("{} of {} photos, without rejected", some.len(), some.len() + left_out)
+            }
+            all => format!("{} selected photos", all.len()),
         }
     }
 }
@@ -1042,16 +1113,29 @@ impl Model {
     /// How many of these are rejected. None if all of them are, as they are clearly
     /// meant then.
     pub fn rejected_among(&self, photos: &[PhotoId]) -> usize {
-        let is_rejected =
-            |id: &&PhotoId| self.library.photo(**id).is_some_and(|p| p.flag == Flag::Rejected);
-        Some(photos.iter().filter(is_rejected).count()).filter(|n| *n < photos.len()).unwrap_or(0)
+        let rejected = photos.iter().filter(|id| self.is_rejected(**id)).count();
+        if rejected < photos.len() { rejected } else { 0 }
+    }
+
+    pub(super) fn is_rejected(&self, id: PhotoId) -> bool {
+        self.library.photo(id).is_some_and(|p| p.flag == Flag::Rejected)
     }
 
     pub(super) fn without_rejected(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
         if self.rejected_among(&photos) > 0 {
-            photos.retain(|id| self.library.photo(*id).is_some_and(|p| p.flag != Flag::Rejected));
+            photos.retain(|id| !self.is_rejected(*id));
         }
         photos
+    }
+
+    /// How many photos the workflow in the form would be run on.
+    pub fn form_photos(&self) -> usize {
+        let photos = self.targets();
+        if self.workflow_form.workflow.skip_rejected {
+            self.without_rejected(photos).len()
+        } else {
+            photos.len()
+        }
     }
 
     /// What is left of the photos that a dialog is about.
@@ -1144,6 +1228,14 @@ impl Model {
 
 // Workflows.
 impl Model {
+    /// Takes away what an action did to the selected photos.
+    pub fn take_away(&mut self, kind: StepKind) {
+        let Some((words, deed)) = kind.undoing() else { return };
+        self.finish_drag();
+        let change = Change::Deeds { label: words.into(), deeds: Arc::new(vec![deed]) };
+        self.edit_all(&change);
+    }
+
     pub fn run_workflow(&mut self, at: usize) {
         let Some(flow) = self.workflows.workflows.get(at).cloned() else {
             return self.say(format!(
@@ -1152,7 +1244,7 @@ impl Model {
             ));
         };
         if self.targets().is_empty() {
-            return self.say("There is no photo to do this to.");
+            return self.say("There is no photo to do this to");
         }
         self.dialog = None;
         self.carry_out(Wish::of_workflow(flow, None));
@@ -1208,11 +1300,46 @@ impl Model {
         self.export.folder.is_none() && steps.any(is_open)
     }
 
-    /// Runs the workflow that was chosen for an import, if it is still there.
+    fn flow_named(&self, name: &str) -> Option<&Workflow> {
+        self.workflows.workflows.iter().find(|w| w.name == name)
+    }
+
+    /// The first model that a workflow needs and that is not here, or what else keeps it
+    /// from being run.
+    pub(super) fn missing_for(&self, name: &str) -> Result<Option<Skill>, String> {
+        let flow = self.flow_named(name).ok_or("It is not there any more.")?;
+        self.prepared(&flow.steps)?;
+        let mut skills = flow.steps.iter().flat_map(Step::skills);
+        Ok(skills.find(|s| !self.ai.has(*s)))
+    }
+
+    fn after_import(&self, name: &str, photos: Vec<PhotoId>) -> Option<Wish> {
+        let flow = self.flow_named(name).filter(|_| !photos.is_empty())?.clone();
+        Some(Wish { arrives: true, ..Wish::of_workflow(flow, Some(photos)) })
+    }
+
+    /// Runs the workflow that was chosen for an import, if it is still there. Whoever is
+    /// at something else by now is not torn from it.
     pub fn run_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
-        let flow = self.workflows.workflows.iter().find(|w| w.name == name).cloned();
-        let Some(flow) = flow.filter(|_| !photos.is_empty()) else { return };
-        self.carry_out(Wish::of_workflow(flow, Some(photos)));
+        let Some(wish) = self.after_import(name, photos) else { return };
+        let Ok(Some(skill)) = self.missing_for(name) else { return self.carry_out(wish) };
+        let then = Then::Carry(Box::new(wish));
+        if self.ai.is_coming(skill) {
+            return self.wait_for(skill, then);
+        }
+        let model = skill.model().title;
+        let text = format!("“{name}” has not been run on the new photos, as it needs “{model}”");
+        self.actions.push(Action::Say { text, offer: Some(Offer::Continue(then)) });
+    }
+
+    /// The same for an import that was stopped, which nobody may want it for.
+    pub fn offer_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
+        let arrived = count(photos.len(), "photo");
+        let Some(wish) = self.after_import(name, photos) else { return };
+        let text =
+            format!("Import stopped. “{name}” has not been run on the {arrived} that arrived");
+        let offer = Some(Offer::Continue(Then::Carry(Box::new(wish))));
+        self.actions.push(Action::Say { text, offer });
     }
 
     /// Opens the form for a new workflow, or for changing one.

@@ -140,7 +140,7 @@ commands! {
     LiftSubject "Actions" "Lift Subject" ["Alt+S"];
     DeepenSky "Actions" "Deepen Sky" ["Alt+K"];
     SoftenBackground "Actions" "Lens Blur" ["Alt+B"];
-    AssistCulling "Actions" "Assisted Culling…" ["Cmd+Shift+U"];
+    AssistCulling "Actions" "Cull…" ["Cmd+Shift+U"];
     RepeatLast "Actions" "Do the Last Action Again" ["Cmd+Shift+D"];
     NewWorkflow "Actions" "New Workflow…" ["Alt+W"];
     Workflow1 "Actions" "Run Workflow 1" ["Cmd+1"];
@@ -227,7 +227,7 @@ commands! {
     ActionPanel "View" "Actions Panel" ["Cmd+Alt+3"];
     HistoryPanel "View" "History Panel" ["Cmd+Alt+4"];
     Activity "View" "Activity" ["Cmd+J"];
-    Theme "View" "Lighter or Darker Surroundings" [];
+    Theme "View" "Switch Between Light and Dark" [];
     Timings "View" "Show How Long Things Take" [];
 
     NextSlider "Sliders" "Next Slider" ["."];
@@ -279,6 +279,71 @@ impl Command {
             let is_name = capitals > 1 || NAMES.iter().any(|name| word.starts_with(name));
             text + " " + &if is_name { word.to_owned() } else { word.to_lowercase() }
         })
+    }
+
+    /// What it is good for, in a sentence, for those that have a button. Nothing where
+    /// the name says it all.
+    pub fn about(self) -> &'static str {
+        use Command as C;
+        match self {
+            C::Library => "All photos of a folder or collection.",
+            C::Loupe => "One photo, as large as there is room for.",
+            C::CompareTwo => "Two photos next to each other, to keep the better one.",
+            C::Survey => "All selected photos at once, to leave out the weaker ones.",
+            C::Develop => "Light, colour, crop, healing and masks.",
+            C::Palette => "Finds any action, preset or slider by a few letters of its name.",
+            C::Activity => "Exports, imports and bulk edits, while they go on and after.",
+            C::Import => "Brings in photos from a card or a folder.",
+            C::Export => "Makes JPEG, TIFF or other files of the selected photos.",
+            C::OpenFolder => "Shows the photos in it. The files stay where they are.",
+            C::FilterBar => "Shows only photos with certain stars, dates or cameras.",
+            C::FolderPanel => "Folders and collections.",
+            C::PresetPanel => "Looks to put on photos with one click.",
+            C::ActionPanel => "Things to do to one photo or to many.",
+            C::HistoryPanel => "Every step of this photo, and a way back to each.",
+            C::AutoTone => "Sets light, contrast and colour strength to suit each photo.",
+            C::MatchLight => "Makes the selected photos as bright as the current one.",
+            C::Straighten => "Finds the horizon or upright lines and turns the photo level.",
+            C::BlackAndWhite => "Each colour can then be made lighter or darker.",
+            C::CopySettings => "Takes only some of the settings of this photo along.",
+            C::PasteSettings => "Gives the copied settings to the selected photos.",
+            C::Sync => "Gives settings of the current photo to the others.",
+            C::AutoSync => "While this is on, each change goes to all selected photos.",
+            C::Reset => "Back to how the photo came in. This can be undone.",
+            C::RemoveNoise => "Takes away grain from photos with a high ISO.",
+            C::AssistCulling => "Finds blurred photos, closed eyes and repeats. You decide.",
+            C::LiftSubject => "Finds the main subject and makes it stand out.",
+            C::DeepenSky => "Finds the sky and makes it darker and richer.",
+            C::SoftenBackground => "Blurs what is far behind the subject.",
+            C::RepeatLast => "Does to these photos what was done last.",
+            C::NewWorkflow => "Puts several actions together, to run them with one click.",
+            C::NewPreset => "Keeps settings of this photo to use them on others.",
+            C::BrowsePresets => "Shows this photo with each of them, side by side.",
+            C::ImportPresets => "Lightroom presets, profiles and LUTs.",
+            C::NewSnapshot => "Keeps this version of the photo to come back to.",
+            C::Before => "The photo without its edits.",
+            C::SideBySide => "The photo without its edits next to it.",
+            C::Filmstrip => "All photos in a row below this one.",
+            C::AutoAdvance => "Goes on after each star, flag or label.",
+            C::Crop => "Cuts off what is not needed, and turns the photo.",
+            C::Heal => "Takes away spots, dust and red eyes.",
+            C::Masks => "Changes only a part of the photo, such as the sky.",
+            C::SubjectMask => "Finds the main subject by itself.",
+            C::SkyMask => "Finds the sky by itself.",
+            C::PeopleMask => "Finds people, or only faces, skin, hair or clothes.",
+            C::BackgroundMask => "All but the main subject.",
+            C::ObjectMask => "Draw around something, and its edges are found.",
+            C::DepthMask => "By how far away something is.",
+            C::BrushMask => "Paint over what should change.",
+            C::LinearMask => "Fades from one side to the other, such as for a horizon.",
+            C::RadialMask => "Inside or outside an oval.",
+            C::LuminanceMask => "Only what is about as bright.",
+            C::ColourMask => "Only what has about the same colour.",
+            C::PickWhite => "Click something that should be grey or white.",
+            C::PickColour => "Click a colour in the photo to change only that.",
+            C::PickFocus => "Click what should be sharp.",
+            _ => "",
+        }
     }
 
     pub fn named(id: &str) -> Option<Self> {

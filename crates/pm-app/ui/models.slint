@@ -27,6 +27,8 @@ export global AiModels {
     // How much room results take up on the disk.
     in property <string> saved;
     in property <bool> has-saved;
+    // It is needed for what comes after an import, which waits for the answer.
+    in property <bool> holds-import;
     callback get(int);
     callback stop(int);
     callback delete(int);
@@ -34,6 +36,7 @@ export global AiModels {
     callback stop-wanted;
     callback clear;
     callback close;
+    callback import-anyway;
 }
 
 // Asks for a model that a tool needs.
@@ -45,7 +48,8 @@ export component GetModelDialog inherits Sheet {
         spacing: 12px;
         SheetTitle { text: "Download “" + AiModels.wanted.title + "”?"; }
         Text {
-            text: "This tool " + AiModels.wanted.about + ". It needs a trained model of " + AiModels.wanted.size
+            text: (AiModels.holds-import ? "The workflow that comes after the import uses a tool that " : "This tool ")
+                + AiModels.wanted.about + ". It needs a trained model of " + AiModels.wanted.size
                 + ", which is downloaded once and then works without the internet.";
             color: Theme.text;
             wrap: word-wrap;
@@ -65,6 +69,10 @@ export component GetModelDialog inherits Sheet {
             alignment: end;
             spacing: 4px;
             if !AiModels.wanted.is-coming: TextButton { text: "Not now"; clicked => { AiModels.close(); } }
+            if AiModels.holds-import && !AiModels.wanted.is-coming: TextButton {
+                text: "Import without it";
+                clicked => { AiModels.import-anyway(); }
+            }
             if !AiModels.wanted.is-coming: TextButton {
                 text: AiModels.wanted.problem != "" ? "Try again" : "Download";
                 primary: true;
@@ -72,7 +80,7 @@ export component GetModelDialog inherits Sheet {
             }
             if AiModels.wanted.is-coming: TextButton { text: "Stop"; clicked => { AiModels.stop-wanted(); } }
             if AiModels.wanted.is-coming: TextButton {
-                text: "Carry on meanwhile";
+                text: AiModels.holds-import ? "Import meanwhile" : "Carry on meanwhile";
                 primary: true;
                 clicked => { AiModels.close(); }
             }

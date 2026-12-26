@@ -786,7 +786,11 @@ fn a_catalog_from_before_is_brought_up_to_date() {
     drop(opened);
     // As the first version left it.
     let old = rusqlite::Connection::open(scratch.0.join(CATALOG)).unwrap();
-    old.execute_batch("DROP TABLE looked; PRAGMA user_version = 1").unwrap();
+    old.execute_batch(
+        "DROP TABLE looked; DROP TABLE exported; ALTER TABLE photos DROP COLUMN arrived;
+        ALTER TABLE photos DROP COLUMN made; PRAGMA user_version = 1",
+    )
+    .unwrap();
     drop(old);
     let mut opened = open(&scratch.0);
     let file = library.photo(photos[4]).unwrap().file;
@@ -813,6 +817,55 @@ fn what_was_seen_in_a_photo_goes_when_the_file_changes() {
     opened.catalog.write(std::mem::take(&mut l.writes));
     drop(opened);
     assert_eq!(everything(&open(&scratch.0).library), everything(&l));
+}
+
+#[test]
+fn it_is_known_what_was_exported_and_what_has_changed_since() {
+    let scratch = Scratch::new("exported");
+    let (mut l, photos) = library(4);
+    let brighter = |l: &mut Library, id, exposure| {
+        let settings = Settings { exposure, ..Settings::default() };
+        let look = look_of(&settings, false);
+        l.save_edit(id, look, Edit { settings, ..Edit::default() }, Default::default());
+    };
+    brighter(&mut l, photos[1], 1.0);
+    for (i, name) in ["One.jpg", "two.jpg", "three.jpg"].into_iter().enumerate() {
+        let look = l.photo(photos[i]).unwrap().look;
+        l.note_made(&Path::new("/out").join(name), photos[i], look, "{name}");
+    }
+    brighter(&mut l, photos[1], 2.0);
+    // This file took the place of the first one.
+    let look = l.photo(photos[3]).unwrap().look;
+    l.note_made(Path::new("/out/one.jpg"), photos[3], look, "{name}");
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    for l in [&l, &open(&scratch.0).library] {
+        let states = photos.iter().map(|id| l.export_state(l.photo(*id).unwrap()));
+        use ExportState as E;
+        assert_eq!(states.collect::<Vec<_>>(), [E::Done, E::Outdated, E::Done, E::Done]);
+        assert_eq!(l.made_as(Path::new("/OUT/one.jpg")).unwrap().photo, photos[3]);
+        assert_eq!(l.files_made(photos[0]).count(), 0);
+        assert_eq!(&*l.files_made(photos[1]).next().unwrap().path, "/out/two.jpg");
+        let mut query = Query::default();
+        query.filter.exported = Some(E::Outdated);
+        assert_eq!(l.list(&query).photos, [photos[1]]);
+        let rule = |value: &str| Rule { value: value.into(), ..Field::Exported.rule() };
+        for (value, count) in [("Yes", 4), ("No", 0), ("Changed since", 1)] {
+            let suits = Rules { any: false, rules: vec![rule(value)] }.matcher(l);
+            assert_eq!(l.live().filter(|(p, f)| suits(p, f)).count(), count, "{value}");
+        }
+    }
+}
+
+#[test]
+fn a_collection_leads_to_its_photos() {
+    let (mut l, photos) = library(3);
+    let trip = l.add_collection("Trip to Napier", None, Kind::Manual(BTreeSet::new()));
+    l.collect(trip, &photos[1..], true);
+    let mut query = Query::default();
+    query.filter.text = "napier".into();
+    assert_eq!(l.list(&query).photos.len(), 2);
 }
 
 #[test]

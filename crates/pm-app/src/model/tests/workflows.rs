@@ -38,7 +38,7 @@ fn brighten(model: &mut Model, run: &Run, index: usize, by: f32) -> bool {
     let id = model.photos[index];
     let base = model.settings_of(id);
     let new = Settings { exposure: base.exposure + by, ..base.clone() };
-    model.worked_out(run.batch, &run.name, id, &base, new)
+    model.worked_out(run.batch, &run.name, id, &base, new, run.together())
 }
 
 #[test]
@@ -84,19 +84,23 @@ fn a_photo_that_somebody_is_at_is_not_overwritten() {
     let new = Settings { exposure: 1.0, ..base.clone() };
     go(&mut m, 0);
     m.row_type(row(Slider::Contrast), "20");
-    assert!(!m.worked_out(run.batch, &run.name, id, &base, new.clone()), "it has changed");
+    assert!(
+        !m.worked_out(run.batch, &run.name, id, &base, new.clone(), run.together()),
+        "it has changed"
+    );
     assert_eq!((of(&m, 0).exposure, of(&m, 0).contrast), (0.0, 20.0));
     // With a look at how it is now it goes on, but what was done by hand stays.
     let base = m.settings_of(id);
     let new = Settings { exposure: 1.0, contrast: 5.0, ..base.clone() };
-    assert!(m.worked_out(run.batch, &run.name, id, &base, new));
+    assert!(m.worked_out(run.batch, &run.name, id, &base, new, run.together()));
     assert_eq!((of(&m, 0).exposure, of(&m, 0).contrast), (1.0, 20.0));
     // The next time it may do as it likes.
     m.close_batch(run.batch);
     press(&mut m, "Cmd+U");
     let [run] = &runs(&mut m)[..] else { panic!("one run") };
     let base = m.settings_of(id);
-    assert!(m.worked_out(run.batch, "", id, &base, Settings { contrast: 5.0, ..base.clone() }));
+    let new = Settings { contrast: 5.0, ..base.clone() };
+    assert!(m.worked_out(run.batch, "", id, &base, new, run.together()));
     assert_eq!(of(&m, 0).contrast, 5.0);
 }
 
@@ -201,7 +205,7 @@ fn a_mask_made_by_hand_joins_the_one_that_was_being_worked_out() {
     let mut new = base.clone();
     let sky = mask("Deeper sky", Shape::Sky);
     new.masks.push(sky.clone());
-    assert!(m.worked_out(run.batch, &run.name, id, &base, new));
+    assert!(m.worked_out(run.batch, &run.name, id, &base, new, run.together()));
     assert_eq!(of(&m, 0).masks, [own.clone(), sky]);
     // Copied to the others, moved, and copied again, it is still one mask.
     m.copy(&[Group::Masks]);
@@ -225,7 +229,7 @@ fn what_is_done_to_all_in_the_meantime_stays_too() {
     let id = m.photos[1];
     let base = m.settings_of(id);
     let new = Settings { exposure: 1.0, monochrome: false, ..base.clone() };
-    assert!(m.worked_out(run.batch, &run.name, id, &base, new));
+    assert!(m.worked_out(run.batch, &run.name, id, &base, new, run.together()));
     assert!(of(&m, 1).monochrome && of(&m, 1).exposure == 1.0);
 }
 

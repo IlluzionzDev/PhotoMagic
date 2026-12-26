@@ -219,8 +219,8 @@ impl Default for Watermark {
 /// What to do about a file that is there already.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Existing {
-    Ask,
     #[default]
+    Ask,
     Rename,
     Overwrite,
     Skip,
@@ -293,7 +293,7 @@ impl Default for ExportOptions {
             naming: "{name}".into(),
             first: 1,
             watermark: None,
-            existing: Existing::Rename,
+            existing: Existing::Ask,
             afterwards: Afterwards::Nothing,
         }
     }

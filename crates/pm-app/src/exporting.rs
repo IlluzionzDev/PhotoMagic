@@ -19,6 +19,14 @@ const EXISTING: [Existing; 4] =
 const MEDIA: [Medium; 3] = [Medium::Screen, Medium::Matte, Medium::Glossy];
 const STRENGTHS: [Strength; 3] = [Strength::Low, Strength::Standard, Strength::High];
 const DETAILS: [Metadata; 3] = [Metadata::All, Metadata::CopyrightOnly, Metadata::Nothing];
+/// The usual ways to name files, with an example.
+const NAMINGS: [(&str, &str); 5] = [
+    ("{name}", "As the photo"),
+    ("{date} {name}", "2026-12-24 IMG_0001"),
+    ("{date}-{number}", "2026-12-24-0001"),
+    ("{date} {time}", "2026-12-24 10.25.00"),
+    ("{number}", "0001"),
+];
 const PARTS: [&str; 5] = ["{name}", "{date}", "{time}", "{number}", "{camera}"];
 
 fn place<T: PartialEq>(list: &[T], value: &T) -> i32 {
@@ -205,6 +213,7 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     if *shown != Some(model.export_form) {
         *shown = Some(model.export_form);
         exporting.set_formats(names(formats().into_iter().map(Format::label)));
+        exporting.set_namings(names(NAMINGS.iter().map(|n| n.1).chain(["In your own way"])));
         exporting.set_form(form_of(options));
     }
     let list = &model.exports;
@@ -243,6 +252,8 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     exporting.set_has_depth(options.format.has_depth());
     exporting.set_has_hdr(options.format.has_hdr());
     exporting.set_is_drawn(options.format.is_drawn());
+    let naming = NAMINGS.iter().position(|n| n.0 == options.naming);
+    exporting.set_naming_at(naming.unwrap_or(NAMINGS.len()) as i32);
     exporting.set_has_number(options.naming.contains("{number}"));
     exporting.set_unit(
         match options.size {
@@ -336,6 +347,12 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
             m.export_form += 1;
         }
         None => m.actions.push(Action::ChooseExportFile(ExportFile::Profile)),
+    });
+    on!(Exporting.on_choose_naming, |m, i| {
+        if let Some((pattern, _)) = NAMINGS.get(i.max(0) as usize) {
+            m.export.naming = (*pattern).into();
+            m.export_form += 1;
+        }
     });
     on!(Exporting.on_insert_name, |m, i| {
         m.export.naming += at(&PARTS, i);

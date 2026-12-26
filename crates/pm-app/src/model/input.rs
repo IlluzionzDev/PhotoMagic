@@ -393,13 +393,16 @@ impl Model {
     }
 
     /// A click in the library. Shift selects everything in between, and the
-    /// command key adds or removes one photo. The current photo stays the same
+    /// command key adds or removes one photo. Both together add everything in between. The current photo stays the same
     /// then, as it is the one that others are matched to. A click on one of
     /// several selected photos makes it the current one.
     pub(super) fn select_photo(&mut self, index: usize) {
         if self.held.shift {
             let (from, to) = (index.min(self.index), index.max(self.index));
-            self.selection = (from..=to).collect();
+            if !self.held.command {
+                self.selection.clear();
+            }
+            self.selection.extend(from..=to);
         } else if self.held.command {
             if !self.selection.remove(&index) {
                 self.selection.insert(index);
@@ -649,7 +652,7 @@ impl Model {
             ("enter" | "space", _) if plain && self.screen == Screen::Grid => {
                 self.show_screen(Screen::Loupe);
             }
-            ("enter", _) if plain && self.screen == Screen::Survey => {
+            ("enter", _) if plain && matches!(self.screen, Screen::Survey | Screen::Compare) => {
                 self.show_screen(Screen::Loupe);
             }
             ("up", _) if plain && self.screen == Screen::Compare => self.promote(),
@@ -1026,7 +1029,10 @@ impl Model {
             C::ActionPanel => self.show_left(LeftTab::Actions),
             C::HistoryPanel => self.show_left(LeftTab::History),
             C::Activity => self.show_activity = !self.show_activity,
-            C::Theme => self.light_theme = !self.light_theme,
+            C::Theme => {
+                self.light_theme = !self.light_theme;
+                self.follows_system = false;
+            }
             C::Timings => self.show_timings = !self.show_timings,
 
             C::NextSlider if develop => self.select_row(1),
@@ -1090,7 +1096,7 @@ impl Model {
             C::NextSlider | C::PreviousSlider | C::ResetSlider => {
                 format!("The sliders are in Develop{}", keys(C::Develop))
             }
-            C::CompareTwo | C::Survey => "There is only one photo here.".into(),
+            C::CompareTwo | C::Survey => "There is only one photo here".into(),
             C::TakeOut if self.screen == Screen::Survey => {
                 "This is the last photo of the survey".into()
             }

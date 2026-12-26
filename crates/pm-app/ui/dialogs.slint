@@ -10,7 +10,7 @@ import { GetModelDialog, ModelsDialog } from "models.slint";
 import { NoiseDialog, WorkflowDialog } from "workflow.slint";
 import {
     DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogSwitch as Switch,
-    DialogTick as Tick, DoneButton, KeyCap, Reach, Sheet, SheetTitle,
+    DialogTick as Tick, DoneButton, KeyCap, More, Reach, Sheet, SheetTitle,
 } from "controls.slint";
 
 export struct ItemRow {
@@ -143,6 +143,9 @@ export global Dialogs {
     callback remove-rejected(bool);
 
     in property <bool> sidecars;
+    // Dark, light or the same as the system.
+    in property <int> appearance;
+    callback set-appearance(int);
     in property <bool> auto-advance;
     in property <bool> speed-edit;
     in property <[string]> cache-sizes;
@@ -167,6 +170,16 @@ component Why inherits Text {
     font-size: Theme.small;
     vertical-alignment: center;
     overflow: elide;
+}
+
+// A key and what it does.
+component KeyHint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> does;
+    spacing: 6px;
+    padding-right: 10px;
+    KeyCap { text: root.key; }
+    Text { text: root.does; color: Theme.quiet; font-size: Theme.small; vertical-alignment: center; }
 }
 
 component Palette inherits Sheet {
@@ -244,13 +257,9 @@ component Palette inherits Sheet {
         HorizontalLayout {
             padding-left: 4px;
             spacing: 6px;
-            for hint in [{ key: "↑ ↓", does: "choose" }, { key: "Return", does: "do it" }, { key: "Esc", does: "close" }]:
-                HorizontalLayout {
-                spacing: 6px;
-                padding-right: 10px;
-                KeyCap { text: hint.key; }
-                Text { text: hint.does; color: Theme.quiet; font-size: Theme.small; vertical-alignment: center; }
-            }
+            KeyHint { key: "↑ ↓"; does: "choose"; }
+            if Dialogs.item >= 0: KeyHint { key: "Return"; does: "do it"; }
+            KeyHint { key: "Esc"; does: "close"; }
             Rectangle { horizontal-stretch: 1; }
         }
     }
@@ -807,77 +816,111 @@ component Setting inherits HorizontalLayout {
 
 component Hairline inherits Rectangle { height: 1px; background: Theme.edge; opacity: 0.6; }
 
+// The name of a group of settings.
+component SettingsPart inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.small;
+    font-weight: 600;
+    height: 30px;
+    vertical-alignment: bottom;
+}
+
 component Settings inherits Sheet {
-    width: 540px;
-    height: content.preferred-height;
-    content := VerticalLayout {
+    in property <length> room;
+    width: 560px;
+    height: min(root.room, 118px + content.preferred-height);
+    VerticalLayout {
         padding: 18px;
-        SheetTitle { text: "Settings"; }
-        Rectangle { height: 6px; }
-        Setting {
-            name: "Write XMP files next to photos";
-            about: "Other apps can then read ratings, labels and keywords. The catalog always has everything.";
-            Switch { on: Dialogs.sidecars; toggled => { Dialogs.toggle-sidecars(); } }
-        }
-        Hairline { }
-        Setting {
-            name: "Go to the next photo after marking one";
-            about: "After a rating, a flag or a label. When this is off, Shift with the key does it once.";
-            Switch { on: Dialogs.auto-advance; toggled => { Dialogs.toggle-auto-advance(); } }
-        }
-        Hairline { }
-        Setting {
-            name: "Hold a number key to change a slider";
-            about: "In Develop, scroll or drag over the photo while holding it. 1 to 6 are Exposure to Blacks, 7 Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.";
-            Switch { on: Dialogs.speed-edit; toggled => { Dialogs.toggle-speed-edit(); } }
-        }
-        Hairline { }
-        if Dialogs.has-page: Setting {
-            name: "Look for new versions";
-            about: "Once a week. Nothing is installed by itself.";
-            Switch { on: Dialogs.updates; toggled => { Dialogs.toggle-updates(); } }
-        }
-        if Dialogs.has-page: Hairline { }
-        Setting {
-            name: "Size of the interface";
-            Choice {
-                width: 110px;
-                model: Dialogs.interface-sizes;
-                current: Dialogs.interface-size;
-                chosen(index) => { Dialogs.set-interface-size(index); }
+        padding-right: 0px;
+        HorizontalLayout { padding-right: 18px; SheetTitle { text: "Settings"; } }
+        Rectangle { height: 4px; }
+        Rectangle {
+            vertical-stretch: 1;
+            scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+                content-height: content.preferred-height;
+                content := VerticalLayout {
+                    width: parent.visible-width;
+                    padding-right: 18px;
+                    alignment: start;
+                    SettingsPart { text: "Appearance"; }
+                    Setting {
+                        name: "Light or dark";
+                        about: "Dark suits a dim room. Light is closer to how a print is seen.";
+                        Choice {
+                            width: 150px;
+                            model: ["Dark", "Light", "Same as the system"];
+                            current: Dialogs.appearance;
+                            chosen(index) => { Dialogs.set-appearance(index); }
+                        }
+                    }
+                    Hairline { }
+                    Setting {
+                        name: "Size of the interface";
+                        Choice {
+                            width: 150px;
+                            model: Dialogs.interface-sizes;
+                            current: Dialogs.interface-size;
+                            chosen(index) => { Dialogs.set-interface-size(index); }
+                        }
+                    }
+                    SettingsPart { text: "While working"; }
+                    Setting {
+                        name: "Go to the next photo after marking one";
+                        about: "After a rating, a flag or a label. When this is off, Shift with the key does it once.";
+                        Switch { on: Dialogs.auto-advance; toggled => { Dialogs.toggle-auto-advance(); } }
+                    }
+                    Hairline { }
+                    Setting {
+                        name: "Hold a number key to change a slider";
+                        about: "In Develop, scroll or drag over the photo while holding it. 1 to 6 are Exposure to Blacks, 7 Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.";
+                        Switch { on: Dialogs.speed-edit; toggled => { Dialogs.toggle-speed-edit(); } }
+                    }
+                    SettingsPart { text: "Files"; }
+                    Setting {
+                        name: "Write XMP files next to photos";
+                        about: "Other apps can then read ratings, labels and keywords. The catalog always has everything.";
+                        Switch { on: Dialogs.sidecars; toggled => { Dialogs.toggle-sidecars(); } }
+                    }
+                    Hairline { }
+                    Setting {
+                        name: "Space for previews";
+                        about: Dialogs.cache-used;
+                        Choice {
+                            width: 150px;
+                            model: Dialogs.cache-sizes;
+                            current: Dialogs.cache-size;
+                            chosen(index) => { Dialogs.set-cache-size(index); }
+                        }
+                    }
+                    Hairline { }
+                    Setting {
+                        name: "Catalog";
+                        about: "Holds every edit, rating and collection. Backed up once a day.";
+                        TextButton { text: "Back up now"; active: true; clicked => { Dialogs.back-up(); } }
+                        TextButton { text: "Show"; active: true; clicked => { Dialogs.show-catalog(); } }
+                    }
+                    if Dialogs.has-page: Hairline { }
+                    if Dialogs.has-page: Setting {
+                        name: "Look for new versions";
+                        about: "Once a week. Nothing is installed by itself.";
+                        Switch { on: Dialogs.updates; toggled => { Dialogs.toggle-updates(); } }
+                    }
+                }
             }
+            More { there: scroll.content-height + scroll.content-y > scroll.height + 6px; }
         }
-        Hairline { }
-        Setting {
-            name: "Surroundings";
-            about: "Dark suits a dim room. Light is closer to how a print is seen.";
-            Choice {
-                width: 110px;
-                model: ["Dark", "Light"];
-                current: Theme.light ? 1 : 0;
-                chosen(index) => { if ((index == 1) != Theme.light) { Commands.run("Theme"); } }
-            }
+        Rectangle { height: 12px; }
+        HorizontalLayout {
+            padding-right: 18px;
+            spacing: 4px;
+            TextButton { text: "Keyboard shortcuts…"; active: true; clicked => { Commands.run("Shortcuts"); } }
+            TextButton { text: "AI models…"; active: true; clicked => { Commands.run("Models"); } }
+            Rectangle { horizontal-stretch: 1; }
+            DoneButton { }
         }
-        Hairline { }
-        Setting {
-            name: "Room for previews";
-            about: Dialogs.cache-used;
-            Choice {
-                width: 110px;
-                model: Dialogs.cache-sizes;
-                current: Dialogs.cache-size;
-                chosen(index) => { Dialogs.set-cache-size(index); }
-            }
-        }
-        Hairline { }
-        Setting {
-            name: "Catalog";
-            about: "Holds every edit, rating and collection. Backed up once a day.";
-            TextButton { text: "Back up now"; active: true; clicked => { Dialogs.back-up(); } }
-            TextButton { text: "Show"; active: true; clicked => { Dialogs.show-catalog(); } }
-        }
-        Rectangle { height: 8px; }
-        HorizontalLayout { alignment: end; DoneButton { } }
     }
 }
 
@@ -904,7 +947,7 @@ export component DialogLayer inherits Rectangle {
     if Dialogs.current == Dialog.keywords: Keywords { }
     if Dialogs.current == Dialog.keyword: KeywordEditor { }
     if Dialogs.current == Dialog.rejected: Rejected { }
-    if Dialogs.current == Dialog.settings: Settings { }
+    if Dialogs.current == Dialog.settings: Settings { room: root.height - 40px; }
     if Dialogs.current == Dialog.problem: Problem { }
     if Dialogs.current == Dialog.help: HelpDialog { room: root.height - 40px; }
     if Dialogs.current == Dialog.welcome: WelcomeDialog { }

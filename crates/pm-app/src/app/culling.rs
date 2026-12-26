@@ -149,7 +149,7 @@ impl App {
             _ if self.culling.as_ref().is_none_or(|c| c.number != number) => {}
             CullEvent::Failed(text) => {
                 self.stop_culling();
-                let name = "Assisted culling".into();
+                let name = "Cull".into();
                 self.ended(CULLING, Picture::Cull, name, text.clone(), true, None);
                 self.say(format!("Looking at the photos did not work: {text}"), true);
             }
@@ -157,7 +157,7 @@ impl App {
                 let total = self.culling.as_ref().map_or(0, |c| c.total);
                 self.stop_culling();
                 let about = format!("{} looked at", count(total, "photo"));
-                let (name, offer) = ("Assisted culling".into(), Some(Offer::Culling));
+                let (name, offer) = ("Cull".into(), Some(Offer::Culling));
                 self.ended(CULLING, Picture::Cull, name, about, false, offer);
                 if self.model.borrow().dialog != Some(Dialog::Culling) {
                     let photos = if total == 1 { "photo was" } else { "photos were" };

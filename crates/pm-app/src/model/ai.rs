@@ -6,11 +6,12 @@ use pm_edit::{Combine, SpotKind};
 
 use super::masks::ShapeKind;
 use super::workflows::Wish;
-use super::{Action, Dialog, Model, Tool};
+use super::{Action, Dialog, Model, Offer, Tool};
+use crate::flow::count;
 
 /// What to do once a model is there.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Then {
+pub enum Then {
     Nothing,
     Shape(ShapeKind, Option<Combine>),
     /// Removing things with the healing tool.
@@ -20,6 +21,8 @@ pub(super) enum Then {
     /// The form for removing noise.
     Noise,
     Carry(Box<Wish>),
+    /// Start the import whose workflow needs it.
+    Import,
 }
 
 /// A model on its way to this computer.
@@ -137,23 +140,69 @@ impl Model {
             return;
         }
         let waiting = self.dialog == Some(Dialog::GetModel(skill));
-        if !waiting {
-            return self.say(format!("“{}” is ready", skill.model().title));
+        let then = self.ai.then.take_if(|(s, _)| *s == skill).map(|(_, then)| then);
+        if waiting {
+            self.close_dialog();
+            return self.continue_with(then.unwrap_or(Then::Nothing));
         }
-        let then = self.ai.then.take().filter(|(s, _)| *s == skill);
-        self.close_dialog();
+        let ready = format!("“{}” is ready", skill.model().title);
+        let text = match &then {
+            // Whoever imported photos was waiting for nothing else.
+            Some(Then::Carry(wish)) if wish.arrives && self.dialog.is_none() => {
+                return self.continue_with(then.unwrap_or(Then::Nothing));
+            }
+            Some(Then::Carry(wish)) => {
+                let photos = wish.photos.as_ref().map_or(0, Vec::len);
+                format!("{ready}. {} waits to be done to {}", wish.name, count(photos, "photo"))
+            }
+            Some(Then::Cull | Then::Noise) => format!("{ready} for what you wanted to do"),
+            _ => return self.say(ready),
+        };
+        let offer = then.map(Offer::Continue);
+        self.actions.push(Action::Say { text, offer });
+    }
+
+    pub(super) fn wait_for(&mut self, skill: Skill, then: Then) {
+        self.ai.then = Some((skill, then));
+    }
+
+    /// Does what a model was needed for.
+    pub fn continue_with(&mut self, then: Then) {
         match then {
-            Some((_, Then::Shape(kind, how))) => self.start_shape(kind, how),
-            Some((_, Then::Remove)) => self.set_heal_kind(SpotKind::Remove),
-            Some((_, Then::PickFocus)) => self.pick_focus(),
-            Some((_, Then::Cull)) => self.open_culling(),
-            Some((_, Then::Noise)) => self.open_noise(),
-            Some((_, Then::Carry(wish))) => self.carry_out(*wish),
-            _ => {}
+            Then::Shape(kind, how) => self.start_shape(kind, how),
+            Then::Remove => self.set_heal_kind(SpotKind::Remove),
+            Then::PickFocus => self.pick_focus(),
+            Then::Cull => self.open_culling(),
+            Then::Noise => self.open_noise(),
+            Then::Carry(wish) => self.carry_out(*wish),
+            Then::Import => self.confirm_import(),
+            Then::Nothing => {}
         }
     }
 
-    pub(super) fn forget_wish(&mut self) {
+    /// The dialog that asks for a model is closed. What it was for is still to be done
+    /// if the model is on its way, to the photos that were meant.
+    pub(super) fn put_off_wish(&mut self) {
+        let targets = self.targets();
+        let is_coming = self.ai.then.as_ref().is_some_and(|(s, _)| self.ai.is_coming(*s));
+        match &mut self.ai.then {
+            Some((_, Then::Carry(wish))) if is_coming => {
+                wish.photos.get_or_insert(targets);
+            }
+            Some((_, Then::Cull | Then::Noise)) if is_coming => {}
+            _ => self.ai.then = None,
+        }
+    }
+
+    /// The import begins right away, and its workflow waits for the model.
+    pub fn import_meanwhile(&mut self) {
+        self.dialog = None;
         self.ai.then = None;
+        self.start_import();
+    }
+
+    /// Whether the dialog that asks for a model came up when an import was to begin.
+    pub fn holds_import(&self) -> bool {
+        matches!(self.ai.then, Some((_, Then::Import)))
     }
 }

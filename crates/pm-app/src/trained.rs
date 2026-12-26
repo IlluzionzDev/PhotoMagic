@@ -64,6 +64,7 @@ pub fn show(ui: &ui::App, model: &Model) {
         bytes => format!("{:.1} GB so far.", bytes as f64 / 1e9).into(),
     });
     models.set_has_saved(model.ai.saved > 0);
+    models.set_holds_import(model.holds_import());
 }
 
 pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
@@ -96,5 +97,9 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
         }
     });
     on!(on_clear, |m| m.actions.push(Action::ClearResults));
-    on!(on_close, |m| m.close_dialog());
+    on!(on_close, |m| match wanted(&m) {
+        Some(skill) if m.holds_import() && m.ai.is_coming(skill) => m.import_meanwhile(),
+        _ => m.close_dialog(),
+    });
+    on!(on_import_anyway, |m| m.import_meanwhile());
 }

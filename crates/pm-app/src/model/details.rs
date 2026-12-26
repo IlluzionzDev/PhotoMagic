@@ -551,6 +551,7 @@ impl Model {
                     d.history.now = preset.apply(&d.history.now, 1.0, d.shot.iso);
                     d.history.commit(&format!("Preset: {}", preset.name), "", false);
                     self.save(*id);
+                    self.library.note_look(*id, true);
                 }
             }
         }

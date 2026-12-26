@@ -144,6 +144,14 @@ impl Planned {
     }
 }
 
+/// How files are named, which is never empty.
+pub fn pattern(options: &ExportOptions) -> &str {
+    match options.naming.trim() {
+        "" => "{name}",
+        pattern => pattern,
+    }
+}
+
 /// Such as `JPEG, quality 90, long edge 2048 px`.
 fn describe(options: &ExportOptions) -> String {
     let mut parts = vec![options.format.label().to_owned()];
@@ -226,7 +234,8 @@ impl Model {
         let kind = |preset: ExportPreset| {
             let options = &preset.options;
             let folder = options.folder.as_ref().or(self.export.folder.as_ref());
-            let mut place = folder.map_or("Asks for a folder".into(), |f| crate::folders::name(f));
+            let mut place =
+                folder.map_or("No folder chosen yet".into(), |f| crate::folders::name(f));
             if !options.subfolder.trim().is_empty() {
                 place += &format!(" / {}", options.subfolder.trim());
             }
@@ -263,36 +272,82 @@ impl Model {
         self.export_form += 1;
     }
 
-    /// Names every file. Two files of one go never get the same name.
+    /// Names every file. Two files of one go never get the same name, and neither does
+    /// one that was made from another photo before. A photo that was exported like this
+    /// before keeps its name, so that the file can be replaced or left out.
     pub fn export_batch(&self, photos: &[PhotoId], outputs: Vec<ExportOptions>) -> ExportBatch {
+        // Most disks see no difference between large and small letters.
+        let key = |path: &Path| path.to_string_lossy().to_lowercase();
         let mut taken = HashSet::new();
         let mut names = HashMap::new();
+        // For each output, the first number that nothing has yet.
+        let mut next: Vec<usize> = outputs.iter().map(|o| o.first).collect();
         for (i, id) in photos.iter().enumerate() {
             let (Some(source), Some(file)) = (self.library.path(*id), self.library.file_of(*id))
             else {
                 continue;
             };
-            let mut name = |options: &ExportOptions| {
-                let pattern = options.naming.trim();
-                let pattern = if pattern.is_empty() { "{name}" } else { pattern };
-                let name = Naming(pattern).name(&source, &file.facts, options.first + i);
+            let mut name = |(at, options): (usize, &ExportOptions)| {
+                let pattern = pattern(options);
+                let counts = pattern.contains("{number}");
+                // Then every file is a new one.
+                let adds = counts && options.existing == Existing::Rename;
+                let named = |number| Naming(pattern).name(&source, &file.facts, number);
+                // Without a folder, names still have to differ.
+                let path_of =
+                    |name: &str| wanted_path(&source, name, options).unwrap_or_else(|| name.into());
                 let is_free = |name: &str| {
-                    // Without a folder, names still have to differ.
-                    let path = wanted_path(&source, name, options).unwrap_or_else(|| name.into());
-                    // Most disks see no difference between large and small letters.
-                    (!taken.contains(&path.to_string_lossy().to_lowercase())).then_some(path)
+                    let path = path_of(name);
+                    let of = self.library.made_as(&path).map(|made| made.photo);
+                    let is_other = match of {
+                        Some(photo) => (photo != *id || adds) && path.exists(),
+                        // Counting goes on after files that are there already.
+                        None => counts && options.existing != Existing::Skip && path.exists(),
+                    };
+                    !is_other && !taken.contains(&key(&path))
                 };
-                let numbered = (2..).map(|n| format!("{name}-{n}"));
-                let (name, path) = std::iter::once(name.clone())
-                    .chain(numbered)
-                    .find_map(|n| is_free(&n).map(|path| (n, path)))
-                    .expect("some number is always free");
-                taken.insert(path.to_string_lossy().to_lowercase());
+                let number = next[at].max(options.first + i);
+                let first = named(number);
+                let is_own = |name: &str| {
+                    self.library.made_as(&path_of(name)).is_some_and(|made| made.photo == *id)
+                };
+                let old = || self.exported_name(*id, options, &path_of(&first));
+                let known = if adds || is_own(&first) { None } else { old() };
+                let name = if let Some(old) = known.filter(|old| is_free(old)) {
+                    old
+                } else if counts {
+                    let free = (number..).map(|n| (n, named(n))).find(|(_, name)| is_free(name));
+                    let (used, name) = free.expect("some number is always free");
+                    if used > number {
+                        next[at] = used + 1;
+                    }
+                    name
+                } else {
+                    let numbered = (2..).map(|n| format!("{first}-{n}"));
+                    let mut all = std::iter::once(first.clone()).chain(numbered);
+                    all.find(|name| is_free(name)).expect("some number is always free")
+                };
+                taken.insert(key(&path_of(&name)));
                 name
             };
-            names.insert(*id, outputs.iter().map(&mut name).collect());
+            names.insert(*id, outputs.iter().enumerate().map(&mut name).collect());
         }
         ExportBatch { outputs: outputs.into_iter().map(Arc::new).collect(), names }
+    }
+
+    /// The name of the first file that was made from a photo in the same way and at the
+    /// same place, and that still is there.
+    fn exported_name(&self, id: PhotoId, options: &ExportOptions, wanted: &Path) -> Option<String> {
+        let place = |path: &Path| {
+            let part = |p: Option<&std::ffi::OsStr>| p.map(|p| p.to_string_lossy().to_lowercase());
+            (part(path.parent().map(Path::as_os_str)), part(path.extension()))
+        };
+        let is_like_it = |made: &&pm_catalog::Exported| {
+            let path = Path::new(&*made.path);
+            *made.naming == *pattern(options) && place(path) == place(wanted) && path.exists()
+        };
+        let first = self.library.files_made(id).filter(is_like_it).min_by_key(|made| made.at)?;
+        Some(Path::new(&*first.path).file_stem()?.to_string_lossy().into())
     }
 
     /// How many files are there already, of those that the user wants to be asked

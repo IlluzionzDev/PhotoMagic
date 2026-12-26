@@ -55,8 +55,10 @@ export component Reach inherits FocusScope {
 // Something to click on that explains itself after a moment.
 export component Touch inherits TouchArea {
     in property <string> tip;
+    in property <string> about;
     // Where the hint points: a little below this.
     in property <length> tip-y: self.height + 6px;
+    in property <bool> beside;
     clicked => { Tip.text = ""; }
     changed has-hover => { if (!self.has-hover && root.tip != "" && Tip.text == root.tip) { Tip.text = ""; } }
     Timer {
@@ -64,7 +66,9 @@ export component Touch inherits TouchArea {
         running: root.has-hover && root.tip != "" && Tip.text != root.tip && !root.pressed;
         triggered => {
             Tip.x = root.absolute-position.x + root.width / 2;
-            Tip.y = root.absolute-position.y + root.tip-y;
+            Tip.y = root.absolute-position.y + (root.beside ? root.height / 2 : root.tip-y);
+            Tip.beside = root.beside;
+            Tip.about = root.about;
             Tip.text = root.tip;
         }
     }
@@ -101,6 +105,7 @@ export component TextButton inherits Rectangle {
     in property <string> arrow;
     // What it does and its shortcut, shown after resting on it.
     in property <string> tip;
+    in property <string> about;
     in property <bool> active;
     in property <bool> enabled: true;
     // The one that does what the window is for.
@@ -158,6 +163,7 @@ export component TextButton inherits Rectangle {
     touch := Touch {
         enabled: root.enabled;
         tip: root.tip;
+        about: root.about;
         clicked => { root.clicked(); }
     }
     Reach { in-dialog: root.in-dialog; usable: root.enabled; used => { root.clicked(); } }
@@ -192,7 +198,7 @@ export component Tick inherits Rectangle {
         height: 15px;
         border-radius: Theme.small-corner;
         border-width: root.on && root.enabled ? 0px : 1px;
-        border-color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.quiet : Theme.faint;
+        border-color: !root.enabled ? Theme.edge : touch.has-hover ? Theme.text : Theme.unset;
         background: root.on && root.enabled ? (touch.has-hover ? Theme.bright : Theme.knob)
             : touch.has-hover ? Theme.hover : transparent;
         if root.on: Icon {
@@ -267,6 +273,7 @@ export component CommandButton inherits TextButton {
     // As in the list of commands, such as "Crop".
     in property <string> command;
     tip: Commands.tip(self.command, Commands.version);
+    about: Commands.about(self.command);
     clicked => { Commands.run(self.command); }
 }
 
@@ -300,7 +307,7 @@ export component KeyCap inherits Rectangle {
     border-width: 1px;
     border-color: Theme.edge;
     background: Theme.hover;
-    label := Text { text: root.text; color: Theme.quiet; font-size: 10.5px; }
+    label := Text { text: root.text; color: Theme.quiet; font-size: Theme.small; }
 }
 
 // How far something is.
@@ -403,7 +410,7 @@ export component Field inherits Rectangle {
     height: 28px;
     border-radius: Theme.corner;
     border-width: 1px;
-    border-color: input.has-focus ? Theme.accent : hover.has-hover ? Theme.edge : Theme.line;
+    border-color: input.has-focus ? Theme.accent : hover.has-hover ? Theme.unset : Theme.rim;
     background: Theme.field;
     clip: true;
     hover := TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.take-focus(); } }
@@ -484,7 +491,7 @@ export component AdjustmentSlider inherits Rectangle {
     private property <bool> typing;
     private property <bool> revealed;
 
-    height: 34px;
+    height: 30px;
     accessible-role: slider;
     accessible-label: data.label;
     accessible-value: data.text;
@@ -509,14 +516,14 @@ export component AdjustmentSlider inherits Rectangle {
     }
     Text {
         x: root.inset;
-        y: 3px;
+        y: 2px;
         text: data.label;
         color: touch.has-hover || touch.pressed || data.selected ? Theme.bright : Theme.text;
         font-size: Theme.body;
     }
     Rectangle {
         x: root.inset;
-        y: 23px;
+        y: 20px;
         width: root.span;
         height: 3px;
         border-radius: 1.5px;
@@ -524,7 +531,7 @@ export component AdjustmentSlider inherits Rectangle {
     }
     if data.changed && !data.tinted: Rectangle {
         x: min(root.zero, root.handle);
-        y: 23px;
+        y: 20px;
         width: abs(root.handle - root.zero);
         height: 3px;
         border-radius: 1.5px;
@@ -533,7 +540,7 @@ export component AdjustmentSlider inherits Rectangle {
     // Around the handle, so that it stands apart from its line.
     Rectangle {
         x: root.handle - 7.5px;
-        y: 17px;
+        y: 14px;
         width: 15px;
         height: 15px;
         border-radius: 7.5px;
@@ -541,7 +548,7 @@ export component AdjustmentSlider inherits Rectangle {
     }
     Rectangle {
         x: root.handle - 5.5px;
-        y: 19px;
+        y: 16px;
         width: 11px;
         height: 11px;
         border-radius: 5.5px;
@@ -572,7 +579,7 @@ export component AdjustmentSlider inherits Rectangle {
     }
     if !root.typing: Text {
         x: root.width - self.width - root.inset;
-        y: 3px;
+        y: 2px;
         text: data.text;
         color: data.changed ? Theme.bright : Theme.quiet;
         font-size: Theme.body;
@@ -585,9 +592,9 @@ export component AdjustmentSlider inherits Rectangle {
     }
     if root.typing: Rectangle {
         x: root.width - self.width - 8px;
-        y: 1px;
+        y: 0px;
         width: 64px;
-        height: 20px;
+        height: 19px;
         background: Theme.field;
         border-radius: Theme.small-corner;
         border-width: 1px;
@@ -844,6 +851,7 @@ export component ToolTab inherits Rectangle {
     in property <string> text;
     in property <string> icon;
     in property <string> tip;
+    in property <string> about;
     in property <bool> active;
     in property <bool> enabled: true;
     // A dot says that something in there is in use.
@@ -875,10 +883,10 @@ export component ToolTab inherits Rectangle {
     Text {
         y: 27px;
         text: root.text;
-        font-size: 10.5px;
+        font-size: Theme.small;
         color: !root.enabled ? Theme.faint : root.active || touch.has-hover ? Theme.bright : Theme.quiet;
     }
-    touch := Touch { enabled: root.enabled; tip: root.tip; clicked => { root.clicked(); } }
+    touch := Touch { enabled: root.enabled; tip: root.tip; about: root.about; clicked => { root.clicked(); } }
     Reach { usable: root.enabled; used => { root.clicked(); } }
 }
 
@@ -938,6 +946,9 @@ export component Sheet inherits Rectangle {
     drop-shadow-blur: 32px;
     drop-shadow-offset-y: 8px;
     drop-shadow-color: #000000a0;
+    opacity: 0;
+    init => { self.opacity = 1; }
+    animate opacity { duration: Theme.fade; easing: ease-out; }
     // Clicks here must not reach what is behind.
     TouchArea { }
     @children
@@ -968,7 +979,7 @@ export component SheetTitle inherits HorizontalLayout {
         horizontal-stretch: 1;
         alignment: center;
         spacing: 3px;
-        Text { text: root.text; color: Theme.bright; font-size: 15px; font-weight: 600; overflow: elide; }
+        Text { text: root.text; color: Theme.bright; font-size: Theme.title; font-weight: 600; overflow: elide; }
         if root.about != "": Text { text: root.about; color: Theme.quiet; wrap: word-wrap; }
     }
     VerticalLayout {
@@ -998,17 +1009,29 @@ export component CurveEditor inherits Rectangle {
     border-radius: Theme.corner;
     clip: true;
 
-    for i in 3: Rectangle {
-        x: root.width * (i + 1) / 4;
+    // So that points at the ends are seen whole.
+    private property <length> inset: 7px;
+    private property <length> across: root.width - 2 * root.inset;
+    private property <length> down: root.height - 2 * root.inset;
+    for i in 5: Rectangle {
+        x: root.inset + root.across * i / 4;
+        y: root.inset;
         width: 1px;
+        height: root.down;
         background: Theme.line;
     }
-    for i in 3: Rectangle {
-        y: root.height * (i + 1) / 4;
+    for i in 5: Rectangle {
+        x: root.inset;
+        y: root.inset + root.down * i / 4;
+        width: root.across;
         height: 1px;
         background: Theme.line;
     }
     Path {
+        x: root.inset;
+        y: root.inset;
+        width: root.across;
+        height: root.down;
         viewbox-width: 1;
         viewbox-height: 1;
         commands: root.path;
@@ -1016,8 +1039,8 @@ export component CurveEditor inherits Rectangle {
         stroke-width: 1.5px;
     }
     for handle in root.handles: Rectangle {
-        x: root.width * handle.x - 4px;
-        y: root.height * (1 - handle.y) - 4px;
+        x: root.inset + root.across * handle.x - 4px;
+        y: root.inset + root.down * (1 - handle.y) - 4px;
         width: 8px;
         height: 8px;
         border-radius: 4px;
@@ -1025,19 +1048,19 @@ export component CurveEditor inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: crosshair;
+        private property <float> at-x: clamp((self.mouse-x - root.inset) / root.across, 0, 1);
+        private property <float> at-y: clamp(1 - (self.mouse-y - root.inset) / root.down, 0, 1);
         pointer-event(event) => {
             if (event.button == PointerEventButton.left) {
                 if (event.kind == PointerEventKind.down) {
-                    root.press(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
+                    root.press(self.at-x, self.at-y);
                 } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
                     Rows.let-go();
                 }
             }
         }
-        moved => { root.drag(self.mouse-x / self.width, 1 - self.mouse-y / self.height); }
-        double-clicked => {
-            root.remove(self.mouse-x / self.width, 1 - self.mouse-y / self.height);
-        }
+        moved => { root.drag(self.at-x, self.at-y); }
+        double-clicked => { root.remove(self.at-x, self.at-y); }
     }
 }
 
@@ -1119,16 +1142,20 @@ export struct Frame { x: length, y: length, width: length, height: length }
 // The crop frame drawn over the photo. Input is handled by the photo area.
 export component CropFrame inherits Rectangle {
     in property <Frame> frame;
-    private property <color> shade: #000000a8;
-    private property <length> right: frame.x + frame.width;
-    private property <length> bottom: frame.y + frame.height;
+    // The outline of the whole photo, and of what is left of it.
+    in property <string> outside;
     clip: true;
 
-    Rectangle { x: 0; y: 0; width: 100%; height: max(0px, frame.y); background: shade; }
-    Rectangle { x: 0; y: root.bottom; width: 100%; height: max(0px, root.height - self.y); background: shade; }
-    Rectangle { x: 0; y: frame.y; width: max(0px, frame.x); height: frame.height; background: shade; }
-    Rectangle { x: root.right; y: frame.y; width: max(0px, root.width - self.x); height: frame.height; background: shade; }
-
+    // Only what is cut off gets darker, as what is around the photo stays the same.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        fill-rule: evenodd;
+        fill: #000000a8;
+        commands: root.outside;
+    }
     Rectangle {
         x: frame.x;
         y: frame.y;

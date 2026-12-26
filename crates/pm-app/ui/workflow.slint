@@ -22,6 +22,8 @@ export struct JobRow {
     can-stop: bool,
     // What can be done about it now, such as "Undo".
     offer: string,
+    // It can be undone besides.
+    can-undo: bool,
 }
 
 // A step of the workflow that is being put together.
@@ -49,8 +51,13 @@ export global Flow {
     in property <bool> can-widen;
     in property <bool> is-wide;
     in property <int> selected;
+    // The switch for that, and what is changed now, in words.
+    in property <string> widen;
+    in property <string> edits;
     // Settings have been copied.
     in property <bool> can-paste;
+    // An action by the name of its command, and where its menu should open.
+    callback action-menu(string, length, length);
     // The last action, to do again.
     in property <string> last;
     in property <[WorkflowRow]> workflows;
@@ -60,6 +67,8 @@ export global Flow {
 
     // The bar over the selected photos.
     in property <bool> has-bar;
+    // The list of actions is open beside it, and has all the rest.
+    in property <bool> is-brief;
     // Where in the window the menus with presets and workflows open.
     callback preset-menu(length, length);
     callback run-menu(length, length);
@@ -77,6 +86,7 @@ export global Flow {
     callback pause(int);
     callback stop(int);
     callback take-offer(int);
+    callback undo-task(int);
     callback clear-finished;
 
     // Removing noise from many photos.
@@ -126,14 +136,18 @@ export global Flow {
 // One thing to do, with its picture.
 component Tile inherits Rectangle {
     in property <string> text;
+    // For a panel that is too narrow for it.
+    in property <string> short: self.text;
     in property <string> icon;
     in property <string> command;
     in property <bool> enabled: true;
+    // There is more to choose from with the other mouse button.
+    in property <bool> has-menu;
     horizontal-stretch: 1;
     // The same for all in a row, whatever their names are.
     preferred-width: 40px;
     min-width: 40px;
-    height: 34px;
+    height: 30px;
     border-radius: Theme.corner;
     background: !enabled ? transparent : touch.has-hover ? Theme.strong : Theme.hover;
     accessible-role: button;
@@ -146,17 +160,26 @@ component Tile inherits Rectangle {
         size: 16px;
         colour: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
     }
+    whole := Text { visible: false; text: root.text; }
     Text {
-        x: 32px;
-        width: parent.width - 36px;
-        text: root.text;
+        x: 31px;
+        width: parent.width - 33px;
+        text: whole.preferred-width > self.width ? root.short : root.text;
         overflow: elide;
         color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
     }
     touch := Touch {
         enabled: root.enabled;
         tip: Commands.tip(root.command, Commands.version);
+        about: Commands.about(root.command) + (root.has-menu ? " Right-click to take it away again." : "");
+        beside: true;
         clicked => { Commands.run(root.command); }
+        pointer-event(event) => {
+            if (root.has-menu && event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                Flow.action-menu(
+                    root.command, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
     }
     Reach { usable: root.enabled; used => { Commands.run(root.command); } }
 }
@@ -170,6 +193,9 @@ component TileRow inherits HorizontalLayout {
 
 // The list of things to do, on the left.
 export component ActionsPanel inherits Rectangle {
+    // The panel on the right, which has the same switch, is out of sight.
+    in property <bool> alone;
+    private property <bool> has-switch: root.alone && Flow.can-widen;
     private property <bool> any: Flow.count > 0;
     ScrollView {
         width: 100%;
@@ -184,7 +210,7 @@ export component ActionsPanel inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 8px;
                 Rectangle {
-                    height: Flow.can-widen ? 52px : 28px;
+                    height: root.has-switch ? 54px : 28px;
                     Icon {
                         x: 6px;
                         y: 5px;
@@ -199,11 +225,12 @@ export component ActionsPanel inherits Rectangle {
                         color: Flow.count > 1 ? Theme.bright : Theme.text;
                         overflow: elide;
                     }
-                    if Flow.can-widen: Switch {
+                    if root.has-switch: Switch {
                         x: 6px;
-                        y: 28px;
+                        y: 26px;
+                        height: 24px;
                         width: parent.width - 12px;
-                        text: "Edit all " + Flow.selected + " selected";
+                        text: Flow.widen;
                         tip: Commands.tip("AutoSync", Commands.version);
                         on: Flow.is-wide;
                         toggled => { Commands.run("AutoSync"); }
@@ -217,7 +244,7 @@ export component ActionsPanel inherits Rectangle {
             }
             TileRow {
                 Tile { text: "Match light"; icon: Icons.match; command: "MatchLight"; enabled: Flow.count > 1; }
-                Tile { text: "B&W"; icon: Icons.monochrome; command: "BlackAndWhite"; enabled: root.any; }
+                Tile { text: "Black and white"; short: "B&W"; icon: Icons.monochrome; command: "BlackAndWhite"; enabled: root.any; }
             }
             TileRow {
                 Tile { text: "Copy…"; icon: Icons.copy; command: "CopySettings"; enabled: root.any; }
@@ -225,15 +252,15 @@ export component ActionsPanel inherits Rectangle {
             }
             PanelTitle { text: "Smart"; }
             TileRow {
-                Tile { text: "Denoise…"; icon: Icons.noise; command: "RemoveNoise"; enabled: root.any; }
+                Tile { text: "Denoise…"; icon: Icons.noise; command: "RemoveNoise"; enabled: root.any; has-menu: true; }
                 Tile { text: "Cull…"; icon: Icons.cull; command: "AssistCulling"; enabled: root.any; }
             }
             TileRow {
-                Tile { text: "Lift subject"; icon: Icons.subject; command: "LiftSubject"; enabled: root.any; }
-                Tile { text: "Deepen sky"; icon: Icons.sky; command: "DeepenSky"; enabled: root.any; }
+                Tile { text: "Lift subject"; icon: Icons.subject; command: "LiftSubject"; enabled: root.any; has-menu: true; }
+                Tile { text: "Deepen sky"; icon: Icons.sky; command: "DeepenSky"; enabled: root.any; has-menu: true; }
             }
             TileRow {
-                Tile { text: "Lens blur"; icon: Icons.blur; command: "SoftenBackground"; enabled: root.any; }
+                Tile { text: "Lens blur"; icon: Icons.blur; command: "SoftenBackground"; enabled: root.any; has-menu: true; }
                 Tile { text: "Do it again"; icon: Icons.sync; command: "RepeatLast"; enabled: Flow.last != "" && root.any; }
             }
             HorizontalLayout {
@@ -265,7 +292,9 @@ export component ActionsPanel inherits Rectangle {
                     background: line.hovered ? Theme.hover : transparent;
                 }
                 touch := Touch {
-                    tip: flow.about + (root.any ? "\nRuns on " + Flow.scope : "");
+                    tip: flow.name;
+                    about: flow.about + (root.any ? ". Runs on " + Flow.scope + "." : ".");
+                    beside: true;
                     clicked => { if (root.any) { Flow.run-workflow(index); } }
                     pointer-event(event) => {
                         if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
@@ -326,9 +355,9 @@ export component SelectionBar inherits Rectangle {
     in property <length> room;
     // With less room the pictures go, as words say more. After that, what is needed
     // less often moves into a menu.
-    private property <bool> wide: root.room > 800px;
-    private property <bool> narrow: root.room < 690px;
-    private property <bool> tiny: root.room < 460px;
+    private property <bool> wide: root.room > 820px;
+    private property <bool> narrow: root.room < 700px;
+    private property <bool> tiny: root.room < 490px;
     width: min(row.preferred-width, root.room - 20px);
     height: 44px;
     border-radius: Theme.round;
@@ -354,34 +383,38 @@ export component SelectionBar inherits Rectangle {
         HorizontalLayout {
             padding-right: 8px;
             spacing: 5px;
-            Text { text: Flow.count; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
+            Text { text: Flow.selected; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
             if !root.tiny: Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
         }
-        Gap { }
-        Rectangle { width: 4px; }
-        CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto tone"; command: "AutoTone"; }
-        CommandButton { icon: root.wide ? Icons.noise : ""; text: "Denoise"; command: "RemoveNoise"; }
-        if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match light"; command: "MatchLight"; }
-        if !root.tiny: CommandButton {
-            icon: root.wide ? Icons.paste : "";
-            text: "Paste";
-            enabled: Flow.can-paste;
-            command: "PasteSettings";
-        }
-        if root.narrow: TextButton {
-            text: "More";
-            arrow: Icons.up;
-            clicked => { Flow.more-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
-        }
-        if !root.narrow: TextButton {
-            text: "Preset";
-            arrow: Icons.up;
-            clicked => { Flow.preset-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
-        }
-        if !root.narrow: TextButton {
-            text: "Workflow";
-            arrow: Icons.up;
-            clicked => { Flow.run-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+        // The list of actions beside it has the rest.
+        if !Flow.is-brief: HorizontalLayout {
+            spacing: 2px;
+            Gap { }
+            Rectangle { width: 4px; }
+            CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto tone"; command: "AutoTone"; }
+            CommandButton { icon: root.wide ? Icons.noise : ""; text: "Denoise…"; command: "RemoveNoise"; }
+            if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match light"; command: "MatchLight"; }
+            if !root.tiny: CommandButton {
+                icon: root.wide ? Icons.paste : "";
+                text: "Paste";
+                enabled: Flow.can-paste;
+                command: "PasteSettings";
+            }
+            if root.narrow: TextButton {
+                text: "More";
+                arrow: Icons.up;
+                clicked => { Flow.more-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+            }
+            if !root.narrow: TextButton {
+                text: "Preset";
+                arrow: Icons.up;
+                clicked => { Flow.preset-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+            }
+            if !root.narrow: TextButton {
+                text: "Workflow";
+                arrow: Icons.up;
+                clicked => { Flow.run-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+            }
         }
         Rectangle { width: 4px; }
         CommandButton { icon: root.wide ? Icons.export : ""; text: "Export"; active: true; command: "Export"; }
@@ -441,6 +474,13 @@ component JobLine inherits Rectangle {
             tip: "Stop";
             compact: true;
             clicked => { Flow.stop(job.id); }
+        }
+        if job.can-undo: TextButton {
+            icon: Icons.undo;
+            name: "Undo";
+            tip: "Undo";
+            compact: true;
+            clicked => { Flow.undo-task(job.id); }
         }
         if job.offer != "": TextButton {
             text: job.offer;

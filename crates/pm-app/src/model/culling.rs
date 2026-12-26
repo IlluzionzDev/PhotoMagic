@@ -40,6 +40,8 @@ impl Default for CullOptions {
 pub struct CullForm {
     pub photos: Vec<PhotoId>,
     pub is_selection: bool,
+    /// Photos of the same place that the filter or a closed stack hides.
+    pub hidden: usize,
     /// How many photos were looked at and how many there are, while that goes on.
     pub going: Option<(usize, usize)>,
     pub found: CullFound,
@@ -79,11 +81,15 @@ impl Model {
         let selected = self.photos_of(ExportScope::SelectedPhotos);
         let is_selection = selected.len() > 1;
         let photos = if is_selection { selected } else { self.photos.clone() };
+        let hidden = match is_selection {
+            true => 0,
+            false => self.library.count(&self.query.source).saturating_sub(photos.len()),
+        };
         if photos.is_empty() {
             return self.say("There are no photos here");
         }
         let going = self.cull_form.going;
-        self.cull_form = CullForm { photos, is_selection, going, ..CullForm::default() };
+        self.cull_form = CullForm { photos, is_selection, hidden, going, ..CullForm::default() };
         self.show_culling();
     }
 
@@ -112,10 +118,11 @@ impl Model {
         })
     }
 
-    /// The user has decided about this photo, or has worked on it.
+    /// The user has decided about this photo, or has worked on it by itself. What an
+    /// import or a workflow did to all of them says nothing about any one.
     fn is_precious(&self, id: PhotoId) -> bool {
         let decided = |p: &pm_catalog::Photo| p.flag == Flag::Picked || p.rating > 0;
-        self.library.photo(id).is_some_and(decided) || self.is_edited(id)
+        self.library.photo(id).is_some_and(decided) || self.is_worked_on(id)
     }
 
     /// Brings what the dialog shows up to date.

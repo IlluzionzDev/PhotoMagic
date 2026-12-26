@@ -21,6 +21,9 @@ pub enum Group {
     Grading,
     Sharpening,
     Noise,
+    /// What a trained model does. It takes long and suits only some photos, so it is
+    /// apart from the rest.
+    Denoise,
     Lens,
     Transform,
     Blur,
@@ -33,7 +36,7 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Profile,
         Self::WhiteBalance,
         Self::Light,
@@ -44,6 +47,7 @@ impl Group {
         Self::Grading,
         Self::Sharpening,
         Self::Noise,
+        Self::Denoise,
         Self::Lens,
         Self::Transform,
         Self::Blur,
@@ -67,6 +71,7 @@ impl Group {
             Self::Grading => "Colour grading",
             Self::Sharpening => "Sharpening",
             Self::Noise => "Noise reduction",
+            Self::Denoise => "AI denoise",
             Self::Lens => "Lens corrections",
             Self::Transform => "Transform",
             Self::Blur => "Lens blur",
@@ -112,8 +117,8 @@ impl Group {
             Self::Sharpening => {
                 &["sharpen_amount", "sharpen_radius", "sharpen_detail", "sharpen_masking"]
             }
+            Self::Denoise => &["denoise"],
             Self::Noise => &[
-                "denoise",
                 "noise_luminance",
                 "noise_detail",
                 "noise_contrast",
@@ -165,7 +170,7 @@ impl Group {
 
     /// Whether it usually makes sense to carry this over to another photo.
     pub fn suits_other_photos(self) -> bool {
-        !matches!(self, Self::Crop | Self::Transform | Self::Masks | Self::Spots)
+        !matches!(self, Self::Denoise | Self::Crop | Self::Transform | Self::Masks | Self::Spots)
     }
 
     fn of(key: &str) -> Option<Self> {

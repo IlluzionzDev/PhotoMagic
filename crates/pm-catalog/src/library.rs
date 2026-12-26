@@ -194,12 +194,39 @@ pub struct Photo {
     pub saved: bool,
     /// A fingerprint of its settings, or 0 if they are the usual ones.
     pub look: u64,
+    /// The look that an import gave it. Nobody has worked on it since then if it
+    /// still has that.
+    pub arrived: u64,
+    /// The look that it was given last together with other photos, unless somebody
+    /// had worked on it by itself before.
+    pub made: u64,
     /// When its settings last changed.
     pub edited: i64,
     /// Taken out of the library, though not forgotten.
     pub removed: bool,
     /// Everything it can be found by, in lower case.
     pub(crate) text: Box<str>,
+}
+
+/// What is known about a file that was exported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub path: Box<str>,
+    pub photo: PhotoId,
+    /// How the photo looked then.
+    pub look: u64,
+    /// The pattern that its name was made from.
+    pub naming: Arc<str>,
+    pub at: i64,
+}
+
+/// Whether a photo was exported, as far as that is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportState {
+    Never,
+    Done,
+    /// Its settings have changed since.
+    Outdated,
 }
 
 impl Photo {
@@ -217,6 +244,8 @@ impl Photo {
             place: 0,
             saved: false,
             look: 0,
+            arrived: 0,
+            made: 0,
             edited: 0,
             removed: false,
             text: "".into(),
@@ -263,6 +292,8 @@ pub enum Write {
     /// For the file with this content.
     Looked(FileId, ContentId, Arc<Looked>),
     Setting(String, String),
+    /// A file that was made from a photo.
+    Exported(Exported),
     Edit(PhotoId, Box<(Edit, HistoryRecord)>),
     /// A virtual copy starts with the edit of the photo it was made from.
     CopyEdit(PhotoId, PhotoId),
@@ -341,6 +372,12 @@ pub struct Library {
     names: HashSet<Arc<str>>,
     /// Keywords that were looked up by their path before.
     keyword_at: HashMap<Vec<String>, KeywordId>,
+    /// Exported files by their path in small letters, as most disks see no
+    /// difference, and those of each photo.
+    exported: HashMap<Box<str>, Exported>,
+    exported_from: HashMap<PhotoId, Vec<Box<str>>>,
+    /// How each photo looked when it was last exported.
+    last_exported: HashMap<PhotoId, u64>,
     last_id: i64,
 
     recording: Option<Vec<Row>>,
@@ -478,6 +515,15 @@ impl Library {
     }
 }
 
+/// What the last export of a photo means for it now.
+pub(crate) fn state_after(last: Option<&u64>, photo: &Photo) -> ExportState {
+    match last {
+        None => ExportState::Never,
+        Some(look) if *look == photo.look => ExportState::Done,
+        Some(_) => ExportState::Outdated,
+    }
+}
+
 // Files that were exported from here. They are not taken for new photos when they
 // turn up in a folder of the library.
 impl Library {
@@ -495,6 +541,45 @@ impl Library {
             let all = format!("{before}{}\n", name.to_string_lossy());
             self.set_setting(&key, all);
         }
+    }
+
+    /// Remembers which photo a file was made from, and how it looked then.
+    pub fn note_made(&mut self, path: &Path, photo: PhotoId, look: u64, naming: &str) {
+        let (path, naming) = (path.to_string_lossy().into(), self.name(naming));
+        let exported = Exported { path, photo, look, naming, at: time::now() };
+        self.writes.push(Write::Exported(exported.clone()));
+        self.load_exported(exported);
+        self.revision += 1;
+    }
+
+    pub(crate) fn load_exported(&mut self, exported: Exported) {
+        let key: Box<str> = exported.path.to_lowercase().into();
+        self.last_exported.insert(exported.photo, exported.look);
+        let old = self.exported.insert(key.clone(), exported.clone());
+        if old.is_none_or(|old| old.photo != exported.photo) {
+            self.exported_from.entry(exported.photo).or_default().push(key);
+        }
+    }
+
+    /// The files that were made from a photo, as far as nothing else has taken
+    /// their place.
+    pub fn files_made(&self, photo: PhotoId) -> impl Iterator<Item = &Exported> {
+        let keys = self.exported_from.get(&photo).into_iter().flatten();
+        keys.filter_map(|key| self.exported.get(key)).filter(move |e| e.photo == photo)
+    }
+
+    /// What was exported to this path the last time, if anything was.
+    pub fn made_as(&self, path: &Path) -> Option<&Exported> {
+        self.exported.get(path.to_string_lossy().to_lowercase().as_str())
+    }
+
+    /// The look that each photo had when it was last exported.
+    pub(crate) fn last_exports(&self) -> &HashMap<PhotoId, u64> {
+        &self.last_exported
+    }
+
+    pub fn export_state(&self, photo: &Photo) -> ExportState {
+        state_after(self.last_exported.get(&photo.id), photo)
     }
 
     pub fn is_export(&self, path: &Path) -> bool {
@@ -979,11 +1064,26 @@ impl Library {
         }
     }
 
+    /// Its look did not come from anyone working on it by itself. With `arrives`, it
+    /// is part of the import.
+    pub fn note_look(&mut self, id: PhotoId, arrives: bool) {
+        let Some(photo) = self.photos.get_mut(&id) else { return };
+        photo.made = photo.look;
+        if arrives {
+            photo.arrived = photo.look;
+        }
+        self.writes.push(Write::Photo(Box::new(photo.clone())));
+    }
+
     /// A photo's settings have changed.
     pub fn save_edit(&mut self, id: PhotoId, look: u64, edit: Edit, history: HistoryRecord) {
         let Some(photo) = self.photos.get_mut(&id) else { return };
-        // What is listed can only depend on whether there is an edit at all.
-        self.revision += u64::from(!photo.saved || (photo.look != 0) != (look != 0));
+        // What is listed can depend on whether there is an edit at all.
+        let is_new = !photo.saved || (photo.look != 0) != (look != 0);
+        // Or on whether it was exported like this.
+        let exported = self.last_exported.get(&id);
+        let is_outdated = exported.is_some_and(|e| (*e == photo.look) != (*e == look));
+        self.revision += u64::from(is_new || is_outdated);
         (photo.saved, photo.look, photo.edited) = (true, look, time::now());
         self.writes.push(Write::Photo(Box::new(photo.clone())));
         self.writes.push(Write::Edit(id, Box::new((edit, history))));

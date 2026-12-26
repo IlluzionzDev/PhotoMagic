@@ -42,6 +42,8 @@ pub struct Panels {
     pub closed_groups: BTreeSet<String>,
     pub light_theme: bool,
     #[serde(default)]
+    pub follows_system: bool,
+    #[serde(default)]
     pub brush: Brush,
     #[serde(default)]
     pub healing: Healing,
@@ -100,6 +102,7 @@ impl Session {
                 tabs: model.tabs.clone(),
                 closed_groups: model.closed_groups.clone(),
                 light_theme: model.light_theme,
+                follows_system: model.follows_system,
                 brush: model.brush,
                 healing: model.healing,
                 overlay: Overlay::ALL.iter().position(|o| *o == model.overlay).unwrap_or(0),
@@ -136,7 +139,7 @@ impl Session {
         if let Some(panels) = self.panels.clone() {
             (model.left_tab, model.open_sections) = (panels.left, panels.open);
             (model.tabs, model.closed_groups) = (panels.tabs, panels.closed_groups);
-            model.light_theme = panels.light_theme;
+            (model.light_theme, model.follows_system) = (panels.light_theme, panels.follows_system);
             (model.brush, model.healing) = (panels.brush, panels.healing);
             model.overlay = Overlay::ALL.get(panels.overlay).copied().unwrap_or_default();
         }
@@ -189,6 +192,7 @@ mod tests {
                 tabs: [(Section::Detail, 1)].into(),
                 closed_groups: ["Film".to_owned()].into(),
                 light_theme: true,
+                follows_system: true,
                 brush: Brush { size: 30.0, ..Default::default() },
                 healing: Healing { opacity: 80.0, ..Default::default() },
                 overlay: 2,

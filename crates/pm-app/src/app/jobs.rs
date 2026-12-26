@@ -148,10 +148,15 @@ pub(super) struct Ended {
     about: String,
     is_problem: bool,
     offer: Option<Offer>,
+    /// What can be taken back besides, if the offer is about something else.
+    undo: Option<u64>,
 }
 
 #[derive(Default)]
 pub(super) struct Jobs {
+    /// What is left has to be noted again, in case the app does not get to it at the end.
+    unnoted: bool,
+    noted_at: Option<Instant>,
     all: Vec<Job>,
     ended: VecDeque<Ended>,
     made: i32,
@@ -260,6 +265,8 @@ fn took(began: Instant) -> String {
 
 /// Where work is noted that was cut short.
 const LEFT: &str = "unfinished.json";
+/// How often that is written while something is going on.
+const NOTED_EVERY: Duration = Duration::from_secs(3);
 
 // Going on with it the next time.
 impl App {
@@ -272,6 +279,26 @@ impl App {
         });
         let files = if self.is_exporting() { self.exports.rest() } else { Vec::new() };
         going.chain(files).chain(waiting.flatten()).collect()
+    }
+
+    /// Something of it has begun, is done or was given up.
+    pub(super) fn work_changed(&mut self) {
+        self.jobs.unnoted = true;
+    }
+
+    /// Notes what is left now and then, as nobody gets to do it in a crash. Returns
+    /// how long until the next time.
+    pub(super) fn note_left_over(&mut self) -> Option<Duration> {
+        if !self.jobs.unnoted {
+            return None;
+        }
+        let since = self.jobs.noted_at.map_or(NOTED_EVERY, |at| at.elapsed());
+        if since < NOTED_EVERY {
+            return Some(NOTED_EVERY - since);
+        }
+        (self.jobs.unnoted, self.jobs.noted_at) = (false, Some(Instant::now()));
+        self.keep_left_over();
+        None
     }
 
     pub fn keep_left_over(&self) {
@@ -307,6 +334,7 @@ impl App {
         for ended in &mut self.jobs.ended {
             ended.offer.take_if(|o| o == offer);
         }
+        self.work_changed();
         self.status.take_if(|s| s.offer.as_ref() == Some(offer));
     }
 }
@@ -372,6 +400,7 @@ impl App {
             stop: Arc::default(),
             export,
         });
+        self.work_changed();
         self.work_on_jobs();
     }
 
@@ -387,7 +416,7 @@ impl App {
         let shot = model.open_document().map(|d| d.shot.clone()).unwrap_or_default();
         let edit = |now: Settings, deed: &Deed| deed.apply(&now, &shot, Some(photo), None);
         let new = run.deeds.iter().fold(base.clone(), edit);
-        if model.worked_out(run.batch, &run.name, only, &base, new) {
+        if model.worked_out(run.batch, &run.name, only, &base, new, run.together()) {
             model.mark_worked(run, only);
         }
         let changed = model.close_batch(run.batch);
@@ -409,13 +438,19 @@ impl App {
             self.jobs.all.retain(|job| job.run.batch != batch);
             self.exports.forget_run(batch);
             for ended in &mut self.jobs.ended {
+                let is_offered = ended.offer == Some(Offer::UndoBatch(batch));
+                if !is_offered && ended.undo != Some(batch) {
+                    continue;
+                }
+                ended.undo = None;
                 match &mut ended.offer {
-                    Some(Offer::UndoBatch(b)) if *b == batch => ended.offer = None,
-                    Some(Offer::Report(r)) if r.undo == Some(batch) => r.undo = None,
-                    _ => continue,
+                    Some(Offer::Report(report)) => report.undo = None,
+                    // Nobody does the rest of what was not wanted.
+                    offer => *offer = None,
                 }
                 ended.about += ", undone";
             }
+            self.jobs.unnoted = true;
         }
         let mut lost = Vec::new();
         {
@@ -544,6 +579,7 @@ impl App {
             // It was stopped or undone in the meantime.
             return self.rest_models();
         };
+        self.jobs.unnoted |= !matches!(event, JobEvent::Share(_));
         let average = |pace: &mut Option<f32>, new: f32| {
             *pace = Some(pace.map_or(new, |old| old * 0.7 + new * 0.3));
         };
@@ -560,7 +596,8 @@ impl App {
                             let prepares = job.run.prepare && job.export.is_none();
                             let prepares = prepares && !needed(&new).is_empty();
                             let (batch, name) = (job.run.batch, &job.run.name);
-                            if model.worked_out(batch, name, photo, &base, *new) {
+                            if model.worked_out(batch, name, photo, &base, *new, job.run.together())
+                            {
                                 model.mark_worked(&job.run, photo);
                                 job.edited += 1;
                                 job.to_prepare.extend(prepares.then_some(photo));
@@ -615,6 +652,8 @@ impl App {
     /// Says how it went, and does what comes after it.
     fn end_job(&mut self, at: usize, stopped: bool) {
         let job = self.jobs.all.remove(at);
+        self.work_changed();
+        let rest = if stopped { job.left() } else { Vec::new() };
         let run = job.run.clone();
         let changed = self.model.borrow_mut().close_batch(run.batch);
         let failed = job.failures.len();
@@ -624,9 +663,17 @@ impl App {
         };
         let took = took(job.began);
         if stopped {
-            about = match changed {
-                0 => "Stopped before anything was changed".into(),
+            let done = match changed {
+                0 if job.ready == 0 => "Stopped before anything was changed".to_owned(),
+                0 => format!("Stopped. {} ready", count(job.ready, "photo")),
                 n => format!("Stopped. {} changed", count(n, "photo")),
+            };
+            let waits: HashSet<PhotoId> =
+                rest.iter().flat_map(|a| a.photos.iter().chain(&a.unready)).copied().collect();
+            let exports = if job.export.is_some() { ", none exported" } else { "" };
+            about = match waits.len() {
+                0 => done,
+                left => format!("{done}{exports}, {left} left"),
             };
         } else if job.ready > 0 {
             about = format!("{} ready{took}", count(job.ready, "photo"));
@@ -641,6 +688,7 @@ impl App {
         about += &run.spared.text();
         let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
         let offer = match failed {
+            0 if !rest.is_empty() => Some(Offer::DoRest(rest)),
             0 => undo.clone(),
             _ => {
                 let title = format!("{}: {} went wrong", run.name, count(failed, "photo"));
@@ -660,6 +708,11 @@ impl App {
         };
         let picture = run.kind.map_or(Picture::Workflow, Picture::Step);
         self.ended(job.id, picture, run.name.clone(), about.clone(), failed > 0, offer.clone());
+        if undo != offer
+            && let Some(ended) = self.jobs.ended.front_mut()
+        {
+            ended.undo = (changed > 0).then_some(run.batch);
+        }
         // What took no time was said when it was done.
         // The open list says the same.
         let is_told = self.model.borrow().show_activity && failed == 0;
@@ -690,7 +743,15 @@ impl App {
         self.jobs.made += 1;
         // Those that there is only one of need a number of their own from here on.
         let id = if id < JOBS { JOBS + self.jobs.made } else { id };
-        self.jobs.ended.push_front(Ended { id, picture, name, about, is_problem, offer });
+        self.jobs.ended.push_front(Ended {
+            id,
+            picture,
+            name,
+            about,
+            is_problem,
+            offer,
+            undo: None,
+        });
         self.jobs.ended.truncate(REMEMBERED);
     }
 
@@ -753,8 +814,16 @@ impl App {
         }
     }
 
+    pub(super) fn undo_task(&mut self, id: i32) {
+        let ended = self.jobs.ended.iter().find(|e| e.id == id);
+        if let Some(batch) = ended.and_then(|e| e.undo) {
+            self.take(Offer::UndoBatch(batch));
+        }
+    }
+
     pub(super) fn forget_tasks(&mut self) {
         self.jobs.ended.clear();
+        self.work_changed();
     }
 
     /// Everything that goes on, then everything that has ended, the latest first.
@@ -799,6 +868,7 @@ impl App {
                 can_stop: true,
                 is_quiet: false,
                 offer: None,
+                can_undo: false,
             });
         }
         tasks.extend(self.jobs.ended.iter().map(|e| Task {
@@ -812,6 +882,7 @@ impl App {
             can_stop: false,
             is_quiet: false,
             offer: e.offer.clone(),
+            can_undo: e.undo.is_some(),
         }));
         tasks
     }
@@ -830,6 +901,7 @@ impl App {
             can_stop: true,
             is_quiet: false,
             offer: None,
+            can_undo: false,
         };
         let percent = |share: f32| format!("{:.0}%", share * 100.0);
         let mut tasks = Vec::new();

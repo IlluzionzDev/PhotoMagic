@@ -131,6 +131,15 @@ impl Model {
         Some([x - w / 2.0, y - h / 2.0, w, h])
     }
 
+    /// The corners of the whole photo on screen, going around it, while it is cropped.
+    pub fn crop_outline(&self) -> Option<[[f32; 2]; 4]> {
+        self.crop_frame()?;
+        let (photo, placed) = (self.photo_size()?, self.placement()?);
+        let (w, h) = (photo.0 as f32, photo.1 as f32);
+        let on_screen = |at| placed.canvas_to_output(placed.canvas.photo_to_canvas(at));
+        Some([[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(on_screen))
+    }
+
     /// Which part of the crop frame is under a point in output pixels.
     pub(super) fn grip_at(&self, [x, y]: [f32; 2]) -> Option<Grip> {
         let [left, top, width, height] = self.crop_frame()?;

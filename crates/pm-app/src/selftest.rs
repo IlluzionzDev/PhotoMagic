@@ -135,7 +135,7 @@ fn slider_at(app: &mut App, slider: Slider) -> Result<(f32, f32)> {
     let (section, row) = found.context("the slider is not on show")?;
     settle(app)?;
     let top = app.ui.get_sections_y() + (section + 1) as f32 * 34.0;
-    Ok((window_width(app) - 150.0, top + row as f32 * 34.0 + 22.0))
+    Ok((window_width(app) - 150.0, top + row as f32 * 30.0 + 21.0))
 }
 
 fn window_width(app: &App) -> f32 {

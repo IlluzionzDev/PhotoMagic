@@ -185,10 +185,12 @@ component Presets inherits Rectangle {
         Rectangle { height: 1px; background: Theme.line; }
         HorizontalLayout {
             padding: 8px;
+            padding-left: 6px;
+            padding-right: 6px;
             alignment: space-between;
-            CommandButton { icon: Icons.plus; text: "New"; compact: true; command: "NewPreset"; }
-            CommandButton { icon: Icons.grid; text: "Browse"; compact: true; command: "BrowsePresets"; }
-            CommandButton { icon: Icons.import; text: "Add files…"; compact: true; command: "ImportPresets"; }
+            CommandButton { text: "New…"; compact: true; command: "NewPreset"; }
+            CommandButton { text: "Browse"; compact: true; command: "BrowsePresets"; }
+            CommandButton { text: "Add files…"; compact: true; command: "ImportPresets"; }
         }
     }
 }
@@ -292,6 +294,8 @@ component History inherits VerticalLayout {
 }
 
 export component LeftPanel inherits Rectangle {
+    // There is no other panel to be seen.
+    in property <bool> alone;
     out property <length> list-y: self.absolute-position.y + 57px + (Browse.tab == 1 ? 34px : 0px);
     background: Theme.panel;
     clip: true;
@@ -312,13 +316,14 @@ export component LeftPanel inherits Rectangle {
                 text: tab.name;
                 icon: tab.icon;
                 tip: Commands.tip(tab.command, Commands.version);
+                about: Commands.about(tab.command);
                 active: Browse.tab == index;
                 clicked => { Browse.choose-tab(index); }
             }
         }
         if Browse.tab == 0: SourceList { vertical-stretch: 1; }
         if Browse.tab == 1: Presets { vertical-stretch: 1; }
-        if Browse.tab == 2: ActionsPanel { vertical-stretch: 1; }
+        if Browse.tab == 2: ActionsPanel { vertical-stretch: 1; alone: root.alone; }
         if Browse.tab == 3: History { vertical-stretch: 1; }
     }
     Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }

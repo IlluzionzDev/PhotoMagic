@@ -255,7 +255,7 @@ impl App {
                 self.arrange();
                 let smart = self.entries.get(&changed).is_some_and(|e| e.smart);
                 if smart {
-                    self.say("The file is not there, so this is its smart preview.", false);
+                    self.say("The file is not there, so this is its smart preview", false);
                 }
             }
             self.photo_changed();

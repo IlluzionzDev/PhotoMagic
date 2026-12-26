@@ -107,14 +107,14 @@ fn thumbnails(app: &mut App, folder: &Path) -> Result<()> {
 /// Exports with models at work show how far they are, and can be stopped.
 fn exports(app: &mut App, folder: &Path) -> Result<()> {
     let out = folder.join("assisted");
+    app.model.borrow_mut().selection = [0, 3, 4, 5].into();
+    // Some of them were rejected further up, and would be left out.
+    command(app, Command::Unflag)?;
     {
         let mut model = app.model.borrow_mut();
-        model.selection = [0, 3, 4, 5].into();
-        // Some of them were rejected further up.
-        model.skip_rejected = false;
         model.export.folder = Some(out.clone());
         let clean = Settings { denoise: 50.0, ..Settings::default() };
-        let patch = Patch::copy(&clean, &[Group::Noise]);
+        let patch = Patch::copy(&clean, &[Group::Denoise]);
         let photos = model.selected();
         model.change_many(&photos, &Change::Patch { label: "Denoise".into(), patch, before: None });
         model.finish_pending();

@@ -69,8 +69,8 @@ fn shape_icon(icons: &ui::Icons<'_>, shape: &Shape) -> SharedString {
         Shape::Subject => icons.get_subject(),
         Shape::Sky => icons.get_sky(),
         Shape::People { .. } => icons.get_people(),
-        Shape::Object { .. } => icons.get_target(),
-        Shape::Depth { .. } => icons.get_blur(),
+        Shape::Object { .. } => icons.get_object(),
+        Shape::Depth { .. } => icons.get_depth(),
     }
 }
 
@@ -267,6 +267,14 @@ impl Panels {
         stage.set_cropping(frame.is_some());
         if let Some([x, y, width, height]) = frame.map(|f| f.map(|v| v / model.scale)) {
             stage.set_crop_frame(ui::Frame { x, y, width, height });
+            let (right, bottom) = (x + width, y + height);
+            let mut path = String::new();
+            for (i, at) in model.crop_outline().into_iter().flatten().enumerate() {
+                let [x, y] = at.map(|v| v / model.scale);
+                path += &format!("{} {x:.1} {y:.1} ", if i == 0 { "M" } else { "L" });
+            }
+            path += &format!("Z M {x:.1} {y:.1} H {right:.1} V {bottom:.1} H {x:.1} Z");
+            stage.set_crop_outside(path.into());
         }
         let mut lines = String::new();
         for [ax, ay, bx, by] in model.guide_lines() {
@@ -680,8 +688,13 @@ impl Panels {
                 let (title, button) = match purpose {
                     Purpose::Copy => ("Copy settings".into(), "Copy"),
                     Purpose::Sync => {
-                        let others = model.selection.len().saturating_sub(1);
-                        (format!("Sync settings to {}", flow::count(others, "other photo")), "Sync")
+                        let (others, rejected) = model.others_to_edit();
+                        let left_out = match rejected {
+                            0 => String::new(),
+                            n => format!(", without {n} rejected"),
+                        };
+                        let others = flow::count(others, "other photo");
+                        (format!("Sync settings to {others}{left_out}"), "Sync")
                     }
                     Purpose::NewPreset => ("New preset".into(), "Save"),
                 };
@@ -979,6 +992,9 @@ pub fn connect(
         let hint = |c| state.borrow().keymap.hint(c);
         Command::named(&id).map(hint).unwrap_or_default().into()
     });
+    ui.global::<ui::Commands>()
+        .on_about(|id| Command::named(&id).map(Command::about).unwrap_or_default().into());
+    on!(Commands.on_app_menu release, |m, x, y| m.open_app_menu([x, y]));
     let state = model.clone();
     ui.global::<ui::Commands>().on_keys(move |id, _| {
         let keys = |c| state.borrow().keymap.first(c);

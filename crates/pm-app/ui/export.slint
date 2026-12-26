@@ -95,6 +95,13 @@ export global Exporting {
     callback choose-logo;
     callback choose-space(int);
     callback insert-name(int);
+    // The usual ways to name files, then a pattern of one's own.
+    in property <[string]> namings;
+    in property <int> naming-at;
+    in-out property <bool> names-by-hand;
+    callback choose-naming(int);
+    // The presets have boxes to tick.
+    in-out property <bool> several;
     callback export;
     callback close;
 }
@@ -135,9 +142,26 @@ component Presets inherits VerticalLayout {
     private property <string> name;
     width: 200px;
     spacing: 6px;
-    Heading { text: "Presets"; }
-    Text {
-        text: "Click one to use it, or tick several to make all of those files at once.";
+    private property <bool> several: Exporting.several || Exporting.ticked > 0;
+    HorizontalLayout {
+        Heading { horizontal-stretch: 1; text: "Presets"; vertical-alignment: center; }
+        TextButton {
+            text: "Several";
+            name: "Use several presets at once";
+            compact: true;
+            active: root.several;
+            clicked => {
+                if (root.several) {
+                    Exporting.several = false;
+                    Exporting.untick-all();
+                } else {
+                    Exporting.several = true;
+                }
+            }
+        }
+    }
+    if root.several: Text {
+        text: "Tick everything that each photo should become.";
         color: Theme.quiet;
         font-size: Theme.small;
         wrap: word-wrap;
@@ -151,9 +175,14 @@ component Presets inherits VerticalLayout {
                 height: 28px;
                 border-radius: Theme.corner;
                 background: preset.chosen ? Theme.chosen : row.has-hover ? Theme.hover : transparent;
-                row := TouchArea { clicked => { Exporting.choose-preset(index); } }
-                Reach { in-dialog: true; x: 26px; width: parent.width - 26px; used => { Exporting.choose-preset(index); } }
-                Tick {
+                accessible-role: list-item;
+                accessible-label: preset.name;
+                function use() {
+                    if (root.several) { Exporting.tick-preset(index); } else { Exporting.choose-preset(index); }
+                }
+                row := TouchArea { clicked => { parent.use(); } }
+                Reach { in-dialog: true; used => { parent.use(); } }
+                if root.several: Tick {
                     x: 8px;
                     width: 20px;
                     text: "";
@@ -161,8 +190,8 @@ component Presets inherits VerticalLayout {
                     toggled => { Exporting.tick-preset(index); }
                 }
                 Text {
-                    x: 31px;
-                    width: parent.width - 37px;
+                    x: root.several ? 31px : 9px;
+                    width: parent.width - self.x - 6px;
                     text: preset.name;
                     color: preset.chosen ? Theme.bright : Theme.text;
                     overflow: elide;
@@ -234,6 +263,18 @@ component Form inherits VerticalLayout {
     }
     Line {
         name: "Names";
+        Choice {
+            horizontal-stretch: 1;
+            model: Exporting.namings;
+            current: Exporting.names-by-hand ? Exporting.namings.length - 1 : Exporting.naming-at;
+            chosen(index) => {
+                Exporting.names-by-hand = index == Exporting.namings.length - 1;
+                Exporting.choose-naming(index);
+            }
+        }
+    }
+    if Exporting.names-by-hand || Exporting.naming-at == Exporting.namings.length - 1: Line {
+        name: "";
         Field { horizontal-stretch: 1; text <=> Exporting.form.naming; }
         Choice {
             width: 90px;
@@ -496,7 +537,7 @@ component Kinds inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: start;
-        TextButton { text: "Use the form instead"; active: true; clicked => { Exporting.untick-all(); } }
+        TextButton { text: "Use the form instead"; active: true; clicked => { Exporting.several = false; Exporting.untick-all(); } }
     }
 }
 

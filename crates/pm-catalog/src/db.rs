@@ -12,11 +12,12 @@ use crate::Edit;
 use crate::edit::EditRecord;
 use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 use crate::library::{
-    Collection, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo, Words, Write,
+    Collection, Exported, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo, Words,
+    Write,
 };
 
 /// The layout below. Raise it, and add a step to `upgrade`, whenever it changes.
-const LAYOUT: i64 = 2;
+const LAYOUT: i64 = 3;
 
 const TABLES: &str = "
 CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL) STRICT;
@@ -64,9 +65,20 @@ CREATE TABLE looked(
 ) STRICT;
 ";
 
+/// New in the third layout: which looks were not given to a photo by itself, and
+/// which photo each exported file was made from.
+const MADE: &str = "
+ALTER TABLE photos ADD COLUMN arrived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE photos ADD COLUMN made INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE exported(
+    path TEXT PRIMARY KEY, photo INTEGER NOT NULL, look INTEGER NOT NULL,
+    naming TEXT NOT NULL, at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 /// Brings an older catalog up to date, or leaves it as it was if that fails.
 fn upgrade(connection: &Connection, from: i64) -> Result<()> {
-    let steps = [TABLES, LOOKED];
+    let steps = [TABLES, LOOKED, MADE];
     let steps = steps[from as usize..].concat();
     connection
         .execute_batch(&format!("BEGIN;{steps}PRAGMA user_version = {LAYOUT};COMMIT;"))
@@ -183,7 +195,8 @@ pub fn load(connection: &Connection) -> Result<Library> {
     each(
         connection,
         "SELECT id, file, copy, rating, flag, label, title, caption, creator, copyright,
-            copy_name, keywords, stack, place, saved, look, edited, removed FROM photos",
+            copy_name, keywords, stack, place, saved, look, edited, removed, arrived, made
+            FROM photos",
         |r| {
             let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
             let mut photo = Photo::new(PhotoId(r.get(0)?), FileId(r.get(1)?));
@@ -205,6 +218,8 @@ pub fn load(connection: &Connection) -> Result<Library> {
             photo.look = r.get::<_, i64>(15)? as u64;
             photo.edited = r.get(16)?;
             photo.removed = r.get(17)?;
+            photo.arrived = r.get::<_, i64>(18)? as u64;
+            photo.made = r.get::<_, i64>(19)? as u64;
             l.load_photo(photo);
             Ok(())
         },
@@ -234,6 +249,18 @@ pub fn load(connection: &Connection) -> Result<Library> {
         let parent = r.get::<_, Option<i64>>(1)?.map(KeywordId);
         let synonyms = r.get_ref(3)?.as_str()?.lines().map(str::to_owned).collect();
         l.keywords.insert(id, Keyword { id, parent, name: r.get(2)?, synonyms });
+        Ok(())
+    })?;
+    each(connection, "SELECT path, photo, look, naming, at FROM exported ORDER BY at", |r| {
+        let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
+        let naming = l.name(text(3)?);
+        l.load_exported(Exported {
+            path: text(0)?.into(),
+            photo: PhotoId(r.get(1)?),
+            look: r.get::<_, i64>(2)? as u64,
+            naming,
+            at: r.get(4)?,
+        });
         Ok(())
     })?;
     each(connection, "SELECT id FROM open_stacks", |r| {
@@ -319,7 +346,7 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
             run(
                 "REPLACE INTO photos VALUES(
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                    ?18)",
+                    ?18, ?19, ?20)",
                 params![
                     p.id.0,
                     p.file.0,
@@ -339,6 +366,8 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
                     p.look as i64,
                     p.edited,
                     p.removed,
+                    p.arrived as i64,
+                    p.made as i64,
                 ],
             )
         }
@@ -378,6 +407,10 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
         Write::Looked(id, content, l) => run(
             "REPLACE INTO looked VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id.0, content.0, l.version, l.sharp, l.faces, l.closed, l.look],
+        ),
+        Write::Exported(e) => run(
+            "REPLACE INTO exported VALUES(?1, ?2, ?3, ?4, ?5)",
+            params![e.path, e.photo.0, e.look as i64, e.naming, e.at],
         ),
         Write::Setting(key, value) => {
             run("REPLACE INTO settings VALUES(?1, ?2)", params![key, value])

@@ -26,7 +26,7 @@ Press {Palette} and type part of a name to find any command, workflow, slider, p
 - {SidePanels} hides the panels at the sides, {AllPanels} everything but the photo.
 - {SecondWindow} opens a second window, for another screen.
 
-{Shortcuts} lists every shortcut, and lets you change them.
+{Shortcuts} lists every shortcut, and lets you change them. The “…” at the top right has the settings, the AI models and this help.
 
 To work without a mouse, press {WalkControls}. Tab then goes from control to control, Space presses one, arrow keys change it, and Escape goes back to the photo. In a window like this one, Tab always does that.
 
@@ -50,7 +50,7 @@ Is everything too small? {LargerInterface} and {SmallerInterface} change the siz
 - Hold Shift as well to go on to the next photo, or press {AutoAdvance} to always do so.
 - {Survey} shows the selected photos side by side. {TakeOut} takes the current one out, until the best is left.
 - {Collect} puts a photo into the target collection. The menu of any collection can make it the target.
-- {FilterBar} shows the filter bar, for example for photos with four stars or more.
+- {FilterBar} shows the filter bar, for example for photos with four stars or more. “State” finds what has not been edited or exported yet, or was changed since.
 - {Stack} puts photos that belong together into a stack.
 
 {AssistCulling} looks for photos that are out of focus, where someone's eyes are closed, or that repeat a shot. It only suggests, and you decide.
@@ -84,7 +84,9 @@ A workflow does several of these in a row: edits, stars, labels, keywords and an
 
 All of this goes on in the background. {Activity} shows how far it is, and pauses or stops it. Whatever a workflow did is one step for {Undo}. Photos that you edit in the meantime are never overwritten.
 
-Rejected photos are left out of whatever takes long, unless nothing else is selected. If you quit in the middle, PhotoMagic offers to go on with the rest the next time.
+If you stop it, or quit in the middle, PhotoMagic offers to do the rest later, or to take back what was done.
+
+Rejected photos are left out of all this, unless nothing else is selected. Stars, labels, keywords and collections still go to them.
 
 ## Changing part of a photo
 
@@ -137,4 +139,4 @@ To keep edits next to the photos too, turn on XMP files in {Settings}. Other app
 - Everything is slow: close other programs that use a lot of memory.
 - PhotoMagic ended by itself: start it again, as your work is saved. It offers a report that you can pass on.
 
-“Report a Problem” in the Help menu shows what to pass on. Nothing is ever sent by itself.
+“Report a problem” in the “…” menu at the top right shows what to pass on. Nothing is ever sent by itself.

@@ -26,6 +26,8 @@ const QUIET: Duration = Duration::from_millis(1500);
 
 /// So many threads look at what could be imported.
 const READERS: usize = 4;
+/// How many each of them reads before what they found is shown.
+const AT_A_TIME: usize = 12;
 
 /// An import that is under way.
 pub(super) struct Running {
@@ -35,6 +37,15 @@ pub(super) struct Running {
     new: Vec<PhotoId>,
     /// What did not come along.
     notes: Vec<String>,
+    /// Where the user was when it began.
+    begun_at: Option<Place>,
+}
+
+type Place = (Screen, Source, Option<PhotoId>, usize);
+
+/// Where the user is, to see whether they have gone on with something else.
+fn place(model: &crate::model::Model) -> Place {
+    (model.screen, model.query.source.clone(), model.current(), model.selection.len())
 }
 
 /// What a background thread found in a folder.
@@ -182,7 +193,7 @@ impl App {
         };
         if new.is_empty() {
             if opened && photos.is_empty() && others > 0 {
-                self.say("There are only pictures and videos here, which cannot be opened.", true);
+                self.say("There are only pictures and videos here, which cannot be opened", true);
             }
             return self.describe();
         }
@@ -292,16 +303,24 @@ impl App {
             let stop = || current.load(std::sync::atomic::Ordering::Relaxed) != round;
             let done = match find_photos(&folder, &stop) {
                 Ok(Found { photos, others, paired }) => {
-                    let look = |paths: &[PathBuf]| -> Vec<Candidate> {
-                        paths.iter().map(|p| candidate(p, &known, &stop)).collect()
+                    let (known, stop) = (&known, &stop);
+                    let look = move |paths: &[PathBuf]| -> Vec<Candidate> {
+                        paths.iter().map(|p| candidate(p, known, stop)).collect()
                     };
-                    let part = photos.len().div_ceil(READERS).max(1);
-                    let found = std::thread::scope(|scope| {
-                        let parts = photos.chunks(part).map(|p| scope.spawn(move || look(p)));
-                        let parts: Vec<_> = parts.collect();
-                        parts.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
-                    });
-                    SearchDone { round, found, others, paired, problem: None }
+                    // A few at a time, so that there is something to see on a slow card.
+                    for some in photos.chunks(READERS * AT_A_TIME) {
+                        let found = std::thread::scope(|scope| {
+                            let parts =
+                                some.chunks(AT_A_TIME).map(|p| scope.spawn(move || look(p)));
+                            let parts: Vec<_> = parts.collect();
+                            parts.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
+                        });
+                        if stop() {
+                            return;
+                        }
+                        send(Message::SearchFound(round, found));
+                    }
+                    SearchDone { round, found: Vec::new(), others, paired, problem: None }
                 }
                 Err(e) => {
                     let problem = Some(format!("{e:#}"));
@@ -310,6 +329,13 @@ impl App {
             };
             send(Message::SearchDone(Box::new(done)));
         });
+    }
+
+    pub(super) fn search_found(&mut self, round: i64, found: Vec<Candidate>) {
+        let mut model = self.model.borrow_mut();
+        if model.import.round == round {
+            model.import_finds(found);
+        }
     }
 
     pub(super) fn search_done(&mut self, done: SearchDone) {
@@ -326,21 +352,25 @@ impl App {
     }
 
     pub(super) fn begin_import(&mut self, mut plan: ImportPlan) {
-        // Better now than when it is done, as nobody may be there any more by then.
-        let wants_folder =
-            plan.workflow.as_ref().is_some_and(|name| self.model.borrow().wants_folder(name));
-        if wants_folder {
-            self.choose_export_folder();
-        }
         plan.id = self.new_import();
         self.save_session();
+        let is_quiet = plan.quiet;
         self.start_import(plan);
+        if !is_quiet && let Some(running) = self.imports.last_mut() {
+            running.begun_at = Some(place(&self.model.borrow()));
+        }
     }
 
     pub(super) fn start_import(&mut self, plan: ImportPlan) {
         let total = plan.files.len();
         let (id, quiet, is_other) = (plan.id, plan.quiet, plan.lightroom.is_some());
-        let known = self.model.borrow().library.known();
+        let (known, new) = {
+            // Those that arrived before it was cut short belong to it as well.
+            let library = &self.model.borrow().library;
+            let is_here = |f: &pm_catalog::File| f.import == id;
+            let here = library.live().filter(|(p, f)| p.copy == 0 && is_here(f));
+            (library.known(), here.map(|(p, _)| p.id).collect())
+        };
         let reader = Reader { old: self.old.clone() };
         let send = self.send.clone();
         let report = move |event| send(Message::Import(id, event));
@@ -350,8 +380,9 @@ impl App {
                     job,
                     done: 0,
                     total,
-                    new: Vec::new(),
+                    new,
                     notes: Vec::new(),
+                    begun_at: None,
                 });
                 if is_other {
                     self.say("Importing from Lightroom…", false);
@@ -394,7 +425,7 @@ impl App {
                     if is_first && !plan.quiet {
                         model.library.set_setting("last_import", plan.id.to_string());
                         // Whoever went on with something else is not to be torn from it.
-                        if matches!(model.screen, Screen::Grid | Screen::Import) {
+                        if self.imports[at].begun_at.take() == Some(place(&model)) {
                             model.browse_source(Source::LastImport, None);
                         }
                     }
@@ -439,9 +470,15 @@ impl App {
                 }
                 self.model.borrow_mut().relist();
                 self.import_finished(plan, added, known, &problems, failed, cancelled);
-                // A stopped import is not what was wanted, so nothing more is done to it.
-                if let Some(name) = plan.workflow.as_ref().filter(|_| !plan.quiet && !cancelled) {
-                    self.model.borrow_mut().run_after_import(name, running.new);
+                if let Some(name) = plan.workflow.as_ref().filter(|_| !plan.quiet) {
+                    let mut model = self.model.borrow_mut();
+                    // A stopped import is not what was wanted, so nothing more is done to
+                    // it unless somebody says so.
+                    if cancelled {
+                        model.offer_after_import(name, running.new);
+                    } else {
+                        model.run_after_import(name, running.new);
+                    }
                 }
             }
         }
@@ -658,7 +695,7 @@ impl App {
         let photos: Vec<_> = targets.iter().filter_map(|id| self.notes_of(*id)).collect();
         if photos.is_empty() {
             if tell {
-                self.say("Virtual copies are only kept in the catalog.", false);
+                self.say("Virtual copies are only kept in the catalog", false);
             }
             return;
         }

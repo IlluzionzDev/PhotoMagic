@@ -23,7 +23,7 @@ use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
 use crate::model::{
-    Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish,
+    Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish, pattern,
 };
 
 /// How the current batch of exports is going. Counted in files, of which there
@@ -42,6 +42,8 @@ pub(super) struct Exports {
     reduced: usize,
     /// The user has stopped them.
     stopped: bool,
+    /// How each photo looked when it was sent off.
+    looks: HashMap<PhotoId, u64>,
     /// What to do with new files once all are there.
     to_show: Option<PathBuf>,
     to_open: Vec<(PathBuf, Vec<PathBuf>)>,
@@ -184,7 +186,8 @@ impl App {
     fn ask_about_existing(&self, batch: &mut ExportBatch) -> bool {
         let there = self.model.borrow().in_the_way(batch);
         let mut answer = Existing::Rename;
-        if there > 0 {
+        // Nobody is there to answer in a self-test.
+        if there > 0 && !self.is_tested {
             const BOTH: &str = "Keep both";
             const REPLACE: &str = "Replace";
             const CANCEL: &str = "Cancel";
@@ -193,6 +196,7 @@ impl App {
                 .set_title(format!("{} there already", files(there)))
                 .set_description(
                     "Keep both by adding a number to the new names, or replace the old files? \
+                     Files that were made from other photos are never replaced. \
                      To skip these photos, cancel and choose so under “If it exists”.",
                 )
                 .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
@@ -243,6 +247,7 @@ impl App {
         self.exports.spared.rejected += rejected;
         let batch = Arc::new(batch);
         self.exports.due.push(Due::new(batch.clone(), &photos, None));
+        self.work_changed();
         {
             let mut model = self.model.borrow_mut();
             model.close_dialog();
@@ -280,6 +285,7 @@ impl App {
         self.exports.spared.rejected += run.spared.rejected;
         self.exports.spared.edited += run.spared.edited;
         self.exports.due.push(Due::new(batch.clone(), photos, Some(run.clone())));
+        self.work_changed();
         self.model.borrow_mut().export_photos(photos, batch);
     }
 
@@ -310,6 +316,7 @@ impl App {
             .map(|(options, name)| Output { name: name.clone(), options: options.clone() })
             .collect();
         let about = model.about(photo);
+        let look = model.library.photo(photo).map_or(0, |p| p.look);
         drop(model);
         let Some(settings) = self.model.borrow_mut().settings_for(photo) else { return };
         // Only copies of the photo itself have their edit next to them.
@@ -330,6 +337,7 @@ impl App {
         let (path, smart) = (source.clone(), self.smart.clone());
         let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
         self.exports.total += outputs.len();
+        self.exports.looks.insert(photo, look);
         self.exports.began.get_or_insert_with(Instant::now);
         self.exports.several |= outputs.len() > 1;
         let exporter = self.exporter.get_or_insert_with(|| {
@@ -358,6 +366,7 @@ impl App {
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
         self.assist.export = 0.0;
+        self.work_changed();
         let photo = PhotoId(outcome.tag);
         let done = outcome.result.is_ok().then(|| self.exports.arrived(photo, &outcome.options));
         if let Some(run) = done.flatten() {
@@ -369,8 +378,13 @@ impl App {
                 self.exports.reduced += usize::from(outcome.reduced);
                 match handed {
                     Some(photo) => self.add_made(&path, &[photo], None),
-                    // So that it is not taken for a new photo in the library.
-                    None => self.model.borrow_mut().library.note_export(&path),
+                    None => {
+                        let look = self.exports.looks.get(&photo).copied().unwrap_or_default();
+                        let library = &mut self.model.borrow_mut().library;
+                        // So that it is not taken for a new photo in the library.
+                        library.note_export(&path);
+                        library.note_made(&path, photo, look, pattern(&outcome.options));
+                    }
                 }
                 match &outcome.options.afterwards {
                     Afterwards::Nothing => {}
@@ -447,6 +461,7 @@ impl App {
         if self.is_exporting() {
             return;
         }
+        self.work_changed();
         let Exports { done, failures, skipped, reduced, .. } = &self.exports;
         let (done, skipped, reduced) = (*done, *skipped, *reduced);
         let made = done - failures.len() - skipped;
@@ -482,7 +497,7 @@ impl App {
                 0 => format!("Stopped before anything was exported, {left} left"),
                 _ => format!("Stopped. {} exported, {left} left{there}", what(made)),
             };
-            let offer = Offer::ExportRest(rest);
+            let offer = Offer::DoRest(rest);
             self.ended(
                 EXPORTS,
                 Picture::Export,
@@ -507,7 +522,7 @@ impl App {
             }
             self.ended(EXPORTS, Picture::Export, "Export".into(), text, false, offer);
         }
-        if self.self_test.is_some() {
+        if self.is_tested {
             return;
         }
         let mut results = Vec::new();

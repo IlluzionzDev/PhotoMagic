@@ -423,6 +423,18 @@ impl Model {
         }
     }
 
+    /// Whether somebody has worked on this photo by itself, and not only on many of
+    /// them at once.
+    pub fn is_worked_on(&self, id: PhotoId) -> bool {
+        self.is_edited(id)
+            && self.library.photo(id).is_none_or(|p| ![p.made, p.arrived].contains(&p.look))
+    }
+
+    /// Whether it has changed since it came here.
+    pub fn is_changed(&self, id: PhotoId) -> bool {
+        self.is_edited(id) && self.library.photo(id).is_none_or(|p| p.look != p.arrived)
+    }
+
     /// Settings to render a photo with, wherever they are.
     pub fn settings_for(&mut self, id: PhotoId) -> Option<Settings> {
         self.load_document(id).then(|| self.settings_of(id))
@@ -610,7 +622,7 @@ impl Model {
     pub fn save_collection(&mut self, id: Option<CollectionId>, name: &str, kind: Kind) {
         let name = name.trim().to_owned();
         if name.is_empty() {
-            return self.say("Give it a name first.");
+            return self.say("Give it a name first");
         }
         let mut made = id;
         // Inside the set that is being shown, if it is one.
@@ -667,8 +679,18 @@ impl Model {
                 self.step("Remove from collection", |l| l.collect(id, &targets, false));
                 return self.offer_undo(format!("{count} taken out of the collection"));
             }
+            // Taking them out of here is all that was meant, and that cannot be done.
+            let name = self.source_name();
+            let text = format!("“{name}” fills itself, so nothing can be taken out of it by hand");
+            let offer = Some(super::Offer::FromLibrary(targets));
+            return self.actions.push(Action::Say { text, offer });
         }
-        self.step("Remove from library", |l| l.change_all(&targets, |p| p.removed = true));
+        self.remove_from_library(&targets);
+    }
+
+    pub fn remove_from_library(&mut self, photos: &[PhotoId]) {
+        self.step("Remove from library", |l| l.change_all(photos, |p| p.removed = true));
+        let count = crate::flow::count(photos.len(), "photo");
         self.offer_undo(format!("{count} removed from the library. The files were not touched."));
     }
 
@@ -831,7 +853,7 @@ impl Model {
     pub fn stack(&mut self) {
         let targets = self.selected();
         if targets.len() < 2 {
-            return self.say("Select the photos that belong together first.");
+            return self.say("Select the photos that belong together first");
         }
         self.step("Stack", |l| _ = l.make_stack(&targets));
     }
@@ -842,7 +864,7 @@ impl Model {
         let stacks: BTreeSet<_> =
             targets.iter().filter_map(|id| self.library.photo(*id)?.stack).collect();
         if stacks.is_empty() {
-            return self.say("This photo is not in a stack.");
+            return self.say("This photo is not in a stack");
         }
         let photos: Vec<PhotoId> = stacks.into_iter().flat_map(|s| self.library.stack(s)).collect();
         self.step("Unstack", |l| l.unstack(&photos));
@@ -850,7 +872,7 @@ impl Model {
 
     pub fn toggle_stack(&mut self) {
         let Some(stack) = self.current().and_then(|id| self.library.photo(id)?.stack) else {
-            return self.say("This photo is not in a stack.");
+            return self.say("This photo is not in a stack");
         };
         let open = !self.library.is_open(stack);
         let top = self.library.stack(stack).first().copied();
@@ -886,7 +908,7 @@ impl Model {
             }
         });
         match count {
-            0 => self.say("No photos were taken that close together."),
+            0 => self.say("No photos were taken that close together"),
             1 => self.offer_undo("1 stack made".into()),
             n => self.offer_undo(format!("{n} stacks made")),
         }
@@ -1112,6 +1134,12 @@ impl Model {
         self.dialog = None;
         let leaves_pair = self.screen == Screen::Compare || screen != Screen::Develop;
         if leaves_pair {
+            // The one on the left was the best so far, so that is what one ends with.
+            if let (Screen::Compare, Compare::Reference(best)) = (self.screen, self.compare)
+                && let Some(at) = self.photos.iter().position(|p| *p == best)
+            {
+                self.actions.push(Action::Show(at));
+            }
             self.compare = Compare::Nothing;
         }
         if std::mem::take(&mut self.survey_chose) {
@@ -1141,7 +1169,7 @@ impl Model {
         let after = Some(self.index + 1).filter(|i| *i < self.photos.len());
         let Some(next) = next.or(after).or_else(|| self.index.checked_sub(1)) else {
             self.screen = Screen::Loupe;
-            return self.say("There is only one photo here.");
+            return self.say("There is only one photo here");
         };
         if let Some(best) = self.current() {
             self.load_document(best);

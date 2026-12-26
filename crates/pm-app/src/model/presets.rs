@@ -9,7 +9,7 @@ use pm_edit::{Group, Patch, Profile, Settings, Slider, Snapshot};
 use pm_preset::Preset;
 
 use super::library::Batch;
-use super::workflows::{Deed, Last, done_text};
+use super::workflows::{Deed, Last, Spared, done_text};
 use super::{Action, Compare, Dialog, Done, ExportBatch, Model, Offer, Screen, Tool};
 use crate::commands::Command;
 
@@ -85,6 +85,14 @@ impl Change {
             Self::Export(_) => String::new(),
         }
     }
+}
+
+/// What a group of presets goes by in the window. Those that come with the app are kept
+/// with its name, so that nobody's own have the same.
+pub fn group_name(group: &str) -> String {
+    let short = group.strip_prefix("PhotoMagic ").unwrap_or(group);
+    let mut letters = short.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// A line in the list of presets.
@@ -282,7 +290,7 @@ impl Model {
             let open = searching || !self.closed_groups.contains(name);
             if group != Some(name) {
                 group = Some(name);
-                let (id, name) = (name.to_owned(), name.to_owned());
+                let (id, name) = (name.to_owned(), group_name(name));
                 rows.push(PresetRow { id, name, is_group: true, open, ..Default::default() });
             }
             if open {
@@ -437,9 +445,43 @@ impl Model {
         self.selected().into_iter().filter(|id| Some(*id) != self.current()).collect()
     }
 
+    /// Those of them that a change of settings goes to. Rejected photos are left out,
+    /// unless nothing else is selected.
+    pub fn to_edit(&self, photos: &[PhotoId]) -> Vec<PhotoId> {
+        if self.rejected_among(&self.selected()) == 0 {
+            return self.without_rejected(photos.to_vec());
+        }
+        let is_kept = |id: &PhotoId| !self.is_rejected(*id);
+        photos.iter().copied().filter(is_kept).collect()
+    }
+
+    /// The photos that changes of settings go to, and how many are left out.
+    pub fn edit_targets(&self) -> (Vec<PhotoId>, usize) {
+        self.kept_of(self.targets())
+    }
+
+    /// The same as if all selected photos were to be changed together.
+    pub fn selection_to_edit(&self) -> (Vec<PhotoId>, usize) {
+        self.kept_of(self.selected())
+    }
+
+    /// How many photos besides the current one get its settings, and how many do not as
+    /// they are rejected.
+    pub fn others_to_edit(&self) -> (usize, usize) {
+        let (kept, left_out) = self.kept_of(self.others());
+        (kept.len(), left_out)
+    }
+
+    fn kept_of(&self, all: Vec<PhotoId>) -> (Vec<PhotoId>, usize) {
+        let kept = self.to_edit(&all);
+        let left_out = all.len() - kept.len();
+        (kept, left_out)
+    }
+
     pub fn copy(&mut self, groups: &[Group]) {
         let settings = self.settings();
         self.copied = Some(Patch::copy(&settings, groups));
+        self.keep_copied();
         // Whoever chose only a few of them some time ago may not think of that now.
         if usual_groups().iter().any(|g| !groups.contains(g)) {
             let mut names: Vec<_> = groups.iter().map(|g| g.label().to_lowercase()).collect();
@@ -452,6 +494,7 @@ impl Model {
         }
         // These rarely suit another photo, so nobody should paste them unawares.
         let special = [
+            (Group::Denoise, "AI denoise", settings.denoise > 0.0),
             (Group::Masks, "masks", !settings.masks.is_empty()),
             (Group::Spots, "healing", !settings.spots.is_empty()),
             (Group::Crop, "the crop", settings.crop.is_some() || settings.turns != 0),
@@ -476,6 +519,17 @@ impl Model {
         });
     }
 
+    /// Pasting still works after a restart, and so do workflows that paste.
+    fn keep_copied(&mut self) {
+        let text = self.copied.as_ref().and_then(|c| serde_json::to_string(c).ok());
+        self.library.set_setting("copied", text.unwrap_or_default());
+    }
+
+    pub fn recall_copied(&mut self) {
+        let text = self.library.setting("copied").unwrap_or_default();
+        self.copied = serde_json::from_str(text).ok();
+    }
+
     /// With the parts that were chosen last time.
     pub(super) fn copy_again(&mut self) {
         let groups = self.copy_groups.clone();
@@ -488,7 +542,7 @@ impl Model {
 
     pub(super) fn paste(&mut self) {
         let Some(patch) = self.copied.clone() else {
-            return self.say("Copy the settings of a photo first.");
+            return self.say("Copy the settings of a photo first");
         };
         self.spread(&self.targets(), "Paste settings", patch);
     }
@@ -496,7 +550,7 @@ impl Model {
     pub(super) fn paste_previous(&mut self) {
         let previous = self.previous.filter(|id| self.library.photo(*id).is_some());
         let Some(settings) = previous.and_then(|id| self.settings_for(id)) else {
-            return self.say("There is no previous photo to copy from yet.");
+            return self.say("There is no previous photo to copy from yet");
         };
         let patch = Patch::copy(&settings, &self.copy_groups);
         self.spread(&self.targets(), "Paste from previous", patch);
@@ -522,6 +576,13 @@ impl Model {
     pub fn change_many(&mut self, targets: &[PhotoId], change: &Change) {
         self.finish_pending();
         let exports = matches!(change, Change::Export(_));
+        let all = targets.len();
+        let kept = if exports { targets.to_vec() } else { self.to_edit(targets) };
+        let spared = Spared { rejected: all - kept.len(), edited: 0 };
+        let targets = &kept[..];
+        if targets.is_empty() && all > 0 {
+            return self.say("The other photos are rejected, so they were left alone");
+        }
         if !exports {
             self.batches += 1;
             let (number, name) = (self.batches, change.name());
@@ -530,11 +591,22 @@ impl Model {
             self.last_action = Some(Last::Change(change.name(), change.clone()));
         }
         let batch = self.batches;
+        self.by_itself = (!exports && targets.len() == 1).then_some(batch);
         self.pending.extend(targets.iter().map(|id| (*id, batch, change.clone())));
-        self.work_through(40);
+        // Those that stay as they are only count while nobody can tell yet.
+        let changed = match self.work_through(40) {
+            true => targets.len(),
+            false if exports => 0,
+            false => self.log.close(batch),
+        };
         if !exports && !targets.is_empty() {
-            let text = done_text(&change.name(), targets.len());
-            self.actions.push(Action::Say { text, offer: Some(Offer::UndoBatch(batch)) });
+            let (name, left_out) = (change.name(), spared.text());
+            let offer = (changed > 0).then_some(Offer::UndoBatch(batch));
+            let text = match changed {
+                0 => format!("{name}: there is nothing to change{left_out}"),
+                n => done_text(&name, n) + &left_out,
+            };
+            self.actions.push(Action::Say { text, offer });
         }
         self.dirty = true;
     }
@@ -547,16 +619,28 @@ impl Model {
     /// Carries on with a change to many photos. Returns whether there is more.
     pub fn work_through(&mut self, most: usize) -> bool {
         for _ in 0..most {
-            let Some((id, batch, change)) = self.pending.pop_front() else { return false };
+            let Some((id, batch, change)) = self.pending.pop_front() else { break };
             self.change_one(id, batch, &change);
+        }
+        if self.pending.is_empty() && !self.unread.is_empty() {
+            let unread = std::mem::take(&mut self.unread);
+            self.actions.push(Action::Warn(match &unread[..] {
+                [only] => {
+                    format!("{} was left alone, as its edit cannot be read", self.name_of(*only))
+                }
+                all => {
+                    format!("{} photos were left alone, as their edits cannot be read", all.len())
+                }
+            }));
         }
         !self.pending.is_empty()
     }
 
     fn change_one(&mut self, id: PhotoId, batch: u64, change: &Change) {
         if !self.load_document(id) {
-            return;
+            return self.unread.push(id);
         }
+        let by_hand = self.is_worked_on(id) || self.by_itself == Some(batch);
         let Some(document) = self.documents.get_mut(&id) else { return };
         let now = document.history.now.clone();
         let (label, new) = match change {
@@ -600,6 +684,9 @@ impl Model {
             self.log.batch(batch, &change.name()).photos.push((id, at));
             self.keep_from_batches(id, &before);
             self.save(id);
+            if !by_hand {
+                self.library.note_look(id, false);
+            }
         }
     }
 
@@ -716,8 +803,7 @@ impl Model {
             return;
         }
         if purpose == Purpose::Sync && self.others().is_empty() {
-            return self
-                .say("Select several photos in the library first (Shift or Cmd and click).");
+            return self.say("Select several photos in the library first (Shift or Cmd and click)");
         }
         self.finish_drag();
         self.chosen_groups = match purpose {
@@ -755,14 +841,14 @@ impl Model {
         let Some(Dialog::Groups(purpose)) = self.dialog else { return };
         let groups = self.chosen_groups.clone();
         if groups.is_empty() {
-            return self.say("Tick at least one group of settings.");
+            return self.say("Tick at least one group of settings");
         }
         match purpose {
             Purpose::Copy => self.copy(&groups),
             Purpose::Sync => self.sync(&groups),
             Purpose::NewPreset => {
                 if name.trim().is_empty() {
-                    return self.say("Give the preset a name first.");
+                    return self.say("Give the preset a name first");
                 }
                 let steps = self.iso_steps();
                 if self.adapt_to_iso {
@@ -791,7 +877,7 @@ impl Model {
         let Some(Dialog::RenamePreset(id)) = self.dialog.clone() else { return };
         let (name, group) = (name.trim().to_owned(), group.trim().to_owned());
         if name.is_empty() {
-            return self.say("Give the preset a name first.");
+            return self.say("Give the preset a name first");
         }
         self.dialog = None;
         self.actions.push(Action::RenamePreset { id, group, name });

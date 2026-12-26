@@ -329,7 +329,11 @@ component NewMask inherits Rectangle {
         overflow: elide;
         color: root.active || touch.has-hover ? Theme.bright : Theme.text;
     }
-    touch := Touch { tip: Commands.tip(root.command, Commands.version); clicked => { Commands.run(root.command); } }
+    touch := Touch {
+        tip: Commands.tip(root.command, Commands.version);
+        about: Commands.about(root.command);
+        clicked => { Commands.run(root.command); }
+    }
     Reach { used => { Commands.run(root.command); } }
 }
 
@@ -367,8 +371,8 @@ export component MaskPanel inherits VerticalLayout {
     }
     if !root.any: NewMasks {
         NewMask { text: "Background"; icon: Icons.background; command: "BackgroundMask"; }
-        NewMask { text: "Object"; icon: Icons.target; active: Retouch.making == 9; command: "ObjectMask"; }
-        NewMask { text: "Depth"; icon: Icons.blur; command: "DepthMask"; }
+        NewMask { text: "Object"; icon: Icons.object; active: Retouch.making == 9; command: "ObjectMask"; }
+        NewMask { text: "Depth"; icon: Icons.depth; command: "DepthMask"; }
     }
     if !root.any: PanelTitle { text: "Draw or pick"; }
     if !root.any: NewMasks {

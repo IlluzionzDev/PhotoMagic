@@ -6,7 +6,7 @@ use pm_edit::Slider;
 use super::rows::Row;
 use pm_catalog::{CollectionId, Filter, Kind, Rule, Rules, Source};
 
-use super::{Dialog, Model, Screen};
+use super::{Dialog, Model, Screen, group_name};
 use crate::commands::{Command, Shortcut, match_words};
 
 /// What choosing a line in the list does.
@@ -206,7 +206,7 @@ impl Model {
             ..Item::new(ItemKind::Slider, Row::Slider(*s).full_name(), Target::Row(Row::Slider(*s)))
         });
         let presets = self.presets.entries().iter().map(|e| Item {
-            hint: e.group.clone(),
+            hint: format!("Preset, {}", group_name(&e.group)),
             words: "preset".into(),
             ..Item::new(ItemKind::Preset, &e.preset.name, Target::Preset(e.id()))
         });
@@ -521,6 +521,6 @@ impl Model {
         }
         self.dialog = None;
         self.shortcuts = ShortcutEditor::default();
-        self.forget_wish();
+        self.put_off_wish();
     }
 }

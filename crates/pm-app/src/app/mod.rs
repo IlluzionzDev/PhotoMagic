@@ -90,6 +90,8 @@ enum Message {
     FolderRead(Box<library::FolderRead>),
     /// Folders of the library that are not there.
     FoldersChecked(Vec<PathBuf>),
+    /// Some of the photos that could be imported.
+    SearchFound(i64, Vec<crate::model::Candidate>),
     SearchDone(Box<library::SearchDone>),
     Sidecars(Written),
     Problem(String),
@@ -218,6 +220,8 @@ pub struct App {
     status: Option<Status>,
     data: PathBuf,
     self_test: Option<PathBuf>,
+    /// This is a self-test, so nobody is there to answer questions.
+    is_tested: bool,
     menu: MenuBar,
     second: Option<second::Second>,
 }
@@ -430,6 +434,7 @@ impl App {
             status: None,
             data: start.data.clone(),
             self_test: start.self_test.clone(),
+            is_tested: start.self_test.is_some(),
             menu,
             second: None,
             model,
@@ -447,6 +452,10 @@ impl App {
             ui,
             ui_window,
         };
+        if app.is_tested {
+            // Pictures are taken at once.
+            app.ui.global::<ui::Theme>().set_fade(0);
+        }
         app.look_for_models();
         lap("app");
         app.start(start.path.as_deref(), &session);
@@ -493,6 +502,7 @@ impl App {
         let _ = self.act();
         self.describe();
         self.offer_left_over();
+        self.model.borrow_mut().recall_copied();
         // Not during a self-test, which measures.
         if self.self_test.is_none() {
             if path.is_none() {
@@ -681,6 +691,7 @@ impl App {
             // Nothing reached the screen while the window was hidden.
             WindowEvent::Occluded(false) => self.window.request_redraw(),
             WindowEvent::Focused(false) => self.model.borrow_mut().forget_keys(),
+            WindowEvent::ThemeChanged(_) => self.model.borrow_mut().dirty = true,
             WindowEvent::DroppedFile(path) if actions::can_import(path) => {
                 self.import(std::slice::from_ref(path));
             }
@@ -771,7 +782,15 @@ impl App {
             self.model.borrow_mut().ai.saved = self.helpers.assistant.saved.size();
             return self.sync();
         }
-        let surround = if model.light_theme { 0.62 } else { 0.115 };
+        if model.follows_system {
+            let is_light = self.window.theme() == Some(winit::window::Theme::Light);
+            if is_light != model.light_theme {
+                drop(model);
+                self.model.borrow_mut().light_theme = is_light;
+                return self.sync();
+            }
+        }
+        let surround = if model.light_theme { 0.706 } else { 0.115 };
         // The filmstrip is drawn by the engine too.
         self.strip_due |= std::mem::replace(&mut self.presenter.surround, surround) != surround;
         self.presenter.mark_changes = model.proof.marks;
@@ -1147,6 +1166,7 @@ impl App {
                 Message::FoldersChecked(missing) => {
                     self.model.borrow_mut().folders_checked(missing);
                 }
+                Message::SearchFound(round, found) => self.search_found(round, found),
                 Message::SearchDone(done) => self.search_done(*done),
                 Message::Sidecars(written) => self.sidecars_written(written),
                 Message::Problem(text) => self.say(text, true),
@@ -1175,6 +1195,7 @@ impl App {
         let sidecars_due = self.write_sidecars();
         let screen_due = self.follow_screen();
         let settle_due = self.settle_due();
+        let note_due = self.note_left_over();
         if let Some(histogram) = self.histogram.poll() {
             if self.model.borrow().screen.shows_photo() {
                 self.show_histogram(&histogram);
@@ -1212,6 +1233,7 @@ impl App {
             sidecars_due,
             screen_due,
             settle_due,
+            note_due,
             more.then_some(Duration::ZERO),
             self.list_due(),
             status_ends.map(|t| t.saturating_duration_since(Instant::now())),

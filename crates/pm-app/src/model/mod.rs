@@ -46,7 +46,7 @@ use pm_profile::ProfileLibrary;
 use serde::{Deserialize, Serialize};
 
 use crate::commands::Keymap;
-pub use ai::Ai;
+pub use ai::{Ai, Then};
 use arrange::Arrangement;
 pub use arrange::{FOOTER, FRAME, STRIP, THIN_FRAME, shape_of};
 pub use crop::{CropTool, RATIOS};
@@ -54,7 +54,7 @@ pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::{INTERFACE_SIZES, Item, ItemKind};
 use dialogs::{Palette, ShortcutEditor};
-pub use exports::{ExportBatch, ExportList, Planned};
+pub use exports::{ExportBatch, ExportList, Planned, pattern};
 pub use import::{Candidate, ImportFolder, ImportScreen, Ticks};
 use input::Carry;
 pub use input::Held;
@@ -65,7 +65,7 @@ pub use masks::{Brush, MaskTool, ShapeKind};
 pub use menus::Menu;
 pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
 use presets::{Applied, Given, Preview};
-pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
+pub use presets::{Browse, Change, Choice, PresetRow, Purpose, group_name};
 use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
 pub use sections::Section;
@@ -100,6 +100,10 @@ pub enum Action {
     /// Find the photos in a folder that could be imported.
     LookIn(PathBuf),
     StartImport(Box<ImportPlan>),
+    /// Ask where the files go that are made after the import, and start it then.
+    FolderForImport,
+    /// Ask where the photos go, and carry on with the import then.
+    PlaceForImport,
     ChooseLightroom,
     /// Ask where one of its folders is now.
     FindRoot(usize),
@@ -170,6 +174,7 @@ pub enum Action {
     StopTask(i32),
     /// The button next to it was clicked.
     TakeTaskOffer(i32),
+    UndoTask(i32),
     /// Clear what has ended out of the list.
     ForgetTasks,
     /// Stop whatever is going on in the background.
@@ -245,10 +250,16 @@ pub enum Offer {
     /// The same for a smart collection, which may not be there yet.
     GoOnWithRules(Option<CollectionId>, String, Rules),
     TryAgain(Box<Again>),
+    /// Do it to photos that it would have left out.
+    DoAnyway(Box<Again>),
+    /// Do what a model was fetched for.
+    Continue(Then),
     /// Go on with what was cut short when the app was closed.
     GoOn(Vec<Again>),
-    /// Make the files that an export was stopped before.
-    ExportRest(Vec<Again>),
+    /// Do what was stopped, such as making the files that are missing.
+    DoRest(Vec<Again>),
+    /// Take photos out of the library that cannot be taken out of what is on show.
+    FromLibrary(Vec<PhotoId>),
     /// Show the photos of an import by its number.
     ShowImport(i64),
     /// Tell what went wrong.
@@ -483,8 +494,12 @@ pub struct Model {
     pub auto_sync: bool,
     /// Changes to many photos, done a few at a time.
     pending: VecDeque<(PhotoId, u64, Change)>,
+    /// Those of them whose edits cannot be read.
+    unread: Vec<PhotoId>,
     /// The number of the last batch.
     batches: u64,
+    /// The batch that is about one photo by itself, if the last one was.
+    by_itself: Option<u64>,
     /// Batches that were undone, so that nothing more comes of them.
     pub taken_back: Vec<u64>,
     /// For each batch that is still being worked out: photos that were changed
@@ -546,6 +561,8 @@ pub struct Model {
     /// The bars along the top and bottom.
     pub bars: bool,
     pub light_theme: bool,
+    /// It is light or dark whenever the system is.
+    pub follows_system: bool,
     /// Whether there is a second window, with only the photo.
     pub second_window: bool,
 
@@ -682,7 +699,9 @@ impl Model {
             sync_groups: presets::usual_groups(),
             auto_sync: false,
             pending: VecDeque::new(),
+            unread: Vec::new(),
             batches: 0,
+            by_itself: None,
             taken_back: Vec::new(),
             changed_since: BTreeMap::new(),
             last_action: None,
@@ -721,6 +740,7 @@ impl Model {
             right_panel: true,
             bars: true,
             light_theme: false,
+            follows_system: false,
             second_window: false,
             screen: Screen::default(),
             scroll: 0.0,

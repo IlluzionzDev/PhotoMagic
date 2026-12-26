@@ -1,11 +1,11 @@
 //! The rules of smart collections.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{FolderId, KeywordId};
-use crate::library::{File, Flag, Label, Library, Photo};
+use crate::ids::{FolderId, KeywordId, PhotoId};
+use crate::library::{ExportState, File, Flag, Label, Library, Photo, state_after};
 use crate::time::{Civil, DAY, now, now_here};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +29,7 @@ pub enum Field {
     Copy,
     Sharpness,
     ClosedEyes,
+    Exported,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,9 +66,10 @@ impl Test {
 const FLAGS: [&str; 3] = ["Picked", "Unflagged", "Rejected"];
 const LABELS: [&str; 6] = ["Red", "Yellow", "Green", "Blue", "Purple", "None"];
 const YES_NO: [&str; 2] = ["Yes", "No"];
+const EXPORTED: [&str; 3] = ["Yes", "No", "Changed since"];
 
 impl Field {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Rating,
         Self::Flag,
         Self::Label,
@@ -80,6 +82,7 @@ impl Field {
         Self::Taken,
         Self::Added,
         Self::Edited,
+        Self::Exported,
         Self::Iso,
         Self::Aperture,
         Self::Focal,
@@ -108,6 +111,7 @@ impl Field {
             Self::Copy => "Virtual copy",
             Self::Sharpness => "Sharpness",
             Self::ClosedEyes => "Eyes closed",
+            Self::Exported => "Exported",
         }
     }
 
@@ -119,7 +123,7 @@ impl Field {
             }
             Self::Flag | Self::Label => &[T::Is, T::IsNot],
             Self::Taken | Self::Added => &[T::InLast, T::Is, T::AtLeast, T::AtMost],
-            Self::Edited | Self::Copy | Self::ClosedEyes => &[T::Is],
+            Self::Edited | Self::Copy | Self::ClosedEyes | Self::Exported => &[T::Is],
             _ => &[T::Contains, T::Lacks, T::Is],
         }
     }
@@ -130,6 +134,7 @@ impl Field {
             Self::Flag => &FLAGS,
             Self::Label => &LABELS,
             Self::Edited | Self::Copy | Self::ClosedEyes => &YES_NO,
+            Self::Exported => &EXPORTED,
             Self::Rating => &["0", "1", "2", "3", "4", "5"],
             _ => &[],
         }
@@ -173,6 +178,8 @@ enum Check {
     /// From the first moment up to, not including, the last.
     Between(Field, i64, i64),
     Is(Field, bool),
+    /// How photos looked when they were last exported, and what is wanted.
+    Exported(HashMap<PhotoId, u64>, usize),
 }
 
 /// The time a date covers: a day, a month or a year, depending on how much of it
@@ -215,6 +222,10 @@ impl Rule {
             }
             Field::Label => Check::Label(Label::named(&value)?, wanted),
             Field::Edited | Field::Copy | Field::ClosedEyes => Check::Is(field, value == "yes"),
+            Field::Exported => {
+                let at = EXPORTED.iter().position(|e| e.to_lowercase() == value)?;
+                Check::Exported(library.last_exports().clone(), at)
+            }
             Field::Taken | Field::Added => {
                 let (start, end) = match test {
                     Test::InLast => {
@@ -285,6 +296,11 @@ impl Check {
                 let have = if *field == Field::Added { file.added } else { file.facts.time() };
                 (*start..*end).contains(&have)
             }
+            Self::Exported(last, wanted) => match state_after(last.get(&photo.id), photo) {
+                ExportState::Never => *wanted == 1,
+                ExportState::Done => *wanted == 0,
+                ExportState::Outdated => *wanted != 1,
+            },
             Self::Is(Field::Edited, wanted) => (photo.look != 0) == *wanted,
             Self::Is(Field::ClosedEyes, wanted) => file.has_closed_eyes() == *wanted,
             Self::Is(_, wanted) => (photo.copy > 0) == *wanted,

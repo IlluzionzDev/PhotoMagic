@@ -167,6 +167,13 @@ fn menus(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().open_source_menu(&row, [150.0, 300.0]);
     look(app, folder, "m02-collection-menu")?;
     key(app, Key::Escape);
+    app.model.borrow_mut().open_add_menu([200.0, 260.0]);
+    look(app, folder, "m09-add-menu")?;
+    key(app, Key::Escape);
+    let width = app.ui.window().size().to_logical(app.ui.window().scale_factor()).width;
+    app.model.borrow_mut().open_app_menu([width - 10.0, 46.0]);
+    look(app, folder, "m10-app-menu")?;
+    key(app, Key::Escape);
     {
         let mut model = app.model.borrow_mut();
         model.pressed(200.0, 90.0);
@@ -193,6 +200,34 @@ fn menus(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::Library)?;
     choose(app, 0..8)?;
     command(app, Command::ActionPanel)
+}
+
+/// What floats, in the light colours.
+fn in_the_light(app: &mut App, folder: &Path) -> Result<()> {
+    command(app, Command::Theme)?;
+    choose(app, 0..8)?;
+    command(app, Command::ActionPanel)?;
+    rest_on(app, 170.0, app.ui.get_list_y() + 84.0)?;
+    look(app, folder, "x01-light-hint")?;
+    point_at(app, 600.0, 400.0);
+    let (left, top) = (app.ui.get_photo_x(), app.ui.get_photo_y());
+    app.model.borrow_mut().right_clicked(200.0, 90.0, [left + 200.0, top + 90.0]);
+    look(app, folder, "x02-light-menu")?;
+    key(app, Key::Escape);
+    dialog(app, folder, Command::Export, "x03-light-export")?;
+    dialog(app, folder, Command::RemoveNoise, "x04-light-noise")?;
+    dialog(app, folder, Command::NewWorkflow, "x05-light-workflow")?;
+    dialog(app, folder, Command::Palette, "x06-light-palette")?;
+    dialog(app, folder, Command::Settings, "x07-light-settings")?;
+    command(app, Command::Develop)?;
+    wait_until(app, "the photo", |app| app.photo_ready())?;
+    app.model.borrow_mut().open_sections = [Section::Curve, Section::Mixer].into();
+    look(app, folder, "x08-light-curve")?;
+    command(app, Command::Crop)?;
+    look(app, folder, "x09-light-crop")?;
+    key(app, Key::Escape);
+    command(app, Command::Library)?;
+    command(app, Command::Theme)
 }
 
 pub fn run(app: &mut App, folder: &Path) -> Result<()> {
@@ -338,6 +373,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
         }
     }
     resize(app, window.width, window.height)?;
+    in_the_light(app, folder)?;
     println!("states done");
     Ok(())
 }
