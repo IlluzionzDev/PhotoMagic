@@ -175,12 +175,19 @@ impl Panels {
             Screen::Develop => 4,
             Screen::Import => 5,
         });
+        ui.set_import_alone(model.import.alone().is_some());
         ui.set_filter_bar(model.filter_bar && model.bars && model.screen == Screen::Grid);
         ui.set_filmstrip(model.has_strip());
         ui.set_zoom_label(model.zoom_label().into());
         // Several are selected, so one name would say little.
         let named = model.screen != Screen::Import && !model.has_selection_bar();
-        let name = model.current().filter(|_| named).map(|id| model.name_of(id));
+        let name = match model.screen {
+            Screen::Import => model.import.at.and_then(|at| model.import.found.get(at)),
+            _ => None,
+        };
+        let name = name.map(|c| crate::folders::name(&c.path));
+        let name =
+            name.or_else(|| model.current().filter(|_| named).map(|id| model.name_of(id).into()));
         ui.set_photo_name(name.unwrap_or_default().into());
         ui.set_photo_place(model.place_text().into());
         ui.set_comparing(match model.compare {

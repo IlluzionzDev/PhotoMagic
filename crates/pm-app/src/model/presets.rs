@@ -442,7 +442,8 @@ impl Model {
         let exports = matches!(change, Change::Export(_));
         if !exports {
             self.batches += 1;
-            let batch = Batch { number: self.batches, ..Batch::default() };
+            let (number, name) = (self.batches, change.name());
+            let batch = Batch { number, name, ..Batch::default() };
             self.log.add(Done::Together(batch));
             self.last_action = Some(Last::Change(change.name(), change.clone()));
         }
@@ -511,7 +512,7 @@ impl Model {
         let before = std::mem::replace(&mut document.history.now, new);
         if document.history.commit(&label, "", false) {
             let at = document.history.position();
-            self.log.batch(batch).photos.push((id, at));
+            self.log.batch(batch, &change.name()).photos.push((id, at));
             self.keep_from_batches(id, &before);
             self.save(id);
         }

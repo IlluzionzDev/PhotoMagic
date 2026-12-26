@@ -389,6 +389,10 @@ pub struct Run {
     pub exports: Vec<ExportOptions>,
     /// Stars, labels and so on, which a photo gets once it has been worked on.
     pub marks: Vec<Step>,
+    /// The same, but only once all of its files are there.
+    pub seals: Vec<Step>,
+    /// The stars, flags and labels that the photos had at the start.
+    pub found: Arc<HashMap<PhotoId, (u8, Flag, Label)>>,
 }
 
 impl Run {
@@ -448,7 +452,7 @@ impl Default for WorkflowList {
                 flow(
                     "Ready to share",
                     false,
-                    &[Step::Label(Label::Green), Step::Export("Web, 2048 pixels".into())],
+                    &[Step::Export("Web, 2048 pixels".into()), Step::Label(Label::Green)],
                 ),
             ],
         }
@@ -583,7 +587,11 @@ impl Model {
             Ok(ready) => ready,
             Err(problem) => return self.actions.push(Action::Warn(problem)),
         };
-        let marks: Vec<Step> = wish.steps.iter().filter(|s| s.marks()).cloned().collect();
+        // What comes after the exports says that they are done.
+        let last = wish.steps.iter().rposition(|s| s.kind() == StepKind::Export);
+        let (before, after) = wish.steps.split_at(last.unwrap_or(wish.steps.len()));
+        let marks = |steps: &[Step]| steps.iter().filter(|s| s.marks()).cloned().collect();
+        let (marks, seals): (Vec<Step>, Vec<Step>) = (marks(before), marks(after));
         // Alone, matching has nothing to do to the photo that is matched.
         if let ([Deed::MatchLight], [], Some(id)) = (&deeds[..], &marks[..], reference) {
             photos.retain(|p| *p != id);
@@ -603,6 +611,8 @@ impl Model {
             batch: 0,
             exports,
             marks,
+            seals,
+            found: Arc::default(),
         };
         if !run.exports.is_empty() {
             // Where to is asked before anything is done.
@@ -619,8 +629,14 @@ impl Model {
     pub fn begin(&mut self, mut run: Run) -> Run {
         self.finish_pending();
         self.dirty = true;
-        if run.deeds.is_empty() {
-            if let Some(step) = self.take_notes(&run, &run.photos) {
+        if run.looks() || !run.seals.is_empty() {
+            let of = |id: &PhotoId| {
+                self.library.photo(*id).map(|p| (*id, (p.rating, p.flag, p.label)))
+            };
+            run.found = Arc::new(run.photos.iter().filter_map(of).collect());
+        }
+        if run.deeds.is_empty() && run.seals.is_empty() {
+            if let Some(step) = self.take_notes(&run.name, &run.marks, &run.photos) {
                 self.log.add(Done::Library(step));
                 if run.exports.is_empty() {
                     self.offer_undo(done_text(&run.name, run.photos.len()));
@@ -630,23 +646,45 @@ impl Model {
         }
         self.batches += 1;
         run.batch = self.batches;
-        let mut batch = Batch { number: run.batch, ..Batch::default() };
+        let name = run.name.clone();
+        let mut batch = Batch { number: run.batch, name, ..Batch::default() };
         if run.looks() {
             self.log.add(Done::Together(batch));
             self.changed_since.insert(run.batch, HashMap::new());
         } else {
-            batch.notes = self.take_notes(&run, &run.photos);
+            batch.notes = self.take_notes(&run.name, &run.marks, &run.photos);
             self.log.add(Done::Together(batch));
-            self.do_deeds(&run);
-            run.deeds.clear();
+            if !run.deeds.is_empty() {
+                self.do_deeds(&run);
+                run.deeds.clear();
+            }
         }
         run
     }
 
     /// Gives a photo its stars, labels and so on, now that it has been worked on.
     pub fn mark_worked(&mut self, run: &Run, photo: PhotoId) {
-        let Some(step) = self.take_notes(run, &[photo]) else { return };
-        match &mut self.log.batch(run.batch).notes {
+        self.mark_later(run, &run.marks, photo);
+    }
+
+    /// The same once all files that were to be made of it are there.
+    pub fn mark_exported(&mut self, run: &Run, photo: PhotoId) {
+        self.mark_later(run, &run.seals, photo);
+    }
+
+    fn mark_later(&mut self, run: &Run, steps: &[Step], photo: PhotoId) {
+        // What was given by hand in the meantime counts for more.
+        let Some(now) = self.library.photo(photo) else { return };
+        let was = run.found.get(&photo).copied().unwrap_or((now.rating, now.flag, now.label));
+        let still = |step: &&Step| match step {
+            Step::Stars(_) => now.rating == was.0,
+            Step::Flag(_) => now.flag == was.1,
+            Step::Label(_) => now.label == was.2,
+            _ => true,
+        };
+        let steps: Vec<Step> = steps.iter().filter(still).cloned().collect();
+        let Some(step) = self.take_notes(&run.name, &steps, &[photo]) else { return };
+        match &mut self.log.batch(run.batch, &run.name).notes {
             Some(notes) => notes.append(step),
             notes => *notes = Some(step),
         }
@@ -732,9 +770,14 @@ impl Model {
     }
 
     /// Rates, flags and so on, all at once.
-    fn take_notes(&mut self, run: &Run, photos: &[PhotoId]) -> Option<pm_catalog::Step> {
-        self.library.step(&run.name, |library| {
-            for step in &run.marks {
+    fn take_notes(
+        &mut self,
+        name: &str,
+        steps: &[Step],
+        photos: &[PhotoId],
+    ) -> Option<pm_catalog::Step> {
+        self.library.step(name, |library| {
+            for step in steps {
                 match step {
                     Step::Stars(stars) => library.change_all(photos, |p| p.rating = *stars),
                     Step::Flag(flag) => library.change_all(photos, |p| p.flag = *flag),
@@ -780,12 +823,13 @@ impl Model {
         }
         let before = self.changed_since.get(&batch).and_then(|photos| photos.get(&id));
         document.history.now = match before {
-            Some(before) => Patch::difference(before, base).apply(&new, 1.0),
+            // Masks that were made meanwhile join those that this has added.
+            Some(before) => Patch::difference(before, base).carry(&new, Some(before)),
             None => new,
         };
         if document.history.commit(label, "", false) {
             let at = document.history.position();
-            self.log.batch(batch).photos.push((id, at));
+            self.log.batch(batch, label).photos.push((id, at));
             self.save(id);
             self.dirty = true;
         }
@@ -804,7 +848,7 @@ impl Model {
     pub fn undo_batch(&mut self, batch: u64) {
         self.finish_pending();
         match self.log.take(batch) {
-            Some(done) => _ = self.retrace_done(done, false),
+            Some(done) => _ = self.retrace_done(done, false, false),
             None if self.log.is_undone(batch) => self.say("That was undone already."),
             None => self.say(
                 "Too much has been done since to undo this in one go. \

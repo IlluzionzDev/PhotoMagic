@@ -116,8 +116,101 @@ fn undo_goes_back_in_the_order_that_things_reached_a_photo() {
         follow(&mut m);
         seen.push(now(&m));
     }
-    let (all, by_hand, none) = ((0.5, 20.0, 0.5), (0.0, 20.0, 0.0), (0.0, 0.0, 0.0));
+    // It never takes the work on the other photos along.
+    let (all, by_hand, none) = ((0.5, 20.0, 0.5), (0.0, 20.0, 0.5), (0.0, 0.0, 0.5));
     assert_eq!(seen, [all, by_hand, none, by_hand, all]);
+    assert!(m.taken_back.is_empty(), "nothing was called off");
+}
+
+#[test]
+fn stars_given_by_hand_count_for_more_than_a_workflow() {
+    let mut m = several();
+    let steps = [Step::AutoTone, Step::Stars(3), Step::Label(Label::Green)];
+    m.workflows.workflows = vec![workflow("Look", &steps)];
+    m.run_workflow(0);
+    let [run] = &runs(&mut m)[..] else { panic!("one run") };
+    let marks = |m: &Model| -> Vec<(u8, Label)> {
+        let photos = m.photos.iter().map(|p| m.library.photo(*p).unwrap());
+        photos.map(|p| (p.rating, p.label)).collect()
+    };
+    // The first gets its stars before the workflow comes to it, the second after.
+    let rate = |m: &mut Model, at: usize| {
+        go(m, at);
+        m.selection = [at].into();
+        m.rate(5, false);
+    };
+    rate(&mut m, 0);
+    for i in 0..3 {
+        assert!(brighten(&mut m, run, i, 0.5));
+        m.mark_worked(run, m.photos[i]);
+    }
+    rate(&mut m, 1);
+    let (by_hand, done) = ((5, Label::Green), (3, Label::Green));
+    assert_eq!(marks(&m)[..3], [by_hand, by_hand, done]);
+    // Undoing it an hour later takes back what it did, and nothing else.
+    go(&mut m, 2);
+    m.show_screen(Screen::Develop);
+    m.row_type(row(Slider::Shadows), "10");
+    m.close_batch(run.batch);
+    m.actions.clear();
+    m.undo_batch(run.batch);
+    assert_eq!(marks(&m)[..3], [(5, Label::None), (5, Label::None), done]);
+    assert_eq!(edited(&m), [2]);
+    // It says so, and stays where it is.
+    let [Action::Say { text, .. }] = &m.actions[..] else { panic!("{:?}", m.actions) };
+    assert_eq!(text, "Undone: Look, 2 photos. 1 kept, as it was edited since");
+}
+
+#[test]
+fn what_comes_after_an_export_waits_for_the_files() {
+    let mut m = several();
+    let web = Step::Export("Web, 2048 pixels".into());
+    let steps = [Step::Stars(2), web, Step::Label(Label::Green)];
+    m.workflows.workflows = vec![workflow("Share", &steps)];
+    m.run_workflow(0);
+    let [run] = &runs(&mut m)[..] else { panic!("one run") };
+    let run = m.begin(run.clone());
+    let marks = |m: &Model, i: usize| {
+        let photo = m.library.photo(m.photos[i]).unwrap();
+        (photo.rating, photo.label)
+    };
+    assert!((0..5).all(|i| marks(&m, i) == (2, Label::None)));
+    m.mark_exported(&run, m.photos[3]);
+    assert_eq!((marks(&m, 3), marks(&m, 2)), ((2, Label::Green), (2, Label::None)));
+    press(&mut m, "Cmd+Z");
+    assert!((0..5).all(|i| marks(&m, i) == (0, Label::None)), "all of it is one step");
+}
+
+#[test]
+fn a_mask_made_by_hand_joins_the_one_that_was_being_worked_out() {
+    let mut m = several();
+    let mask = |name: &str, shape: Shape| Mask {
+        name: name.into(),
+        parts: vec![shape.into()],
+        ..Mask::default()
+    };
+    press(&mut m, "Cmd+U");
+    let [run] = &runs(&mut m)[..] else { panic!("one run") };
+    go(&mut m, 0);
+    let own = mask("Own", Shape::Linear { from: [0.0, 0.0], to: [0.0, 0.5] });
+    m.edit("Own", "added", |s| s.masks.push(own.clone()));
+    let id = m.photos[0];
+    let base = m.settings_of(id);
+    let mut new = base.clone();
+    let sky = mask("Deeper sky", Shape::Sky);
+    new.masks.push(sky.clone());
+    assert!(m.worked_out(run.batch, &run.name, id, &base, new));
+    assert_eq!(of(&m, 0).masks, [own.clone(), sky]);
+    // Copied to the others, moved, and copied again, it is still one mask.
+    m.copy(&[Group::Masks]);
+    press(&mut m, "Cmd+A");
+    press(&mut m, "Cmd+Shift+V");
+    m.edit("Own", "", |s| s.masks[0].parts[0].inverted = true);
+    m.copy(&[Group::Masks]);
+    press(&mut m, "Cmd+Shift+V");
+    m.work_through(100);
+    assert!(of(&m, 0).masks[0].parts[0].inverted);
+    assert!((1..5).all(|i| of(&m, i).masks == of(&m, 0).masks), "{:?}", of(&m, 1).masks);
 }
 
 #[test]

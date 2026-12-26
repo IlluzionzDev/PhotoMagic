@@ -394,7 +394,17 @@ impl Tools {
         };
         let Some((id, look)) = job.photo else {
             let (picture, turns) = camera_preview(&job.path)?;
-            send(&picture, turns, Some(0));
+            // Shown by itself, it is for judging whether it is sharp. The small one
+            // is there at once and stands in for the large one.
+            let is_enough = picture.width.max(picture.height) >= job.side;
+            send(&picture, turns, (is_enough || job.side <= LARGE).then_some(0));
+            if !is_enough && job.side > LARGE {
+                let file = PhotoFile::open(&job.path)?;
+                let large = file.largest_preview()?.context("there is no picture inside")?;
+                let pixels = large.rgb.as_chunks::<3>().0.iter();
+                let rgba = pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+                send(&Preview { width: large.width, height: large.height, rgba }, turns, Some(0));
+            }
             return Ok(());
         };
         let known = self.cache.small(id);

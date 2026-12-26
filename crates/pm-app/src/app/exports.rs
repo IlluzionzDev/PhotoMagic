@@ -1,5 +1,6 @@
 //! Exports photos in the background, and says how that went.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,7 +22,7 @@ use super::{App, Message, Status};
 use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
-use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report};
+use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report, Run};
 
 /// How the current batch of exports is going. Counted in files, of which there
 /// can be several from each photo.
@@ -42,6 +43,39 @@ pub(super) struct Exports {
     /// When the first of them was begun, put off by however long they waited.
     began: Option<Instant>,
     paused: Option<Instant>,
+    /// Photos to mark once their files are there.
+    sealing: Vec<Sealing>,
+}
+
+/// What is still to come of an export that a workflow asked for.
+struct Sealing {
+    run: Arc<Run>,
+    batch: Arc<ExportBatch>,
+    /// How many files each photo still waits for. One that failed is not here.
+    left: HashMap<PhotoId, usize>,
+}
+
+impl Exports {
+    /// It was undone, so nothing more is to come of it.
+    pub fn forget_run(&mut self, batch: u64) {
+        self.sealing.retain(|s| s.run.batch != batch);
+    }
+
+    /// A file is there, or cannot be made. Returns the photo's workflow once that
+    /// was the last of its files.
+    fn seal(&mut self, photo: PhotoId, outcome: &Outcome) -> Option<Arc<Run>> {
+        let is_from = |s: &&mut Sealing| {
+            s.batch.outputs.iter().any(|o| Arc::ptr_eq(o, &outcome.options))
+        };
+        let sealing = self.sealing.iter_mut().find(is_from)?;
+        let left = sealing.left.get_mut(&photo)?;
+        *left -= 1;
+        let is_done = *left == 0 && outcome.result.is_ok();
+        if *left == 0 || outcome.result.is_err() {
+            sealing.left.remove(&photo);
+        }
+        is_done.then(|| sealing.run.clone())
+    }
 }
 
 fn photos(n: usize) -> String {
@@ -178,8 +212,17 @@ impl App {
         self.ask_about_existing(&mut batch).then(|| Arc::new(batch))
     }
 
-    pub(super) fn export_planned(&mut self, photos: &[PhotoId], batch: Arc<ExportBatch>) {
+    pub(super) fn export_planned(
+        &mut self,
+        photos: &[PhotoId],
+        batch: Arc<ExportBatch>,
+        run: &Arc<Run>,
+    ) {
         self.start_batch();
+        if !run.seals.is_empty() {
+            let left = photos.iter().map(|id| (*id, batch.outputs.len())).collect();
+            self.exports.sealing.push(Sealing { run: run.clone(), batch: batch.clone(), left });
+        }
         self.model.borrow_mut().export_photos(photos, batch);
     }
 
@@ -250,13 +293,18 @@ impl App {
                 assistant.complete(develop, &content.0, raw, photo, &wanted, &report)
             }) as Complete
         });
-        let job = Job { source, read, complete, settings, about, sidecar, outputs };
+        let tag = photo.0;
+        let job = Job { tag, source, read, complete, settings, about, sidecar, outputs };
         if first { exporter.add_first(job) } else { exporter.add(job) }
     }
 
     pub(super) fn exported(&mut self, outcome: Outcome) {
         self.exports.done += 1;
         self.assist.export = 0.0;
+        let photo = PhotoId(outcome.tag);
+        if let Some(run) = self.exports.seal(photo, &outcome) {
+            self.model.borrow_mut().mark_exported(&run, photo);
+        }
         let handed = self.handed(&outcome.options);
         match outcome.result {
             Ok(Made::File(path)) => {

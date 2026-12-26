@@ -353,7 +353,9 @@ impl Model {
                 let unit = self.lay().map(|l| l.unit());
                 let path = unit.map_or(path.clone(), |unit| path.simplified(unit, size * 0.08));
                 let Healing { kind, feather, opacity, darken, .. } = self.healing;
-                let spot = Spot { kind, path, size, feather, opacity, darken, ..Spot::default() };
+                let id = pm_edit::new_id();
+                let offset = Spot::default().offset;
+                let spot = Spot { id, kind, path, size, feather, opacity, offset, darken };
                 if spot.has_source() {
                     self.actions.push(Action::AddSpot(Box::new(spot)));
                 } else {

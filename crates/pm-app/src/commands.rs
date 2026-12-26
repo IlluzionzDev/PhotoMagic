@@ -271,6 +271,8 @@ impl Command {
         self.menu() == "Rate" && self != Self::AutoAdvance
     }
 
+    /// Beside those that move about among the photos to import. The other screens
+    /// are a way out, and what was ticked stays.
     pub fn works_while_importing(self) -> bool {
         matches!(
             self,
@@ -280,6 +282,9 @@ impl Command {
                 | Self::Activity
                 | Self::Theme
                 | Self::Library
+                | Self::CompareTwo
+                | Self::Survey
+                | Self::Develop
                 | Self::OpenFolder
                 | Self::Import
                 | Self::Help

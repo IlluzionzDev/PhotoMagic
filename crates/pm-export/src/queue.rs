@@ -26,6 +26,8 @@ pub struct Output {
 pub type Complete = Box<dyn FnOnce(&Develop, &RawPhoto, Photo) -> Result<Photo> + Send>;
 
 pub struct Job {
+    /// Comes back with every file that was made of it.
+    pub tag: i64,
     pub source: PathBuf,
     /// Reads the photo when its turn comes.
     pub read: Box<dyn FnOnce() -> Result<RawPhoto> + Send>,
@@ -39,6 +41,7 @@ pub struct Job {
 
 /// What came of one file.
 pub struct Outcome {
+    pub tag: i64,
     pub source: PathBuf,
     pub options: Arc<ExportOptions>,
     pub result: Result<Made>,
@@ -125,6 +128,7 @@ pub struct Exporter {
 
 /// A photo on its way from its file to being drawn.
 struct Opened {
+    tag: i64,
     source: PathBuf,
     /// `None` if none of its files is drawn.
     raw: Result<Option<RawPhoto>>,
@@ -142,6 +146,7 @@ const KEPT_FOR: Duration = Duration::from_secs(2);
 
 /// A photo on its way from drawing to its file.
 struct Drawn {
+    tag: i64,
     source: PathBuf,
     info: Arc<PhotoInfo>,
     about: Arc<About>,
@@ -277,15 +282,15 @@ impl Drop for Exporter {
 
 /// Reads a photo, if any of its files is drawn.
 fn read(job: Job, round: u64, pool: &Pool) -> Opened {
-    let Job { source, read, complete, settings, about, sidecar, outputs } = job;
+    let Job { tag, source, read, complete, settings, about, sidecar, outputs } = job;
     let drawn = outputs.iter().any(|o| o.options.format.is_drawn());
     let raw = if drawn { pool.run(|| read().map(Some)) } else { Ok(None) };
-    Opened { source, raw, complete, settings, about, sidecar, outputs, round }
+    Opened { tag, source, raw, complete, settings, about, sidecar, outputs, round }
 }
 
 /// Draws every file that is wanted of a photo. False once nobody is listening.
 fn draw_all(renderer: &StillRenderer, job: Opened, pool: &Pool, send: &SyncSender<Drawn>) -> bool {
-    let Opened { source, raw, complete, settings, about, sidecar, outputs, .. } = job;
+    let Opened { tag, source, raw, complete, settings, about, sidecar, outputs, .. } = job;
     let about = Arc::new(about);
     let (mut info, mut reduced) = (Arc::new(PhotoInfo::default()), false);
     let photo = raw.and_then(|raw| {
@@ -312,6 +317,7 @@ fn draw_all(renderer: &StillRenderer, job: Opened, pool: &Pool, send: &SyncSende
             Err(e) => Err(anyhow!("{e:#}")),
         };
         let drawn = Drawn {
+            tag,
             source: source.clone(),
             info: info.clone(),
             about: about.clone(),
@@ -332,7 +338,7 @@ fn draw_all(renderer: &StillRenderer, job: Opened, pool: &Pool, send: &SyncSende
 
 fn write_all(receive: &Receiver<Drawn>, pool: &Pool, done: &dyn Fn(Outcome)) {
     for drawn in receive {
-        let Drawn { source, info, about, sidecar, output, pixels, reduced } = drawn;
+        let Drawn { tag, source, info, about, sidecar, output, pixels, reduced } = drawn;
         let Output { name, options } = output;
         let result = pool.run(|| match pixels? {
             None => copy(&source, &name, sidecar.as_ref(), &options),
@@ -342,6 +348,6 @@ fn write_all(receive: &Receiver<Drawn>, pool: &Pool, done: &dyn Fn(Outcome)) {
             }
         });
         release_freed_memory();
-        done(Outcome { source, options, result, reduced });
+        done(Outcome { tag, source, options, result, reduced });
     }
 }

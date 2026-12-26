@@ -274,26 +274,46 @@ pub enum Write {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     pub label: String,
-    /// The rows as they were, in the order they were changed.
+    /// What was changed, in that order.
     rows: Vec<Row>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    /// `None` means it was not there.
-    Photo(PhotoId, Option<Box<Photo>>),
+    /// How it was, or `None` if it was not there, and what it became.
+    Photo(PhotoId, Option<Box<Photo>>, Box<Photo>),
+    /// The photos that were put into a collection, and those that were taken out.
+    Items(CollectionId, Vec<PhotoId>, Vec<PhotoId>),
+    /// How these were, or `None` if they were not there.
     Collection(CollectionId, Option<Box<Collection>>),
     Keyword(KeywordId, Option<Box<Keyword>>),
     Stack(StackId, bool),
 }
 
 impl Step {
-    /// The photos it changed.
+    /// The photos it changed. Some may come more than once.
     pub fn photos(&self) -> impl Iterator<Item = PhotoId> + '_ {
-        self.rows.iter().filter_map(|row| match row {
-            Row::Photo(id, _) => Some(*id),
-            _ => None,
+        self.rows.iter().flat_map(|row| {
+            let (one, new, gone): (_, &[_], &[_]) = match row {
+                Row::Photo(id, ..) => (Some(*id), &[], &[]),
+                Row::Items(_, new, gone) => (None, new, gone),
+                _ => (None, &[], &[]),
+            };
+            one.into_iter().chain(new.iter().chain(gone).copied())
         })
+    }
+
+    /// Forgets what it did to these photos, so that they stay as they are.
+    pub fn leave_out(&mut self, photos: &HashSet<PhotoId>) {
+        self.rows.retain_mut(|row| match row {
+            Row::Photo(id, ..) => !photos.contains(id),
+            Row::Items(_, new, gone) => {
+                new.retain(|id| !photos.contains(id));
+                gone.retain(|id| !photos.contains(id));
+                !(new.is_empty() && gone.is_empty())
+            }
+            _ => true,
+        });
     }
 
     /// Makes one step of this and what was done after it.
@@ -589,25 +609,24 @@ impl Library {
         (!rows.is_empty()).then(|| Step { label: label.into(), rows })
     }
 
-    /// Puts back the rows of a step, and returns the step that does it again.
+    /// Takes a step back, and returns the one that does it again. Whatever has
+    /// been changed since by something else stays as it is.
     pub fn swap(&mut self, step: Step) -> Step {
         let Step { label, rows } = step;
         self.recording = Some(Vec::new());
         for row in rows.into_iter().rev() {
             match row {
-                Row::Photo(_, Some(photo)) => {
-                    // Its settings have a history of their own.
-                    let now = self.photos.get(&photo.id);
-                    let (saved, look, edited) = now
-                        .map_or((photo.saved, photo.look, photo.edited), |n| {
-                            (n.saved, n.look, n.edited)
-                        });
-                    self.put_photo(Photo { saved, look, edited, ..*photo });
+                Row::Photo(id, Some(old), new) => self.change(id, |p| p.take_back(&old, &new)),
+                Row::Photo(id, None, _) => self.change(id, |p| p.removed = true),
+                Row::Items(id, new, gone) => {
+                    self.collect(id, &new, false);
+                    self.collect(id, &gone, true);
                 }
-                Row::Photo(id, None) => self.change(id, |p| p.removed = true),
                 Row::Collection(_, Some(collection)) => self.put_collection(*collection),
                 Row::Collection(id, None) => self.drop_collection(id),
                 Row::Keyword(_, Some(keyword)) => self.put_keyword(*keyword),
+                // Other photos may have been given it since.
+                Row::Keyword(id, None) if !self.having(id).is_empty() => {}
                 Row::Keyword(id, None) => self.drop_keyword(id),
                 Row::Stack(id, open) => self.open_stack(id, open),
             }
@@ -626,7 +645,9 @@ impl Library {
 
     fn put_photo(&mut self, photo: Photo) {
         let id = photo.id;
-        self.record(|l| Row::Photo(id, l.photos.get(&id).cloned().map(Box::new)));
+        // Without what it can be found by, as that follows from the rest.
+        let bare = |p: &Photo| Box::new(Photo { text: "".into(), ..p.clone() });
+        self.record(|l| Row::Photo(id, l.photos.get(&id).map(bare), bare(&photo)));
         self.writes.push(Write::Photo(Box::new(photo.clone())));
         let file = photo.file;
         if self.photos.insert(id, photo).is_none() {
@@ -666,8 +687,10 @@ impl Library {
                     (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
                 }
         });
-        self.record(|l| Row::Collection(id, l.collections.get(&id).cloned().map(Box::new)));
-        if !same {
+        if same {
+            self.record(|_| Row::Items(id, new.clone(), gone.clone()));
+        } else {
+            self.record(|l| Row::Collection(id, l.collections.get(&id).cloned().map(Box::new)));
             // Without the photos, which are written separately.
             let kind = match &collection.kind {
                 Kind::Manual(_) => Kind::Manual(BTreeSet::new()),
@@ -720,6 +743,37 @@ impl Library {
                 self.open_stacks.remove(&stack);
             }
         }
+    }
+}
+
+impl Photo {
+    /// Undoes what turned `old` into `new`, as far as that is still how it is.
+    /// Its settings have a history of their own.
+    fn take_back(&mut self, old: &Self, new: &Self) {
+        fn put<T: PartialEq + Clone>(now: &mut T, old: &T, new: &T) {
+            if old != new && now == new {
+                *now = old.clone();
+            }
+        }
+        put(&mut self.rating, &old.rating, &new.rating);
+        put(&mut self.flag, &old.flag, &new.flag);
+        put(&mut self.label, &old.label, &new.label);
+        put(&mut self.copy, &old.copy, &new.copy);
+        put(&mut self.removed, &old.removed, &new.removed);
+        let (now, was, became) = (&mut self.words, &old.words, &new.words);
+        put(&mut now.title, &was.title, &became.title);
+        put(&mut now.caption, &was.caption, &became.caption);
+        put(&mut now.creator, &was.creator, &became.creator);
+        put(&mut now.copyright, &was.copyright, &became.copyright);
+        put(&mut now.copy_name, &was.copy_name, &became.copy_name);
+        let mut place = (self.stack, self.place);
+        put(&mut place, &(old.stack, old.place), &(new.stack, new.place));
+        (self.stack, self.place) = place;
+        self.keywords.retain(|k| old.keywords.contains(k) || !new.keywords.contains(k));
+        let gone = old.keywords.iter().filter(|k| !new.keywords.contains(k));
+        self.keywords.extend(gone);
+        self.keywords.sort_unstable();
+        self.keywords.dedup();
     }
 }
 

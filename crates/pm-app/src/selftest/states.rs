@@ -198,6 +198,10 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     wait_until(app, "looking for photos", |app| !app.model.borrow().import.looking)?;
     app.model.borrow_mut().import.ticked = (0..9).collect();
     look(app, folder, "s14-import")?;
+    app.model.borrow_mut().import.at = Some(6);
+    key(app, Key::Space);
+    look(app, folder, "s15-import-one")?;
+    key(app, Key::Escape);
     command(app, Command::Library)?;
 
     trust(app, folder)?;

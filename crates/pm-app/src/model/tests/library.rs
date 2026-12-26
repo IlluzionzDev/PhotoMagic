@@ -438,3 +438,47 @@ fn a_message_offers_to_undo_only_what_it_is_about() {
     m.undo();
     assert!(!m.library.is_in(best, m.photos[0]));
 }
+
+#[test]
+fn a_photo_being_edited_does_not_drop_out_of_a_filtered_list() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.change_filter(|f| f.edited = Some(false));
+    follow(&mut m);
+    go(&mut m, 2);
+    m.show_screen(Screen::Develop);
+    m.row_type(row(Slider::Exposure), "1");
+    m.refresh();
+    follow(&mut m);
+    assert_eq!((listed(&m), m.index), ("a b c d e".into(), 2), "it no longer passes");
+    m.row_type(row(Slider::Contrast), "10");
+    m.refresh();
+    assert_eq!((listed(&m), m.index), ("a b c d e".into(), 2));
+    // Once it is left, it goes.
+    press(&mut m, "Right");
+    follow(&mut m);
+    m.refresh();
+    follow(&mut m);
+    assert_eq!((listed(&m), m.index), ("a b d e".into(), 2));
+    // A flag is given to be done with a photo, so that takes it away at once.
+    m.change_filter(|f| *f = Filter { flags: [Flag::None].into(), ..Filter::default() });
+    follow(&mut m);
+    m.flag(Flag::Picked, false);
+    m.refresh();
+    follow(&mut m);
+    assert!(!listed(&m).contains('d'), "{}", listed(&m));
+}
+
+#[test]
+fn a_selection_grows_from_its_middle_at_either_end() {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.selection = [1, 2, 3].into();
+    go(&mut m, 2);
+    m.selection = [1, 2, 3].into();
+    m.hold(Held { shift: true, ..Held::default() });
+    press(&mut m, "Right");
+    assert_eq!(m.selection, [1, 2, 3, 4].into());
+    press(&mut m, "Left");
+    assert_eq!(m.selection, [0, 1, 2, 3, 4].into());
+}

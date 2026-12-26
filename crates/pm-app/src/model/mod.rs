@@ -359,6 +359,11 @@ pub struct Model {
     pub filter_on: bool,
     /// The state of the library when it was last listed.
     listed: u64,
+    /// The current photo may drop out of the list if a filter says so.
+    may_leave: bool,
+    /// A photo that no longer passes the filter, and stays for as long as it is
+    /// the current one.
+    staying: Option<PhotoId>,
     pub index: usize,
     /// The photo shown before this one.
     previous: Option<PhotoId>,
@@ -573,6 +578,8 @@ impl Model {
             query: Query { subfolders: true, ..Query::default() },
             filter_on: true,
             listed: 0,
+            may_leave: false,
+            staying: None,
             locked: HashMap::new(),
             start_looks: RefCell::default(),
             log: Log::default(),
@@ -712,6 +719,11 @@ impl Model {
         if before != self.current() {
             self.previous = before;
         }
+        let current = self.current();
+        if self.staying.take_if(|id| Some(*id) != current).is_some() {
+            // It goes with the next look at the list.
+            self.listed = u64::MAX;
+        }
         if !self.selection.contains(&self.index) {
             self.selection = [self.index].into();
         }
@@ -800,6 +812,7 @@ impl Model {
         let Some(history) = self.document().map(|d| &mut d.history) else { return };
         let before = history.steps()[history.position()].settings.clone();
         let steps = history.position();
+        history.now.keep_identities(&before);
         if history.commit(label, detail, merge) {
             // A nudge that joined the step before it undoes along with that.
             if history.position() != steps {

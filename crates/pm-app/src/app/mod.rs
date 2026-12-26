@@ -994,7 +994,10 @@ impl App {
         }
         match model.screen {
             Screen::Grid | Screen::Import => {
-                self.draw_grid(encoder, model);
+                match model.import.alone().filter(|_| model.screen == Screen::Import) {
+                    Some(at) => self.draw_alone(encoder, model, at),
+                    None => self.draw_grid(encoder, model),
+                }
                 return false;
             }
             Screen::Survey => {

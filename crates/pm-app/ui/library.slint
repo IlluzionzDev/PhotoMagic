@@ -836,6 +836,16 @@ export component ImportPanel inherits VerticalLayout {
                     clicked => { Importing.tick(2); }
                 }
             }
+            if Importing.summary != "": HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                Text {
+                    text: "Click a photo to tick it. Double-click it to see it large.";
+                    color: Theme.hint;
+                    font-size: Theme.small;
+                    wrap: word-wrap;
+                }
+            }
             Rectangle { height: 1px; background: Theme.line; }
             Tabs {
                 names: ["Copy", "Move", "Add"];

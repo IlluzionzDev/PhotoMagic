@@ -11,6 +11,9 @@ use crate::model::{FOOTER, FRAME, Model, STRIP, Screen, THIN_FRAME};
 /// The sides of the squares that pictures in the survey are kept in.
 const SURVEY_SIDE: u32 = 1024;
 
+/// The same for a photo to import that is shown by itself.
+const ALONE_SIDE: u32 = 2048;
+
 /// More histograms than this are not kept.
 const MOST_HISTOGRAMS: usize = 3000;
 
@@ -165,7 +168,8 @@ impl App {
                 let (key, mark) = if importing {
                     // Ticked photos stand out, and the others fade.
                     let on = model.import.ticked.contains(&i);
-                    let mark = Mark { tick: Some(on), faded: !on, ..Mark::default() };
+                    let current = model.import.at == Some(i);
+                    let mark = Mark { tick: Some(on), faded: !on, current, ..Mark::default() };
                     (model.import.key(i), mark)
                 } else {
                     (model.photos[i].0, mark_of(model, i))
@@ -185,10 +189,50 @@ impl App {
         }
     }
 
+    /// One of the photos to import, as large as there is room. Those next to it
+    /// are made ready.
+    pub(super) fn draw_alone(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        at: usize,
+    ) {
+        if !self.thumbs.survey.as_ref().is_some_and(|g| g.side() == ALONE_SIDE) {
+            self.thumbs.survey = None;
+            self.thumbs.ask_again();
+            self.thumbs.survey = Some(ThumbnailGrid::new(&self.gpu, self.display, ALONE_SIDE, 4));
+        }
+        let import = &model.import;
+        let near = [Some(at), at.checked_add(1), at.checked_sub(1)].into_iter().flatten();
+        let near: Vec<usize> = near.filter(|i| *i < import.found.len()).collect();
+        let keys: Vec<_> = near.iter().map(|i| (import.key(*i), 0, ALONE_SIDE)).collect();
+        if keys != self.thumbs.requested {
+            let grid = self.thumbs.survey.as_ref();
+            let missing = near.iter().filter(|i| grid.is_some_and(|g| !g.has(import.key(**i), 0)));
+            let jobs = missing.map(|i| ThumbJob {
+                key: import.key(*i),
+                side: ALONE_SIDE,
+                path: import.found[*i].path.clone(),
+                photo: None,
+            });
+            self.loader.thumbnails(jobs.collect());
+            self.thumbs.requested = keys;
+        }
+        let gap = 16.0 * model.scale;
+        let rect = [gap, gap, model.area.0 - 2.0 * gap, model.area.1 - 2.0 * gap];
+        let mark = Mark { tick: Some(import.ticked.contains(&at)), ..Mark::default() };
+        let tile = Tile { key: import.key(at), rect, frame: 0.0, footer: 0.0, mark };
+        if let Some(grid) = &mut self.thumbs.survey {
+            (grid.scale, grid.surround) = (model.scale * 1.2, self.presenter.surround);
+            self.blank_cells = grid.render(encoder, &[tile], &self.photo_target);
+        }
+    }
+
     pub(super) fn draw_survey(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
         let rects = model.survey_rects();
         let needed = (rects.len() as u32).next_multiple_of(4);
-        if !self.thumbs.survey.as_ref().is_some_and(|g| g.capacity() >= needed) {
+        let suits = |g: &ThumbnailGrid| g.side() == SURVEY_SIDE && g.capacity() >= needed;
+        if !self.thumbs.survey.as_ref().is_some_and(suits) {
             self.thumbs.survey = None;
             self.thumbs.ask_again();
             let survey = ThumbnailGrid::new(&self.gpu, self.display, SURVEY_SIDE, needed);

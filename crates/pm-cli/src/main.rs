@@ -456,6 +456,7 @@ fn export_all(args: &[String]) -> Result<()> {
             let (assistant, settings) = (assistant.clone(), edit.settings.clone());
             let content = ContentId::of(photo)?.0;
             exporter.add(Job {
+                tag: 0,
                 source: photo.clone(),
                 read: Box::new(move || PhotoFile::open(&path)?.decode()),
                 complete: Some(Box::new(move |develop, raw, loaded| {

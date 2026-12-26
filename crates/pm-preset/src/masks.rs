@@ -196,6 +196,7 @@ fn mask(correction: &Data, missing: &mut Vec<String>) -> Result<Mask, &'static s
     }
     let name = correction.get("CorrectionName").and_then(Data::text).unwrap_or_default();
     Ok(Mask {
+        id: 0,
         name: name.trim().to_owned(),
         on: flag(correction, "CorrectionActive") != Some(false),
         inverted: false,

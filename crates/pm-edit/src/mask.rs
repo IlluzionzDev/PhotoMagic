@@ -286,6 +286,10 @@ impl From<Shape> for Part {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Mask {
+    /// The same for copies of it on other photos, however either is changed
+    /// afterwards. 0 if it was never given one.
+    #[serde(skip_serializing_if = "crate::identity::is_none")]
+    pub id: u64,
     pub name: String,
     pub on: bool,
     /// Covers everything that it otherwise would not.
@@ -299,6 +303,7 @@ pub struct Mask {
 impl Default for Mask {
     fn default() -> Self {
         Self {
+            id: 0,
             name: String::new(),
             on: true,
             inverted: false,

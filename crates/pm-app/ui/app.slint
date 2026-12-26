@@ -516,6 +516,8 @@ export component App inherits Window {
     in property <bool> can-edit;
     // Grid, one photo, compare, survey, develop or import.
     in property <int> screen;
+    // Importing, with one photo by itself.
+    in property <bool> import-alone;
     in property <bool> filter-bar;
     in property <bool> filmstrip;
     // Before, or before and after side by side.
@@ -583,8 +585,8 @@ export component App inherits Window {
                     width: self.preferred-width;
                     height: 26px;
                     spacing: 2px;
-                    ScreenButton { text: "Grid"; icon: Icons.grid; active: root.screen == 0; command: "Library"; }
-                    ScreenButton { text: "Photo"; icon: Icons.photo; active: root.screen == 1; command: "Loupe"; }
+                    ScreenButton { text: "Grid"; icon: Icons.grid; active: root.screen == 0 || (root.screen == 5 && !root.import-alone); command: "Library"; }
+                    ScreenButton { text: "Photo"; icon: Icons.photo; active: root.screen == 1 || (root.screen == 5 && root.import-alone); command: "Loupe"; }
                     ScreenButton { text: "Compare"; icon: Icons.compare; active: root.screen == 2; command: "CompareTwo"; }
                     ScreenButton { text: "Survey"; icon: Icons.survey; active: root.screen == 3; command: "Survey"; }
                     Rectangle { width: 4px; }
@@ -755,8 +757,8 @@ export component App inherits Window {
                         active: root.filter-bar;
                         command: "FilterBar";
                     }
-                    if root.screen == 0 || root.screen == 5: Icon { y: 5px; path: Icons.grid; size: 14px; colour: Theme.quiet; }
-                    if root.screen == 0 || root.screen == 5: VerticalLayout {
+                    if root.screen == 0 || (root.screen == 5 && !root.import-alone): Icon { y: 5px; path: Icons.grid; size: 14px; colour: Theme.quiet; }
+                    if root.screen == 0 || (root.screen == 5 && !root.import-alone): VerticalLayout {
                         alignment: center;
                         LevelSlider {
                             width: 96px;

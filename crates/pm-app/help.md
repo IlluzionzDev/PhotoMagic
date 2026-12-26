@@ -32,6 +32,16 @@ To work without a mouse, press {WalkControls}. Tab then goes from control to con
 
 Is everything too small? {LargerInterface} and {SmallerInterface} change the size of the interface, but not of the photo.
 
+## Importing
+
+{Import} shows what is on a memory card or in a folder. What is in the library already starts out without a tick.
+
+- Click a photo to tick it or to take the tick away. With Shift, all up to that one change.
+- Double-click a photo, or press Space, to see it large. The arrow keys go to the others.
+- {Pick} ticks the photo, and {Reject} takes the tick away. With Shift, they go on to the next one.
+- Copy leaves the originals as they are, Move removes them once the copies were checked, and Add uses the photos where they are.
+- A preset, a workflow, keywords and a collection can go to all of them at once.
+
 ## Choosing the best photos
 
 - {Pick} picks a photo, {Reject} rejects it and {Unflag} takes the flag away.

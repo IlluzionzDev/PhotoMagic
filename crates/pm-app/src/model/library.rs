@@ -55,6 +55,7 @@ pub(super) enum Done {
 #[derive(Debug, Default)]
 pub(super) struct Batch {
     pub number: u64,
+    pub name: String,
     /// Ratings, labels and so on that changed along with them.
     pub notes: Option<Step>,
     /// With the step that each is at.
@@ -96,9 +97,9 @@ impl Log {
     }
 
     /// The batch of this number, which starts afresh if it is not there.
-    pub fn batch(&mut self, number: u64) -> &mut Batch {
+    pub fn batch(&mut self, number: u64, name: &str) -> &mut Batch {
         let at = self.find(number).unwrap_or_else(|| {
-            self.add(Done::Together(Batch { number, ..Batch::default() }));
+            self.add(Done::Together(Batch { number, name: name.into(), ..Batch::default() }));
             self.done.len() - 1
         });
         match &mut self.done[at] {
@@ -182,17 +183,34 @@ impl Model {
         self.listed != self.library.revision
     }
 
-    /// Brings the list up to date if anything in the library has changed.
+    /// Brings the list up to date if anything in the library has changed. A photo
+    /// that is being looked at or edited stays, unless it was marked or taken away
+    /// by hand: nobody wants it gone after the first slider.
     pub fn refresh(&mut self) {
         if self.is_outdated() {
-            self.relist();
+            let stays = !std::mem::take(&mut self.may_leave) && self.screen.shows_photo();
+            self.list_again(self.current().filter(|_| stays));
         }
     }
 
     /// Lists again, keeping the same photos selected as far as possible.
     pub fn relist(&mut self) {
+        self.list_again(None);
+    }
+
+    fn list_again(&mut self, staying: Option<PhotoId>) {
         self.listed = self.library.revision;
-        let Listing { photos, stacks, unfiltered } = self.library.list(&self.effective_query());
+        let Listing { mut photos, stacks, unfiltered } =
+            self.library.list(&self.effective_query());
+        self.staying = staying
+            .filter(|id| self.library.photo(*id).is_some_and(|p| !p.removed))
+            .filter(|id| !photos.contains(id));
+        if let Some(id) = self.staying {
+            // Right after the one that was before it.
+            let earlier: HashSet<PhotoId> = self.photos[..self.index].iter().copied().collect();
+            let at = photos.iter().rposition(|p| earlier.contains(p)).map_or(0, |at| at + 1);
+            photos.insert(at, id);
+        }
         (self.stacks, self.unfiltered) = (stacks, unfiltered);
         self.rearrange();
         self.dirty = true;
@@ -414,6 +432,7 @@ impl Model {
         self.finish_pending();
         if let Some(step) = self.library.step(label, change) {
             self.log.add(Done::Library(step));
+            self.may_leave = true;
             self.dirty = true;
         }
     }
@@ -796,17 +815,6 @@ pub fn keyword_paths(typed: &str) -> Vec<Vec<String>> {
 
 // Undo and redo, which take back whatever happened last.
 impl Model {
-    /// The last thing that was done, wherever that was.
-    fn last(&self, log: &[Done]) -> Option<usize> {
-        let last = log.len().checked_sub(1)?;
-        // A batch that was asked for before that may have come to this photo later.
-        let Done::Edit(id) = log[last] else { return Some(last) };
-        let Some(document) = self.documents.get(&id) else { return Some(last) };
-        let step = (id, document.history.position());
-        let is_later = |d: &Done| matches!(d, Done::Together(b) if b.photos.contains(&step));
-        log[..last].iter().rposition(is_later).or(Some(last))
-    }
-
     pub fn undo(&mut self) {
         self.retrace(false);
     }
@@ -820,12 +828,13 @@ impl Model {
         self.finish_pending();
         self.end_preview();
         self.dirty = true;
-        loop {
-            let from = if redo { &self.log.undone } else { &self.log.done };
-            let Some(at) = self.last(from) else { break };
-            let from = if redo { &mut self.log.undone } else { &mut self.log.done };
-            let done = from.remove(at);
-            if self.retrace_done(done, redo) {
+        if !redo && self.take_from_batch() {
+            return;
+        }
+        while let Some(done) =
+            if redo { self.log.undone.pop() } else { self.log.done.pop() }
+        {
+            if self.retrace_done(done, redo, true) {
                 return;
             }
         }
@@ -836,62 +845,89 @@ impl Model {
         }
     }
 
+    /// Something that was asked for earlier may have come to a photo after it was
+    /// edited by hand. Then that is what this photo is about to lose, and all the
+    /// others keep it. False if there is nothing of the kind.
+    fn take_from_batch(&mut self) -> bool {
+        let Some(Done::Edit(id)) = self.log.done.last() else { return false };
+        let id = *id;
+        let Some(document) = self.documents.get(&id) else { return false };
+        let step = (id, document.history.position());
+        let batches = self.log.done.iter_mut().filter_map(|d| match d {
+            Done::Together(batch) => Some(batch),
+            _ => None,
+        });
+        let Some(batch) = batches.into_iter().find(|b| b.photos.contains(&step)) else {
+            return false;
+        };
+        batch.photos.retain(|p| *p != step);
+        self.retrace_done(Done::Edit(id), false, true)
+    }
+
     /// Does one thing the other way round, and keeps how to do it again. False
-    /// if there was nothing left of it.
-    pub(super) fn retrace_done(&mut self, done: Done, redo: bool) -> bool {
+    /// if there was nothing left of it. `goes` to where that was.
+    pub(super) fn retrace_done(&mut self, done: Done, redo: bool, goes: bool) -> bool {
         self.log.changes += 1;
+        self.may_leave |= goes;
         let step = if redo { History::redo } else { History::undo };
         let verb = if redo { "Redone" } else { "Undone" };
         let mut moved = None;
+        let mut changed = HashSet::new();
         match done {
             Done::Library(step) => {
                 let back = self.library.swap(step);
-                self.say(format!("{verb}: {}", back.label));
-                self.refresh();
-                self.land_on(&back.photos().collect());
+                changed = back.photos().collect();
+                self.say(format!("{verb}: {}{}", back.label, self.whose(&changed)));
                 moved = Some(Done::Library(back));
             }
-            Done::Together(Batch { number, notes, photos }) => {
+            Done::Together(Batch { number, name, notes, photos }) => {
                 // Whatever is still to come of it in the background is off.
                 self.taken_back.push(number);
                 self.changed_since.remove(&number);
-                let all = photos.len();
+                let mut kept: HashSet<PhotoId> = photos.iter().map(|(id, _)| *id).collect();
                 let photos = self.retrace_all(photos, step);
-                let kept = all - photos.len();
-                let notes = notes.map(|notes| self.library.swap(notes));
-                self.refresh();
-                let batch = Batch { number, notes, photos };
-                let changed = batch.changed();
-                let how = if redo { "changed again" } else { "changed back" };
-                let mut text = format!("{} {how}", count(changed.len(), "photo"));
-                if kept > 0 {
-                    let each = if kept == 1 { "it was" } else { "they were" };
-                    text += &format!(". {kept} kept, as {each} edited since");
-                }
-                self.say(text);
-                self.land_on(&changed);
+                photos.iter().for_each(|(id, _)| _ = kept.remove(id));
+                // They keep their stars and labels as well.
+                let notes = notes.map(|mut notes| {
+                    notes.leave_out(&kept);
+                    self.library.swap(notes)
+                });
+                let batch = Batch { number, name, notes, photos };
+                changed = batch.changed();
+                let since = match kept.len() {
+                    1 => "it was edited since",
+                    _ => "they were edited since",
+                };
+                let name = &batch.name;
+                self.say(match (changed.len(), kept.len()) {
+                    (0, 0) => format!("{verb}: {name}"),
+                    (0, n) => format!("“{name}” stays on {}, as {since}", count(n, "photo")),
+                    (_, 0) => format!("{verb}: {name}{}", self.whose(&changed)),
+                    (_, n) => {
+                        let whose = self.whose(&changed);
+                        format!("{verb}: {name}{whose}. {n} kept, as {since}")
+                    }
+                });
                 moved = (!changed.is_empty()).then_some(Done::Together(batch));
-                if moved.is_none() && kept > 0 {
+                if moved.is_none() && !kept.is_empty() {
                     return true;
                 }
             }
             Done::Edit(id) => {
                 let label = self.load_document(id).then(|| self.retrace_photo(id, step)).flatten();
                 if let Some(label) = label {
-                    let is_here = self.current() == Some(id);
-                    let place = match self.photos.contains(&id) {
-                        _ if is_here => String::new(),
-                        true => format!(" in {}", self.name_of(id)),
-                        false => format!(" in {}, which is not shown here", self.name_of(id)),
-                    };
+                    changed.insert(id);
                     // In Develop everyone can see it.
-                    if !is_here || self.screen != Screen::Develop {
-                        self.say(format!("{verb}{place}: {label}"));
+                    if self.current() != Some(id) || self.screen != Screen::Develop {
+                        self.say(format!("{verb}: {label}{}", self.whose(&changed)));
                     }
-                    self.land_on(&[id].into());
                     moved = Some(Done::Edit(id));
                 }
             }
+        }
+        self.refresh();
+        if goes {
+            self.land_on(&changed);
         }
         let has_moved = moved.is_some();
         let to = if redo { &mut self.log.done } else { &mut self.log.undone };
@@ -899,19 +935,30 @@ impl Model {
         has_moved
     }
 
-    /// Goes to what has just changed, unless some of it is selected already.
+    /// Which photos a message is about, unless that is the one everybody sees.
+    fn whose(&self, photos: &HashSet<PhotoId>) -> String {
+        let one = photos.iter().next().filter(|_| photos.len() == 1);
+        match one {
+            _ if photos.is_empty() => String::new(),
+            Some(id) if self.current() == Some(*id) => String::new(),
+            Some(id) if self.photos.contains(id) => format!(", {}", self.name_of(*id)),
+            Some(id) => format!(", {}, which is not shown here", self.name_of(*id)),
+            None => format!(", {}", count(photos.len(), "photo")),
+        }
+    }
+
+    /// Goes to the first photo that has just changed, unless one of them is on
+    /// screen or selected already.
     fn land_on(&mut self, changed: &HashSet<PhotoId>) {
-        let shown = self.photos.iter().enumerate();
-        let places: BTreeSet<usize> =
-            shown.filter(|(_, id)| changed.contains(id)).map(|(i, _)| i).collect();
-        let Some(first) = places.first().copied().filter(|_| !places.contains(&self.index)) else {
+        let places = || (0..self.photos.len()).filter(|i| changed.contains(&self.photos[*i]));
+        let Some(first) = places().next().filter(|_| places().all(|i| i != self.index)) else {
             return;
         };
         match self.screen {
-            Screen::Grid if !places.is_disjoint(&self.selection) => return,
-            Screen::Grid => self.selection = places,
+            Screen::Grid if places().any(|i| self.selection.contains(&i)) => return,
             Screen::Loupe | Screen::Develop if self.selection.contains(&first) => {}
-            Screen::Loupe | Screen::Develop => self.selection = [first].into(),
+            // Only this one, so that no key is pressed for all of them by mistake.
+            Screen::Grid | Screen::Loupe | Screen::Develop => self.selection = [first].into(),
             Screen::Compare | Screen::Survey | Screen::Import => return,
         }
         self.dirty = true;

@@ -52,6 +52,7 @@ impl Batch {
     fn add(&self, source: &Path, outputs: Vec<Output>) {
         let path = source.to_owned();
         self.exporter.add(Job {
+            tag: 0,
             complete: None,
             source: source.to_owned(),
             read: Box::new(move || PhotoFile::open(&path)?.decode()),

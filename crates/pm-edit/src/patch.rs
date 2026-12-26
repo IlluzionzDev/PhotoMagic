@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::curve::{curve_table, look_up};
+use crate::identity::Identity;
 use crate::{CurvePoint, Mask, Settings, Spot};
 
 /// Settings that belong together when copying or making a preset.
@@ -291,21 +292,36 @@ impl Patch {
         let plain = Settings::default();
         let before = before.unwrap_or(&plain);
         if self.0.contains_key("masks") {
-            let alike = [(|a, b| a.parts == b.parts && a.name == b.name) as Alike<Mask>, |a, b| {
-                a.parts == b.parts
-            }];
-            new.masks = carry_list(&base.masks, &before.masks, &new.masks, &alike);
+            new.masks = carry_list(&base.masks, &before.masks, &new.masks, &SAME_MASK);
         }
         if self.0.contains_key("spots") {
-            let alike = [(|a, b| a.kind == b.kind && a.path == b.path) as Alike<Spot>];
-            new.spots = carry_list(&base.spots, &before.spots, &new.spots, &alike);
+            new.spots = carry_list(&base.spots, &before.spots, &new.spots, &SAME_SPOT);
         }
         new.sanitised()
     }
 }
 
+impl Settings {
+    /// After something was applied to a photo that was like `own`: its masks and
+    /// spots stay, apart from those that are the same as new ones.
+    pub fn keeping_lists_of(mut self, own: &Self) -> Self {
+        self.masks = carry_list(&own.masks, &[], &self.masks, &SAME_MASK);
+        self.spots = carry_list(&own.spots, &[], &self.spots, &SAME_SPOT);
+        self.sanitised()
+    }
+}
+
 /// Whether two are the same one with other settings.
 type Alike<T> = fn(&T, &T) -> bool;
+
+/// From the surest sign to the least.
+const SAME_MASK: [Alike<Mask>; 3] = [
+    |a, b| a.identity() == b.identity() && a.name == b.name,
+    |a, b| a.identity() == b.identity(),
+    |a, b| a.parts == b.parts,
+];
+const SAME_SPOT: [Alike<Spot>; 2] =
+    [|a, b| a.identity() == b.identity(), |a, b| a.kind == b.kind && a.path == b.path];
 
 /// What becomes of `theirs` when elsewhere `before` has turned into `after`.
 fn carry_list<T: Clone + PartialEq>(
@@ -513,6 +529,38 @@ mod tests {
             [mask("Linear", 0.9, -1.0), mask("Linear 2", 0.2, 1.0), mask("Linear", 0.1, 1.0)]
         );
         assert_eq!(patch.carry(&once, None), once, "a second time changes nothing");
+    }
+
+    #[test]
+    fn a_mask_that_was_changed_after_it_was_copied_is_still_the_same_one() {
+        let of = |masks: Vec<Mask>| Settings { masks, ..Settings::default() };
+        let own = mask("Own", 0.9, -1.0);
+        for id in [0, 7] {
+            // One without a number is known by its shape, until that changes.
+            let first = Mask { id, ..mask("Linear", 0.1, 1.0) };
+            let copy = |s: &Settings| Patch::copy(s, &[Group::Masks]);
+            let mut source = of(vec![first.clone()]);
+            let there = copy(&source).carry(&of(vec![own.clone()]), None);
+            for across in [0.2, 0.3] {
+                let before = source.clone();
+                source.masks[0].parts = mask("", across, 0.0).parts;
+                source.keep_identities(&before);
+            }
+            source.masks[0].name = "Sky".into();
+            let again = copy(&source).carry(&there, None);
+            assert_eq!(again.masks, [own.clone(), source.masks[0].clone()]);
+        }
+        // The same for spots.
+        let at = |x: f32| Spot { path: crate::Path::point([x, 0.5]), ..Spot::default() };
+        let of = |spots: Vec<Spot>| Settings { spots, ..Settings::default() };
+        let mut source = of(vec![at(0.1)]);
+        let copy = |s: &Settings| Patch::copy(s, &[Group::Spots]);
+        let there = copy(&source).carry(&of(vec![at(0.8)]), None);
+        let before = source.clone();
+        source.spots[0].path = at(0.2).path;
+        source.keep_identities(&before);
+        let again = copy(&source).carry(&there, None);
+        assert_eq!(again.spots, [at(0.8), source.spots[0].clone()]);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The library, its database and importing, tried together.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -249,6 +249,48 @@ fn undoing_a_step_does_not_touch_edits_made_since() {
     l.swap(redo);
     assert!(!l.photo(copy.unwrap()).unwrap().removed);
     assert!(l.step("Nothing", |l| l.change(photos[0], |p| p.rating = 0)).is_none());
+}
+
+#[test]
+fn undoing_an_old_step_leaves_alone_what_was_done_after_it() {
+    let (mut l, p) = library(4);
+    let word = |l: &mut Library, name: &str| l.add_keyword(&[name.into()]).unwrap();
+    let own = word(&mut l, "Own");
+    let mut sea = None;
+    let step = l.step("Workflow", |l| {
+        sea = Some(word(l, "Sea"));
+        l.change_all(&p, |p| (p.rating, p.label) = (3, Label::Green));
+        l.tag(&p, sea.unwrap(), true);
+        l.collect(QUICK, &p, true);
+    });
+    let step = step.unwrap();
+    let sea = sea.unwrap();
+    // Afterwards one gets other stars and another keyword, and one more photo
+    // is collected by hand.
+    l.change(p[0], |p| p.rating = 5);
+    l.tag(&p[..1], own, true);
+    let more = l.copy_photo(p[3]).unwrap();
+    l.collect(QUICK, &[more], true);
+    let mut partly = step.clone();
+    assert_eq!(partly.photos().collect::<HashSet<_>>(), p.iter().copied().collect());
+    let redo = l.swap(step);
+    let first = l.photo(p[0]).unwrap();
+    assert_eq!((first.rating, first.label, &first.keywords[..]), (5, Label::None, &[own][..]));
+    let second = l.photo(p[1]).unwrap();
+    assert_eq!((second.rating, second.label, second.keywords.len()), (0, Label::None, 0));
+    let items = |l: &Library| l.collection(QUICK).unwrap().items().unwrap().clone();
+    assert_eq!(items(&l), [more].into());
+    // The copy was made of a photo that had the keyword, so that is still there.
+    assert!(l.keyword(sea).is_some());
+    // Doing it again goes just as far.
+    l.swap(redo);
+    assert_eq!((l.photo(p[0]).unwrap().rating, l.photo(p[1]).unwrap().rating), (5, 3));
+    assert_eq!(items(&l).len(), 5);
+    // Photos can be left as they are altogether.
+    partly.leave_out(&[p[0], p[1]].into());
+    l.swap(partly);
+    let stars = [0, 1, 2, 3].map(|i: usize| l.photo(p[i]).unwrap().rating);
+    assert_eq!((stars, items(&l)), ([5, 3, 0, 0], [p[0], p[1], more].into()));
 }
 
 #[test]

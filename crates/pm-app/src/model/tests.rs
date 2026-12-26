@@ -423,7 +423,7 @@ fn several_photos_change_together_and_undo_together() {
         let says = |a: &Action| matches!(a, Action::Say { text, .. } if text.contains(what));
         assert!(m.actions.iter().any(says), "{:?}", m.actions);
     };
-    said(&m, "Undone in c.cr3: Shadows");
+    said(&m, "Undone: Shadows, c.cr3");
     follow(&mut m);
     assert_eq!((m.index, of(&m, 2).shadows, of(&m, 2).exposure), (2, 0.0, 0.5));
     // From the message the change to all of them can go first. Later work on
@@ -432,7 +432,7 @@ fn several_photos_change_together_and_undo_together() {
     m.actions.clear();
     m.undo_batch(m.batches);
     assert_eq!(edited(&m), [0, 2]);
-    said(&m, "3 photos changed back. 1 kept, as it was edited since");
+    said(&m, "Undone: Paste settings, 3 photos. 1 kept, as it was edited since");
     m.undo_batch(m.batches);
     said(&m, "undone already");
 }
@@ -1169,6 +1169,53 @@ fn only_ticked_photos_are_imported() {
     let plan = plan.unwrap();
     assert_eq!(plan.files, ["/card/x.cr3", "/card/y.cr3"].map(PathBuf::from));
     assert!(plan.skip_known);
+    assert_eq!(m.screen, Screen::Grid);
+}
+
+#[test]
+fn photos_to_import_can_be_looked_at_and_ticked_with_the_keyboard() {
+    let mut m = model();
+    m.look_in("/card".into());
+    let found = |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i == 3 };
+    m.import_found((0..40).map(found).collect(), 0);
+    press(&mut m, "Right");
+    assert_eq!(m.import.at, Some(0), "the first key shows where it starts from");
+    press(&mut m, "Right");
+    press(&mut m, "X");
+    assert!(m.import.at == Some(1) && !m.import.ticked.contains(&1));
+    press(&mut m, "Shift+P");
+    assert!(m.import.at == Some(2) && m.import.ticked.contains(&1), "goes on with Shift");
+    press(&mut m, "Down");
+    assert!(m.import.at > Some(3), "{:?}", m.import.at);
+    press(&mut m, "End");
+    let rows = m.grid_rows();
+    let (top, bottom) = rows.row_span(39);
+    assert!(m.import.scroll <= top && bottom <= m.import.scroll + m.area.1 + 1.0);
+
+    // By itself, and back again.
+    press(&mut m, "Home");
+    press(&mut m, "Space");
+    assert_eq!(m.import.alone(), Some(0));
+    for _ in 0..3 {
+        press(&mut m, "Right");
+    }
+    assert_eq!(m.import.alone(), Some(3));
+    assert_eq!(m.place_text(), "4 of 40, 39 ticked, in the library already");
+    m.clicked(700.0, 500.0);
+    assert!(m.import.ticked.contains(&3), "a click ticks the one on show");
+    press(&mut m, "Escape");
+    assert!(m.import.alone().is_none() && m.screen == Screen::Import);
+
+    // Two quick clicks leave the tick as it was, and show the photo.
+    let [x, y, w, h] = m.grid_rows().rect(2);
+    let (x, y) = ((x + w / 2.0) / m.scale, (y + h / 2.0 - m.import.scroll) / m.scale);
+    let ticked = m.import.ticked.clone();
+    m.clicked(x, y);
+    m.clicked(x, y);
+    m.double_clicked(x, y);
+    assert!(m.import.alone() == Some(2) && m.import.ticked == ticked);
+    press(&mut m, "Escape");
+    press(&mut m, "Escape");
     assert_eq!(m.screen, Screen::Grid);
 }
 

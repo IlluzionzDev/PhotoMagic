@@ -409,6 +409,7 @@ impl Model {
         }
         let Some(mut copy) = self.selected_mask().cloned() else { return };
         copy.name = format!("{} copy", copy.name);
+        copy.id = pm_edit::new_id();
         self.edit(&copy.name.clone(), "added", |s| s.masks.insert(at + 1, copy));
         self.choose_mask(at + 1);
     }
@@ -688,8 +689,11 @@ impl Model {
             }
             None => {
                 mask = s.masks.len();
+                // The subject or the sky of one photo stands for that of another.
+                let is_found = matches!(shape, Shape::Subject | Shape::Sky | Shape::People { .. });
+                let id = if is_found { 0 } else { pm_edit::new_id() };
                 let parts = vec![Part { inverted, ..shape.into() }];
-                s.masks.push(Mask { name, parts, ..Mask::default() });
+                s.masks.push(Mask { id, name, parts, ..Mask::default() });
             }
         });
         let plain = self.masks().get(mask).is_some_and(|m| m.adjust == Local::default());

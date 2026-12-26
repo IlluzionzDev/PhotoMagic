@@ -240,7 +240,8 @@ impl Model {
             return;
         }
         let (dx, dy) = (dx * self.scale, dy * self.scale);
-        if self.screen == Screen::Grid && command {
+        let importing = self.screen == Screen::Import && self.import.alone().is_none();
+        if command && (self.screen == Screen::Grid || importing) {
             self.resize_thumbs((dy / self.scale / 300.0).exp());
         } else if self.screen == Screen::Grid {
             self.scroll = (self.scroll - dy).clamp(0.0, self.scroll_end());
@@ -342,9 +343,14 @@ impl Model {
         let (shown, chosen) = (self.photos.len(), self.selection.len());
         let filtered = !self.query.filter.is_empty() && self.filter_on;
         if self.screen == Screen::Import {
-            return match self.import.found.len() {
-                0 => String::new(),
-                found => format!("{} of {found} ticked", self.import.ticked.len()),
+            let import = &self.import;
+            let ticked = import.ticked.len();
+            let known = import.at.and_then(|at| import.found.get(at)).is_some_and(|c| c.known);
+            let known = if known { ", in the library already" } else { "" };
+            return match (import.found.len(), import.alone()) {
+                (0, _) => String::new(),
+                (found, Some(at)) => format!("{} of {found}, {ticked} ticked{known}", at + 1),
+                (found, None) => format!("{ticked} of {found} ticked{known}"),
             };
         }
         if shown == 0 && !filtered {
@@ -405,7 +411,13 @@ impl Model {
                 }
             }
             (Screen::Survey, _) => self.show_screen(Screen::Loupe),
-            (Screen::Import, _) => {}
+            (Screen::Import, _) => {
+                let y = y * self.scale + self.import.scroll;
+                let alone = self.import.alone().is_some();
+                if alone || self.grid_rows().hit(x * self.scale, y).is_some() {
+                    self.import_enlarged(!alone);
+                }
+            }
             _ if self.browse.is_some() => {}
             (_, Tool::Crop(_)) => self.toggle_crop(),
             (_, Tool::None) => self.toggle_zoom(x, y),
@@ -467,8 +479,13 @@ impl Model {
         if self.screen == Screen::Grid {
             self.dirty = true;
             if self.held.shift {
-                for i in self.stretch() {
-                    self.selection.remove(&i);
+                // From its middle a selection only grows, as neither end is the one
+                // that moves.
+                let stretch = self.stretch();
+                if [stretch.start(), stretch.end()].contains(&&self.index) {
+                    for i in stretch {
+                        self.selection.remove(&i);
+                    }
                 }
                 self.selection.extend(self.index.min(next)..=self.index.max(next));
                 return self.reveal(next);
@@ -481,6 +498,16 @@ impl Model {
     /// Goes up or down by some rows, or by a screen, in a straight line.
     fn climb(&mut self, down: bool, page: bool) {
         let from = self.far_end(down);
+        if let Some(next) = self.row_beyond(from, down, page) {
+            let line = self.climbing;
+            self.jump_to(next);
+            self.climbing = line;
+        }
+    }
+
+    /// The photo some rows up or down from this one, or a screen, in a straight
+    /// line.
+    pub(super) fn row_beyond(&mut self, from: usize, down: bool, page: bool) -> Option<usize> {
         let rows = self.grid_rows();
         let [left, top, width, height] = rows.rect(from);
         // Photos in the next row are rarely right below, so the line is remembered.
@@ -498,10 +525,8 @@ impl Model {
         } else {
             rows.across(from, sign as isize, line)
         };
-        if let Some(next) = next {
-            self.jump_to(next);
-            self.climbing = Some((next, line));
-        }
+        self.climbing = next.map(|next| (next, line));
+        next
     }
 
     /// Where shortcuts are being used.
@@ -592,7 +617,12 @@ impl Model {
             ("escape", _) if plain => return self.escape(),
             ("enter", Tool::Crop(_)) if plain => self.toggle_crop(),
             ("enter", Tool::Guide(_)) if plain => self.toggle_tool(Tool::Guide(None)),
-            ("enter", _) if plain && self.screen == Screen::Import => self.confirm_import(),
+            ("enter", _) if plain && self.screen == Screen::Import => {
+                match self.import.alone() {
+                    Some(_) => self.import_enlarged(false),
+                    None => self.confirm_import(),
+                }
+            }
             ("enter" | "space", _) if plain && self.screen == Screen::Grid => {
                 self.show_screen(Screen::Loupe);
             }
@@ -635,6 +665,8 @@ impl Model {
             self.browse = None;
         } else if self.screen == Screen::Develop && self.compare != Compare::Nothing {
             self.toggle_compare(self.compare);
+        } else if self.screen == Screen::Import && self.import.alone().is_some() {
+            self.import_enlarged(false);
         } else if self.screen == Screen::Import {
             self.leave_import();
         } else if matches!(self.screen, Screen::Loupe | Screen::Compare | Screen::Survey) {
@@ -683,7 +715,10 @@ impl Model {
     /// Rates, flags or labels. False if the command is something else.
     pub(super) fn cull(&mut self, command: Command, advance: bool) -> bool {
         use Command as C;
-        if !command.is_culling() || self.screen == Screen::Import {
+        if self.screen == Screen::Import {
+            return self.import_marked(command, advance);
+        }
+        if !command.is_culling() {
             return false;
         }
         match command {
@@ -705,14 +740,20 @@ impl Model {
         use Command as C;
         let develop = self.screen == Screen::Develop;
         let grid = self.screen == Screen::Grid;
-        if self.screen == Screen::Import && !command.works_while_importing() {
-            return false;
+        if self.screen == Screen::Import {
+            if self.import_command(command) {
+                return true;
+            }
+            if !command.works_while_importing() {
+                return false;
+            }
         }
         let still = self.screen.shows_photo()
             && self.browse.is_none()
             && !matches!(self.tool, Tool::Crop(_));
         match command {
             C::OpenFolder => self.actions.push(Action::ChooseFolder),
+            C::Import if self.screen == Screen::Import => self.leave_import(),
             C::Import => self.open_import(),
             C::ShowInFolder => {
                 if let Some(path) = self.current().and_then(|id| self.library.path(id)) {

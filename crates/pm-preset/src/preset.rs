@@ -24,8 +24,13 @@ impl Preset {
     }
 
     /// The preset applied to a photo. `amount` is 1 for as designed, and can go
-    /// up to 2. `iso` only matters to presets that adapt to it.
+    /// up to 2. `iso` only matters to presets that adapt to it. Masks join those
+    /// that the photo has.
     pub fn apply(&self, base: &Settings, amount: f32, iso: Option<u32>) -> Settings {
+        self.laid_over(base, amount, iso).keeping_lists_of(base)
+    }
+
+    fn laid_over(&self, base: &Settings, amount: f32, iso: Option<u32>) -> Settings {
         if self.by_iso.is_empty() {
             return self.settings.apply(base, amount);
         }

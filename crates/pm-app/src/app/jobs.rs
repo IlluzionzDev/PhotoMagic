@@ -2,7 +2,7 @@
 //! on. Two things happen side by side: working out settings, which needs a quick
 //! look at each photo, and what trained models do, which takes much longer.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +54,8 @@ struct Job {
     /// Seconds that one photo takes, once that is known.
     pace: [Option<f32>; 2],
     failures: Vec<String>,
+    /// These are not as they should be, so no files are made of them.
+    failed: HashSet<PhotoId>,
     paused: bool,
     stop: Arc<AtomicBool>,
     export: Option<Arc<ExportBatch>>,
@@ -250,7 +252,7 @@ impl App {
         };
         if to_edit.is_empty() && !gathers {
             if let Some(batch) = export {
-                self.export_planned(&run.photos, batch);
+                self.export_planned(&run.photos.clone(), batch, &Arc::new(run));
             }
             return;
         }
@@ -269,6 +271,7 @@ impl App {
             prepared: 0,
             pace: [None; 2],
             failures: Vec::new(),
+            failed: HashSet::new(),
             paused: false,
             stop: Arc::default(),
             export,
@@ -308,6 +311,7 @@ impl App {
         for batch in undone {
             // Nothing more is to come of what was undone.
             self.jobs.all.retain(|job| job.run.batch != batch);
+            self.exports.forget_run(batch);
             for ended in &mut self.jobs.ended {
                 match &mut ended.offer {
                     Some(Offer::UndoBatch(b)) if *b == batch => ended.offer = None,
@@ -381,6 +385,7 @@ impl App {
             let name = self.model.borrow().name_of(photo);
             if let Some(job) = self.jobs.all.iter_mut().find(|j| j.id == job) {
                 job.failures.push(format!("{name}: its edit or its file cannot be read"));
+                job.failed.insert(photo);
             }
         }
         while let Some(at) = self.jobs.all.iter().position(Job::is_over) {
@@ -469,9 +474,10 @@ impl App {
                     }
                     Err(e) => {
                         job.failures.push(format!("{}: {e:#}", model.name_of(photo)));
+                        job.failed.insert(photo);
                         if job.run.reference == Some(photo) && job.light.is_none() {
                             // Without its light there is nothing to go by.
-                            job.to_edit.clear();
+                            job.failed.extend(job.to_edit.drain(..));
                         }
                         job.edited += 1;
                     }
@@ -524,8 +530,10 @@ impl App {
         } else if changed > 0 {
             about += &took;
         }
+        let export = job.export.clone().filter(|_| !stopped);
         if failed > 0 {
-            about += &format!(", {failed} failed");
+            let left_out = if export.is_some() { " and not exported" } else { "" };
+            about += &format!(", {failed} failed{left_out}");
         }
         let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
         let offer = match failed {
@@ -539,7 +547,6 @@ impl App {
         };
         let picture = run.kind.map_or(Picture::Workflow, Picture::Step);
         self.ended(job.id, picture, run.name.clone(), about.clone(), failed > 0, offer.clone());
-        let export = job.export.clone().filter(|_| !stopped);
         // What took no time was said when it was done.
         // The open list says the same.
         let is_told = self.model.borrow().show_activity && failed == 0;
@@ -549,9 +556,11 @@ impl App {
                 status.offer = offer;
             }
         }
+        let photos = run.photos.iter().copied().filter(|id| !job.failed.contains(id));
+        let photos: Vec<PhotoId> = photos.collect();
         drop(job);
         if let Some(batch) = export {
-            self.export_planned(&run.photos, batch);
+            self.export_planned(&photos, batch, &run);
         }
     }
 

@@ -25,6 +25,9 @@ pub enum SpotKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Spot {
+    /// As in [`crate::Mask`].
+    #[serde(skip_serializing_if = "crate::identity::is_none")]
+    pub id: u64,
     pub kind: SpotKind,
     /// A single place for a round spot, or a line.
     pub path: Path,
@@ -43,6 +46,7 @@ pub struct Spot {
 impl Default for Spot {
     fn default() -> Self {
         Self {
+            id: 0,
             kind: SpotKind::Heal,
             path: Path::default(),
             size: 0.012,
