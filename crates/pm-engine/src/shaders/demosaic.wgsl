@@ -11,6 +11,7 @@ struct Params {
     size: vec4u,
     clean: vec4f,   // how much of the samples without noise to use
     full: vec4f,    // where each kind of pixel is full, in parts of white
+    fill: vec4f,    // one over what each kind reads when full, with the white balance
 }
 
 @group(0) @binding(0) var<uniform> p: Params;

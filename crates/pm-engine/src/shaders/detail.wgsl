@@ -34,6 +34,7 @@ struct Params {
     size: vec4u,
     clean: vec4f,   // how much of the samples without noise to use
     full: vec4f,    // where each kind of pixel is full, in parts of white
+    fill: vec4f,    // one over what each kind reads when full, with the white balance
 }
 struct Strip { top: i32, height: i32 }
 
@@ -287,9 +288,11 @@ fn colours(@builtin(global_invocation_id) index: vec3u) {
     // rows above and below.
     let beside = vec2i(1, 0);
     let coloured = c + select(vec2i(0), beside, on_green);
-    let parts = vec4f(own_row.x / kind_at(coloured).most, own_row.y / kind_at(coloured + beside).most,
-        other_rows.x / kind_at(coloured + vec2i(1, 1)).most,
-        other_rows.y / kind_at(coloured + vec2i(0, 1)).most);
+    // The kinds beside, across and above or below differ from this one in one
+    // or both of the two bits that number them.
+    let kind = u32((coloured.y & 1) * 2 + (coloured.x & 1));
+    let parts = vec4f(own_row.x * p.fill[kind], own_row.y * p.fill[kind ^ 1u],
+        other_rows.x * p.fill[kind ^ 3u], other_rows.y * p.fill[kind ^ 2u]);
     let saturation = max(max(parts.x, parts.y), max(parts.z, parts.w));
     textureStore(output, vec2i(index.xy) + vec2i(0, strip.top),
         vec4f(max(rgb, vec3f(-0.05)), smoothstep(0.9, 0.99, saturation)));

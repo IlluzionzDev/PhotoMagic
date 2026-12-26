@@ -34,6 +34,9 @@ pub(crate) struct DemosaicParams {
     pub clean: [f32; 4],
     /// Where each kind of pixel is full, in parts of white.
     full: [f32; 4],
+    /// One over what each kind of pixel reads when it is full, with the white
+    /// balance: worked out once here, not for every pixel.
+    fill: [f32; 4],
 }
 
 #[repr(C)]
@@ -345,6 +348,10 @@ impl Develop {
                     size,
                     clean: [0.0; 4],
                     full: std::array::from_fn(|i| ((full[i] - black[i]) * scale[i]).max(0.1)),
+                    fill: std::array::from_fn(|i| {
+                        let most = ((full[i] - black[i]) * scale[i]).max(0.1);
+                        1.0 / (most * wb[cfa[i] as usize % 3]).max(1e-6)
+                    }),
                 });
                 (Format::R16Uint, bytemuck::cast_slice(samples), gpu.uniform(params))
             }
