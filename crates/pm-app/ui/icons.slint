@@ -19,6 +19,14 @@ export global Icons {
     out property <string> target: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 10 6.8 V 13.2 M 6.8 10 H 13.2";
     out property <string> trash: "M 3.5 5.6 H 16.5 M 7.8 5.4 V 3.3 H 12.2 V 5.4 M 5 5.8 L 5.8 16.7 H 14.2 L 15 5.8 M 8.5 8.7 V 13.6 M 11.5 8.7 V 13.6";
     out property <string> tag: "M 3 3.2 H 9.4 L 17 10.8 L 10.8 17 L 3 9.4 Z M 5.9 6.6 A 0.7 0.7 0 1 0 7.3 6.6 A 0.7 0.7 0 1 0 5.9 6.6";
+    out property <string> label: "M 4 4.5 H 11.6 L 16.6 10 L 11.6 15.5 H 4 Z";
+    out property <string> rename: "M 3.4 16.6 L 4.2 13 L 13.4 3.8 L 16.2 6.6 L 7 15.8 Z M 11.6 5.6 L 14.4 8.4";
+    out property <string> settings: "M 6.8 10 A 3.2 3.2 0 1 0 13.2 10 A 3.2 3.2 0 1 0 6.8 10 M 10 3 V 5 M 10 15 V 17 M 3 10 H 5 M 15 10 H 17 M 5.1 5.1 L 6.5 6.5 M 13.5 13.5 L 14.9 14.9 M 14.9 5.1 L 13.5 6.5 M 6.5 13.5 L 5.1 14.9";
+    out property <string> help: "M 3 10 A 7 7 0 1 0 17 10 A 7 7 0 1 0 3 10 M 7.8 8 A 2.2 2.2 0 1 1 10.8 10.1 C 10.2 10.4 10 10.8 10 11.6 M 10 13.9 V 14";
+    out property <string> window: "M 2.8 4 H 17.2 V 16 H 2.8 Z M 2.8 7.4 H 17.2";
+    out property <string> zoom: "M 3.4 8.8 A 5.2 5.2 0 1 0 13.8 8.8 A 5.2 5.2 0 1 0 3.4 8.8 M 12.4 12.6 L 16.8 17 M 8.6 6.6 V 11 M 6.4 8.8 H 10.8";
+    // Turns something on its side.
+    out property <string> swap: "M 3.4 8.6 H 15.6 M 12.8 5.6 L 15.8 8.6 M 16.6 12.4 H 4.4 M 7.2 15.4 L 4.2 12.4";
     // Editing.
     out property <string> undo: "M 7.4 4 L 3.4 8 L 7.4 12 M 3.6 8 H 12 A 4.2 4.2 0 0 1 12 16.4 H 8.4";
     out property <string> redo: "M 12.6 4 L 16.6 8 L 12.6 12 M 16.4 8 H 8 A 4.2 4.2 0 0 0 8 16.4 H 11.6";
@@ -30,8 +38,8 @@ export global Icons {
     out property <string> reset: "M 3.8 3.8 V 8 H 8 M 4.2 7.8 A 6.6 6.6 0 1 1 3.6 11.6";
     out property <string> sync: "M 3.4 8.2 A 6.9 6.9 0 0 1 15.9 6.6 M 16.4 2.9 V 6.9 H 12.4 M 16.6 11.8 A 6.9 6.9 0 0 1 4.1 13.4 M 3.6 17.1 V 13.1 H 7.6";
     out property <string> picker: "M 10.6 5.6 L 14.4 9.4 M 11.8 6.9 L 4.8 13.9 L 3.6 16.4 L 6.1 15.2 L 13.1 8.2 M 12 6.4 L 14.1 4.1 A 1.3 1.3 0 0 1 15.9 5.9 L 13.6 8";
-    out property <string> turn-left: "M 3.6 3.2 V 7.6 H 8 M 4 7.4 A 6.6 6.6 0 1 1 3.6 11.8";
-    out property <string> turn-right: "M 16.4 3.2 V 7.6 H 12 M 16 7.4 A 6.6 6.6 0 1 0 16.4 11.8";
+    out property <string> turn-left: "M 8 8.4 H 17.2 V 17 H 8 Z M 12.6 3.8 H 9.4 A 6 6 0 0 0 3.4 9.8 V 12.6 M 1 10.4 L 3.4 12.9 L 5.8 10.4";
+    out property <string> turn-right: "M 12 8.4 H 2.8 V 17 H 12 Z M 7.4 3.8 H 10.6 A 6 6 0 0 1 16.6 9.8 V 12.6 M 14.2 10.4 L 16.6 12.9 L 19 10.4";
     // Quick and smart actions.
     out property <string> wand: "M 3.4 16.6 L 11.6 8.4 M 14 2.8 V 6.4 M 12.2 4.6 H 15.8 M 16.4 9.2 V 11.8 M 15.1 10.5 H 17.7 M 8 2.9 V 5.5 M 6.7 4.2 H 9.3";
     out property <string> sparkle: "M 8.8 4 Q 9.7 9.7 15.4 10.6 Q 9.7 11.5 8.8 17.2 Q 7.9 11.5 2.2 10.6 Q 7.9 9.7 8.8 4 Z M 15.4 2.6 V 6 M 13.7 4.3 H 17.1";

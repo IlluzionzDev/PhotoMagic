@@ -285,7 +285,7 @@ pub fn culling(app: &mut App, folder: &Path) -> Result<()> {
     settle(app)?;
     screenshot(app, folder, "114-culling-selected")?;
     let bar = std::mem::replace(&mut app.model.borrow_mut().filter_bar, true);
-    app.model.borrow_mut().next_flaw();
+    app.model.borrow_mut().look_for_flaws(1);
     settle(app)?;
     screenshot(app, folder, "115-out-of-focus")?;
     app.model.borrow_mut().filter_bar = bar;

@@ -82,7 +82,7 @@ impl Job {
         let [edit, prepare] = [self.pace[0].unwrap_or(0.4), self.pace[1].unwrap_or(usual)];
         let edits_left = (self.to_edit.len() + self.editing) as f32;
         // Any of those may need a model as well.
-        let more = if self.run.prepare && self.run.export.is_none() && self.needs_models() {
+        let more = if self.run.prepare && self.run.exports.is_empty() && self.needs_models() {
             edits_left
         } else {
             0.0
@@ -229,9 +229,9 @@ fn took(began: Instant) -> String {
 impl App {
     /// Starts something that the model has found the photos for.
     pub(super) fn start_run(&mut self, mut run: Run) {
-        let export = match run.export.take() {
-            None => None,
-            Some(options) => match self.plan_export(&run.photos, *options) {
+        let export = match std::mem::take(&mut run.exports) {
+            outputs if outputs.is_empty() => None,
+            outputs => match self.plan_export(&run.photos, outputs) {
                 Some(batch) => Some(batch),
                 // The user thought better of it.
                 None => {
@@ -537,7 +537,9 @@ impl App {
         self.ended(job.id, picture, run.name.clone(), about.clone(), failed > 0, offer.clone());
         let export = job.export.clone().filter(|_| !stopped);
         // What took no time was said when it was done.
-        if job.edited > 0 || job.prepared > 0 || stopped {
+        // The open list says the same.
+        let is_told = self.model.borrow().show_activity && failed == 0;
+        if (job.edited > 0 || job.prepared > 0 || stopped) && !is_told {
             self.say(format!("{}: {}", run.name, lower(&about)), failed > 0);
             if let Some(status) = &mut self.status {
                 status.offer = offer;
@@ -665,6 +667,7 @@ impl App {
                 state,
                 can_pause: true,
                 can_stop: true,
+                is_quiet: false,
                 offer: None,
             });
         }
@@ -677,6 +680,7 @@ impl App {
             state: if e.is_problem { State::Problem } else { State::Done },
             can_pause: false,
             can_stop: false,
+            is_quiet: false,
             offer: e.offer.clone(),
         }));
         tasks
@@ -694,6 +698,7 @@ impl App {
             state: State::Going,
             can_pause: false,
             can_stop: true,
+            is_quiet: false,
             offer: None,
         };
         let percent = |share: f32| format!("{:.0}%", share * 100.0);
@@ -702,7 +707,8 @@ impl App {
             let name = if quiet { "Reading the folder" } else { "Importing" };
             let about = format!("{done} of {}", count(total, "photo"));
             let share = done as f32 / total.max(1) as f32;
-            tasks.push(task(IMPORTS + i as i32, Picture::Import, name.into(), about, share));
+            let reading = task(IMPORTS + i as i32, Picture::Import, name.into(), about, share);
+            tasks.push(Task { is_quiet: quiet, ..reading });
         }
         if self.is_exporting() {
             let (done, all, left) = self.export_progress();
@@ -746,7 +752,8 @@ impl App {
         // A few are ready before anyone has read this.
         if self.ahead_left > 100 {
             let about = format!("{} left", count(self.ahead_left, "photo"));
-            tasks.push(task(THUMBNAILS, Picture::Photos, "Thumbnails".into(), about, 0.0));
+            let ahead = task(THUMBNAILS, Picture::Photos, "Thumbnails".into(), about, 0.0);
+            tasks.push(Task { is_quiet: true, ..ahead });
         }
         tasks
     }

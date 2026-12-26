@@ -4,7 +4,7 @@
 use pm_edit::Slider;
 
 use super::rows::Row;
-use pm_catalog::{CollectionId, Kind, Rule, Rules};
+use pm_catalog::{CollectionId, Filter, Kind, Rule, Rules, Source};
 
 use super::{Dialog, Model, Screen};
 use crate::commands::{Command, Shortcut, match_words};
@@ -21,7 +21,9 @@ enum Target {
     Lens(Option<String>),
     /// Stack photos taken within so many seconds.
     StackTime(i64),
-    Collection(CollectionId),
+    Source(Source),
+    /// Photos that have these words.
+    Photos(String),
 }
 
 /// What a line in a list is about, for its picture.
@@ -35,7 +37,10 @@ pub enum ItemKind {
     Preset,
     Workflow,
     Collection,
+    Folder,
     Lens,
+    /// To look for photos instead.
+    Photos,
 }
 
 /// A line in a list to search through.
@@ -53,6 +58,13 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn command(&self) -> Option<Command> {
+        match self.target {
+            Target::Command(command) => Some(command),
+            _ => None,
+        }
+    }
+
     fn new(kind: ItemKind, label: impl Into<String>, target: Target) -> Self {
         Self {
             kind,
@@ -73,6 +85,8 @@ pub struct Palette {
     pub at: usize,
     /// Photos are being chosen rather than edited, so that sliders can wait.
     in_library: bool,
+    /// What was typed can be looked for among the photos as well.
+    finds_photos: bool,
 }
 
 /// More than anyone would read through.
@@ -91,18 +105,31 @@ impl Palette {
             // “denoise” with many photos selected wants the action, not the slider.
             let (late, for_words) = match i.kind {
                 ItemKind::Slider if self.in_library => (45, 200),
+                ItemKind::Preset => (30, 200),
                 ItemKind::Action => (0, 30),
                 _ => (0, 200),
             };
             let text = || format!("{} {}", i.label, i.words);
-            let by_words = || Some(for_words + match_words(&text(), typed)?);
-            Some(late + match_words(&i.label, typed).or_else(by_words)?)
+            let by_words = match_words(&text(), typed).map(|score| for_words + score);
+            let by_name = match_words(&i.label, typed);
+            Some(late + by_name.into_iter().chain(by_words).min()?)
         };
         let scored = self.all.iter().filter_map(|i| Some((score(i)?, i)));
         let mut found: Vec<_> = scored.collect();
         // Those that match equally well keep their order.
         found.sort_by_key(|(score, _)| *score);
         self.found = found.into_iter().take(MOST).map(|(_, i)| i.clone()).collect();
+        let typed = typed.trim();
+        if self.finds_photos && !typed.is_empty() {
+            self.found.push(Item {
+                hint: "All photos".into(),
+                ..Item::new(
+                    ItemKind::Photos,
+                    format!("Find photos with “{typed}”"),
+                    Target::Photos(typed.into()),
+                )
+            });
+        }
         self.at = 0;
     }
 }
@@ -122,7 +149,7 @@ pub struct ShortcutEditor {
 fn other_words(command: Command) -> &'static str {
     use Command as C;
     match command {
-        C::RemoveNoise => "denoise grain ai batch",
+        C::RemoveNoise => "noise reduction grain ai batch",
         C::AutoTone => "enhance magic exposure automatic",
         C::MatchLight => "exposure brightness total same smart",
         C::Straighten => "horizon level rotate tilt",
@@ -136,6 +163,8 @@ fn other_words(command: Command) -> &'static str {
         C::NewWorkflow => "action macro batch automation",
         C::Activity => "queue jobs progress background",
         C::Heal => "remove object spot erase",
+        C::LuminanceMask => "luminance brightness",
+        C::LinearMask | C::RadialMask => "graduated filter",
         C::Export => "save jpeg share",
         C::Survey | C::CompareTwo => "side by side",
         C::Filters | C::FilterBar | C::Find => "search",
@@ -159,10 +188,10 @@ impl Model {
             _ => ItemKind::Command,
         };
         let commands = actions.into_iter().chain(others).map(|c| Item {
-            hint: c.menu().into(),
-            keys: self.keymap.keys(c).first().map(Shortcut::to_string).unwrap_or_default(),
+            hint: if c.menu() == "Actions" { "Action".into() } else { c.menu().into() },
+            keys: self.keymap.first(c),
             words: other_words(c).into(),
-            ..Item::new(kind(c), c.label().trim_end_matches('…'), Target::Command(c))
+            ..Item::new(kind(c), c.words().trim_end_matches('…'), Target::Command(c))
         });
         let workflows = self.workflows.workflows.iter().enumerate().map(|(i, flow)| Item {
             hint: "Workflow".into(),
@@ -181,18 +210,33 @@ impl Model {
         });
         let collections = self.library.collections().map(|c| Item {
             hint: "Collection".into(),
-            ..Item::new(ItemKind::Collection, &c.name, Target::Collection(c.id))
+            ..Item::new(ItemKind::Collection, &c.name, Target::Source(Source::Collection(c.id)))
+        });
+        let mut folders: Vec<_> = self.library.folders().map(|(_, path)| path).collect();
+        folders.sort_unstable();
+        let folders = folders.into_iter().map(|path| {
+            let around = path.parent().map(crate::folders::name).unwrap_or_default();
+            Item {
+                hint: "Folder".into(),
+                words: around,
+                ..Item::new(
+                    ItemKind::Folder,
+                    crate::folders::name(path),
+                    Target::Source(Source::Folder(path.to_owned())),
+                )
+            }
         });
         // What was done last is what is wanted next, as often as not.
         let last = Some(self.last_name()).filter(|name| !name.is_empty()).map(|name| Item {
             hint: "Do it again".into(),
-            keys: self.keymap.text(Command::RepeatLast),
+            keys: self.keymap.first(Command::RepeatLast),
             ..Item::new(ItemKind::Action, name, Target::Command(Command::RepeatLast))
         });
         let all = last.into_iter().chain(workflows).chain(commands);
-        let all = all.chain(sliders).chain(presets).chain(collections);
+        let all = all.chain(sliders).chain(presets).chain(collections).chain(folders);
         self.palette = Palette::new(all.collect());
         self.palette.in_library = self.screen != Screen::Develop;
+        self.palette.finds_photos = true;
         self.dialog = Some(Dialog::Palette);
     }
 
@@ -265,13 +309,19 @@ impl Model {
                 }
             }
             Target::StackTime(seconds) => self.stack_by_time(seconds),
-            Target::Collection(id) => {
+            Target::Source(source) => {
                 self.show_screen(Screen::Grid);
-                self.browse_source(pm_catalog::Source::Collection(id), None);
+                self.browse_source(source, None);
+            }
+            Target::Photos(text) => {
+                self.show_screen(Screen::Grid);
+                self.browse_source(Source::All, None);
+                self.filter_bar = true;
+                self.change_filter(|f| *f = Filter { text, ..Filter::default() });
             }
             Target::Row(row) => {
                 self.show_screen(Screen::Develop);
-                self.side_panels = true;
+                self.right_panel = true;
                 self.go_to_row(row);
             }
             Target::Preset(id) => self.apply_preset(&id),
@@ -306,7 +356,7 @@ impl Model {
         self.shortcuts.waiting = Some(command);
         self.shortcuts.taken = None;
         self.shortcuts.message =
-            format!("Press the new keys for “{}”, or Escape to leave it.", command.label());
+            format!("Press the new keys for “{}”, or Escape to leave it.", command.words());
     }
 
     /// Whether the next keys are meant as a shortcut.
@@ -329,8 +379,8 @@ impl Model {
         if let (Some(owner), false) = (owner, self.shortcuts.taken.as_ref() == Some(shortcut)) {
             self.shortcuts.message = format!(
                 "{shortcut} is already used for “{}”. Press it again to use it for “{}” instead.",
-                owner.label(),
-                command.label()
+                owner.words(),
+                command.words()
             );
             self.shortcuts.taken = Some(shortcut.clone());
             return true;
@@ -339,8 +389,8 @@ impl Model {
         self.shortcuts.waiting = None;
         self.shortcuts.taken = None;
         self.shortcuts.message = match owner {
-            Some(owner) => format!("Done. “{}” has no shortcut any more.", owner.label()),
-            None => format!("Done. “{}” is now {shortcut}.", command.label()),
+            Some(owner) => format!("Done. “{}” has no shortcut any more.", owner.words()),
+            None => format!("Done. “{}” is now {shortcut}.", command.words()),
         };
         self.actions.push(super::Action::ShortcutsChanged);
         true

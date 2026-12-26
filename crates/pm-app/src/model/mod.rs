@@ -2,6 +2,7 @@
 //! anything slow is handed over as an [`Action`].
 
 mod ai;
+mod arrange;
 mod crop;
 mod culling;
 mod details;
@@ -13,6 +14,7 @@ mod library;
 mod lightroom;
 mod marks;
 mod masks;
+mod menus;
 mod merges;
 mod presets;
 mod rows;
@@ -45,18 +47,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::Keymap;
 pub use ai::Ai;
+use arrange::Arrangement;
+pub use arrange::{FOOTER, FRAME, STRIP, THIN_FRAME};
 pub use crop::{CropTool, RATIOS};
 pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::{INTERFACE_SIZES, Item, ItemKind};
 use dialogs::{Palette, ShortcutEditor};
 pub use exports::{ExportBatch, ExportList};
-pub use import::{Candidate, ImportFolder, ImportScreen};
-pub use input::{FOOTER, FRAME, Held, STRIP};
+pub use import::{Candidate, ImportFolder, ImportScreen, Ticks};
+use input::Carry;
+pub use input::Held;
 use library::{Done, Log};
 pub use library::{MOST_SURVEYED, Screen, keyword_paths};
 pub use lightroom::TakeOver;
 pub use masks::{Brush, MaskTool, ShapeKind};
+pub use menus::Menu;
 pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
 use presets::{Applied, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
@@ -466,7 +472,8 @@ pub struct Model {
     pub keymap: Keymap,
 
     pub left_tab: LeftTab,
-    pub side_panels: bool,
+    pub left_panel: bool,
+    pub right_panel: bool,
     /// The bars along the top and bottom.
     pub bars: bool,
     pub light_theme: bool,
@@ -475,6 +482,14 @@ pub struct Model {
 
     pub screen: Screen,
     pub scroll: f32,
+    arrangement: Arrangement,
+    /// The photo under the pointer.
+    pub hover: Option<usize>,
+    /// Going up or down the rows: the photo it led to, and where across.
+    climbing: Option<(usize, f32)>,
+    /// The menu that is open, if there is one.
+    pub menu: Option<Menu>,
+    carry: Carry,
     /// How far the small pictures were moved away from the current one.
     strip_scroll: f32,
     /// The search field should get the keyboard.
@@ -498,6 +513,8 @@ pub struct Model {
     pub export: ExportOptions,
     /// Goes up when something other than the form has changed that.
     pub export_form: u64,
+    /// Which photos the export dialog is about.
+    pub export_scope: ExportScope,
     pub exports: ExportList,
     pub proof: ProofView,
     pub proofing: bool,
@@ -620,12 +637,18 @@ impl Model {
             shortcuts: ShortcutEditor::default(),
             keymap,
             left_tab: LeftTab::default(),
-            side_panels: true,
+            left_panel: true,
+            right_panel: true,
             bars: true,
             light_theme: false,
             second_window: false,
             screen: Screen::default(),
             scroll: 0.0,
+            arrangement: Arrangement::default(),
+            hover: None,
+            climbing: None,
+            menu: None,
+            carry: Carry::default(),
             strip_scroll: 0.0,
             wants_search: false,
             thumb_size: 170.0,
@@ -638,6 +661,7 @@ impl Model {
             chart: false,
             export: ExportOptions::default(),
             export_form: 0,
+            export_scope: ExportScope::ThisPhoto,
             exports: ExportList::default(),
             proof: ProofView::default(),
             proofing: false,
@@ -812,6 +836,7 @@ impl Model {
 
     /// The mouse button came up, wherever it is.
     pub fn let_go(&mut self) {
+        self.carry.from = None;
         self.finish_drag();
         self.finish_draft();
     }

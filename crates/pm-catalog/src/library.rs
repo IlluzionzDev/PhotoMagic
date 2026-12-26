@@ -515,10 +515,18 @@ impl Library {
         let highest = |last: Option<i64>| last.unwrap_or(0).max(FIRST_ID);
         self.used(highest(self.collections.keys().next_back().map(|c| c.0)));
         self.used(highest(self.keywords.keys().next_back().map(|k| k.0)));
-        if !self.collections.contains_key(&QUICK) {
-            let name = "Quick Collection".into();
-            let kind = Kind::Manual(BTreeSet::new());
-            self.put_collection(Collection { id: QUICK, parent: None, name, kind });
+        let name = "Quick collection";
+        match self.collections.get_mut(&QUICK) {
+            Some(quick) => quick.name = name.into(),
+            None => {
+                let kind = Kind::Manual(BTreeSet::new());
+                self.put_collection(Collection {
+                    id: QUICK,
+                    parent: None,
+                    name: name.into(),
+                    kind,
+                });
+            }
         }
         let ids: Vec<PhotoId> = self.photos.keys().copied().collect();
         self.index(ids);

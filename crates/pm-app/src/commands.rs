@@ -78,8 +78,9 @@ commands! {
 
     Undo "Edit" "Undo" ["Cmd+Z"];
     Redo "Edit" "Redo" ["Cmd+Shift+Z"];
-    CopySettings "Edit" "Copy Settings…" ["Cmd+Shift+C"];
-    PasteSettings "Edit" "Paste Settings" ["Cmd+Shift+V"];
+    CopyNow "Edit" "Copy Settings" ["Cmd+C"];
+    CopySettings "Edit" "Choose What to Copy…" ["Cmd+Shift+C"];
+    PasteSettings "Edit" "Paste Settings" ["Cmd+V", "Cmd+Shift+V"];
     PastePrevious "Edit" "Paste Settings from Previous Photo" ["Cmd+Alt+V"];
     Sync "Edit" "Sync Settings to Selected Photos…" ["Cmd+Shift+S"];
     AutoSync "Edit" "Auto Sync" ["Cmd+Alt+Shift+A"];
@@ -133,10 +134,10 @@ commands! {
     Straighten "Actions" "Straighten" ["Alt+R"];
     LensFix "Actions" "Fix Lens Distortion and Fringes" ["Alt+L"];
     BlackAndWhite "Actions" "Black and White" ["V"];
-    RemoveNoise "Actions" "Remove Noise…" ["Alt+N"];
+    RemoveNoise "Actions" "Denoise…" ["Alt+N"];
     LiftSubject "Actions" "Lift Subject" ["Alt+S"];
     DeepenSky "Actions" "Deepen Sky" ["Alt+K"];
-    SoftenBackground "Actions" "Soften Background" ["Alt+B"];
+    SoftenBackground "Actions" "Lens Blur" ["Alt+B"];
     AssistCulling "Actions" "Assisted Culling…" ["Cmd+Shift+U"];
     RepeatLast "Actions" "Do the Last Action Again" ["Cmd+Shift+D"];
     NewWorkflow "Actions" "New Workflow…" ["Alt+W"];
@@ -153,7 +154,7 @@ commands! {
     BrushMask "Retouch" "New Brush Mask" ["K"] Develop;
     LinearMask "Retouch" "New Linear Gradient" ["M"] Develop;
     RadialMask "Retouch" "New Radial Gradient" ["Shift+M"] Develop;
-    LuminanceMask "Retouch" "New Luminance Range" ["Shift+Q"] Develop;
+    LuminanceMask "Retouch" "New Light Range" ["Shift+Q"] Develop;
     ColourMask "Retouch" "New Colour Range" ["Shift+J"] Develop;
     SubjectMask "Retouch" "Mask the Subject" ["Shift+S"] Develop;
     BackgroundMask "Retouch" "Mask the Background" ["Shift+B"] Develop;
@@ -192,7 +193,7 @@ commands! {
     Library "View" "Grid" ["G"];
     Loupe "View" "One Photo" ["E"];
     CompareTwo "View" "Compare Two Photos" ["C"];
-    Survey "View" "Compare Selected Photos" ["N"];
+    Survey "View" "Survey Selected Photos" ["N"];
     Develop "View" "Develop" ["D"];
     FilterBar "View" "Filter Bar" ["\\"] Library;
     ThumbnailMarks "View" "Stars and Flags on Thumbnails" ["J"] Library;
@@ -213,6 +214,8 @@ commands! {
     FullScreen "View" "Full Screen" ["F"];
     SecondWindow "View" "Second Window" ["F11"];
     SidePanels "View" "Hide or Show Side Panels" ["Tab"];
+    LeftPanel "View" "Hide or Show Left Panel" ["F8"];
+    RightPanel "View" "Hide or Show Right Panel" ["F9"];
     AllPanels "View" "Hide or Show All Panels" ["Shift+Tab"];
     WalkControls "View" "Use Controls with Tab" ["F7"];
     LargerInterface "View" "Larger Interface" ["Cmd+Alt+="];
@@ -245,6 +248,18 @@ impl Command {
     pub fn offered() -> impl Iterator<Item = Self> {
         let has_home = !crate::updates::HOME.is_empty();
         Self::ALL.iter().copied().filter(move |c| has_home || *c != Self::LookForUpdate)
+    }
+
+    /// Its name inside the window, where only the first word has a capital.
+    pub fn words(self) -> String {
+        const NAMES: [&str; 3] = ["Lightroom", "PhotoMagic", "Tab"];
+        let mut words = self.label().split(' ');
+        let first = words.next().unwrap_or_default().to_owned();
+        words.fold(first, |text, word| {
+            let capitals = word.chars().filter(|c| c.is_uppercase()).count();
+            let is_name = capitals > 1 || NAMES.iter().any(|name| word.starts_with(name));
+            text + " " + &if is_name { word.to_owned() } else { word.to_lowercase() }
+        })
     }
 
     pub fn named(id: &str) -> Option<Self> {
@@ -504,6 +519,11 @@ impl Keymap {
         keys.join(" or ")
     }
 
+    /// Only the first of them, where there is little room.
+    pub fn first(&self, command: Command) -> String {
+        self.keys(command).first().map(Shortcut::to_string).unwrap_or_default()
+    }
+
     /// Gives a command one new shortcut, taking it away from any other.
     pub fn assign(&mut self, command: Command, shortcut: Shortcut) {
         for (other, keys) in Command::ALL.iter().zip(&mut self.keys) {
@@ -516,7 +536,8 @@ impl Keymap {
 
     /// What a command does and how to reach it from the keyboard.
     pub fn hint(&self, command: Command) -> String {
-        let label = command.label().trim_end_matches('…');
+        let words = command.words();
+        let label = words.trim_end_matches('…');
         match self.text(command) {
             keys if keys.is_empty() => label.into(),
             keys => format!("{label} ({keys})"),
@@ -549,9 +570,12 @@ pub fn match_words(name: &str, typed: &str) -> Option<usize> {
     let name = name.to_lowercase();
     let mut score = 0;
     for word in typed.to_lowercase().split_whitespace() {
-        let at = name.find(word)?;
-        let starts_word = at == 0 || !name[..at].ends_with(char::is_alphanumeric);
-        score += at + if starts_word { 0 } else { 100 };
+        let starts = |at: &usize| *at == 0 || !name[..*at].ends_with(char::is_alphanumeric);
+        let mut places = name.match_indices(word).map(|(at, _)| at);
+        score += match places.clone().find(starts) {
+            Some(at) => at,
+            None => places.next()? + 100,
+        };
     }
     Some(score)
 }

@@ -114,7 +114,7 @@ impl Row {
     pub fn label(self) -> &'static str {
         match self {
             Self::Slider(slider) => slider.label(),
-            Self::Angle => "Straighten",
+            Self::Angle => "Angle",
             Self::Local(slider) => slider.label(),
             Self::ProfileAmount | Self::PresetAmount | Self::MaskAmount => "Amount",
             Self::BrushSize | Self::SpotSize => "Size",

@@ -183,7 +183,7 @@ impl Shape {
             Self::Brush { .. } => "Brush",
             Self::Linear { .. } => "Linear gradient",
             Self::Radial { .. } => "Radial gradient",
-            Self::Luminance { .. } => "Luminance range",
+            Self::Luminance { .. } => "Light range",
             Self::Colour { .. } => "Colour range",
             Self::Subject => "Subject",
             Self::Sky => "Sky",

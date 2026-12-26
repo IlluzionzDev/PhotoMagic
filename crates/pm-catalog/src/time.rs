@@ -86,10 +86,24 @@ impl Civil {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
+    /// Such as `24 Dec`.
+    pub fn short_day(&self) -> String {
+        format!("{} {}", self.day, MONTHS[(self.month as usize - 1).min(11)])
+    }
+
+    /// Such as `24 Dec 2026`.
+    pub fn day_name(&self) -> String {
+        format!("{} {}", self.day, self.month_name())
+    }
+
+    /// Such as `Dec 2026`.
+    pub fn month_name(&self) -> String {
+        format!("{} {}", MONTHS[(self.month as usize - 1).min(11)], self.year)
+    }
+
     /// Such as `24 Dec 2026, 10:25`.
     pub fn read_out(&self) -> String {
-        let month = MONTHS[(self.month as usize - 1).min(11)];
-        format!("{} {month} {}, {:02}:{:02}", self.day, self.year, self.hour, self.minute)
+        format!("{}, {:02}:{:02}", self.day_name(), self.hour, self.minute)
     }
 }
 

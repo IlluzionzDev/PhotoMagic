@@ -5,7 +5,7 @@ use pm_edit::Crop;
 use super::{Model, Tool};
 
 /// Shapes offered for a crop, as width over height.
-pub const RATIOS: [(&str, Option<f32>); 8] = [
+pub const RATIOS: [(&str, Option<f32>); 10] = [
     ("Free", None),
     ("Original", None),
     ("1 × 1", Some(1.0)),
@@ -13,7 +13,9 @@ pub const RATIOS: [(&str, Option<f32>); 8] = [
     ("5 × 7", Some(7.0 / 5.0)),
     ("2 × 3", Some(3.0 / 2.0)),
     ("3 × 4", Some(4.0 / 3.0)),
+    ("16 × 10", Some(16.0 / 10.0)),
     ("16 × 9", Some(16.0 / 9.0)),
+    ("21 × 9", Some(21.0 / 9.0)),
 ];
 const ORIGINAL: usize = 1;
 
@@ -68,7 +70,7 @@ impl Model {
         self.dirty = true;
     }
 
-    pub(super) fn cancel_crop(&mut self) {
+    pub fn cancel_crop(&mut self) {
         let tool = std::mem::take(&mut self.tool);
         if let Tool::Crop(CropTool { before: (turns, crop), .. }) = tool {
             self.edit("Cancel crop", "", |s| {
@@ -100,7 +102,7 @@ impl Model {
     }
 
     /// Turns the crop's shape on its side.
-    pub(super) fn swap_ratio(&mut self) {
+    pub fn swap_ratio(&mut self) {
         let Some(photo) = self.photo_size() else { return };
         let crop = self.settings().crop.unwrap_or(Crop::FULL);
         let Tool::Crop(tool) = &mut self.tool else { return };

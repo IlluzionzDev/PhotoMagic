@@ -1,12 +1,14 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogButton as TextButton, ProgressLine, Sheet, SheetTitle } from "controls.slint";
+import { DialogButton as TextButton, DoneButton, ProgressLine, Sheet, SheetTitle } from "controls.slint";
 
 // Something that a trained model makes possible.
 export struct AiRow {
     title: string,
     // What it does, as the end of a sentence.
     about: string,
+    // The same, on its own.
+    does: string,
     size: string,
     // Who made it.
     by: string,
@@ -24,6 +26,7 @@ export global AiModels {
     in property <AiRow> wanted;
     // How much room results take up on the disk.
     in property <string> saved;
+    in property <bool> has-saved;
     callback get(int);
     callback stop(int);
     callback delete(int);
@@ -93,9 +96,8 @@ export component ModelsDialog inherits Sheet {
         }
         Rectangle {
             min-height: 120px;
-            // One of them has a third line.
-            preferred-height: AiModels.rows.length * 46px + 24px;
-            border-radius: 4px;
+            preferred-height: AiModels.rows.length * 46px + 8px;
+            border-radius: Theme.corner;
             background: Theme.sunken;
             ListView {
                 x: 4px;
@@ -123,7 +125,7 @@ export component ModelsDialog inherits Sheet {
                         x: 90px;
                         y: 6px;
                         width: parent.width - self.x - button.width - 90px;
-                        text: row.problem != "" ? row.problem : row.about;
+                        text: row.problem != "" ? row.problem : row.does;
                         color: row.problem != "" ? Theme.problem : Theme.text;
                         overflow: elide;
                     }
@@ -145,6 +147,7 @@ export component ModelsDialog inherits Sheet {
                         x: parent.width - self.width - 6px;
                         compact: true;
                         active: !row.is-ready;
+                        tint: row.is-ready ? Theme.quiet : Theme.text;
                         text: row.is-coming ? "Stop" : row.is-ready ? "Delete" : "Download";
                         clicked => {
                             if (row.is-coming) {
@@ -170,19 +173,19 @@ export component ModelsDialog inherits Sheet {
             spacing: 6px;
             Text {
                 horizontal-stretch: 1;
-                text: "What the models worked out is kept, so that it is there at once the next time. " + AiModels.saved;
+                text: "What they work out is kept, so that it is there at once the next time. " + AiModels.saved;
                 color: Theme.quiet;
                 vertical-alignment: center;
                 wrap: word-wrap;
             }
             VerticalLayout {
                 alignment: center;
-                TextButton { text: "Clear"; active: true; clicked => { AiModels.clear(); } }
+                TextButton { text: "Clear"; active: true; enabled: AiModels.has-saved; clicked => { AiModels.clear(); } }
             }
         }
         HorizontalLayout {
             alignment: end;
-            TextButton { text: "Done"; primary: true; clicked => { AiModels.close(); } }
+            DoneButton { }
         }
     }
 }

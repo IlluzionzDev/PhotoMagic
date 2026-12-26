@@ -1,7 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pm_catalog::{
-    Arrival, ContentId, Facts, Flag, Handling, ImportPlan, Kind, Label, Sort, SortBy, Source, Write,
+    Arrival, ContentId, Facts, Filter, Flag, Handling, ImportPlan, Kind, Label, Sort, SortBy,
+    Source, Write,
 };
 use pm_edit::{
     Combine, Crop, CurvePoint, LocalSlider, Mask, PointColour, Shape, Slider, SpotKind, UprightMode,
@@ -12,6 +13,7 @@ use super::input::Pointer;
 use super::*;
 use crate::commands::{Command, Place, Shortcut};
 
+mod library;
 mod workflows;
 
 const SHOT: WhiteBalance = WhiteBalance { kelvin: 5200.0, tint: 10.0 };
@@ -465,7 +467,7 @@ fn auto_sync_passes_on_only_what_moved() {
 fn clicks_in_the_library_select_like_everywhere_else() {
     let mut m = model();
     m.show_screen(Screen::Grid);
-    let layout = m.grid_layout();
+    let layout = m.grid_rows();
     let click = |m: &mut Model, index: usize, held: Held| {
         m.hold(held);
         let [x, y, w, h] = layout.rect(index);
@@ -487,7 +489,10 @@ fn clicks_in_the_library_select_like_everywhere_else() {
     assert_eq!(m.index, 3);
     assert_eq!(click(&mut m, 3, command), [3], "one photo always stays selected");
     assert_eq!(click(&mut m, 0, command), [0, 3]);
+    assert_eq!(m.index, 3, "adding one does not leave the photo that is current");
+    assert_eq!(click(&mut m, 0, Held::default()), [0, 3], "a click inside keeps the rest");
     assert_eq!(m.index, 0);
+    assert_eq!(click(&mut m, 2, Held::default()), [2], "one outside leaves only that");
 }
 
 #[test]
@@ -705,6 +710,16 @@ fn the_palette_finds_commands_sliders_and_presets() {
     m.palette_search(&preset);
     m.palette_choose(0);
     assert!(m.is_edited(m.photos[0]));
+
+    // Whatever was typed can be looked for among the photos, after everything else.
+    press(&mut m, "Cmd+Shift+P");
+    m.palette_search("grid");
+    assert_eq!(m.palette.found.last().unwrap().label, "Find photos with “grid”");
+    assert_ne!(m.palette.found[0].kind, crate::model::dialogs::ItemKind::Photos);
+    m.palette_search(" kea ");
+    assert!(press(&mut m, "Enter"), "nothing else is called that");
+    assert_eq!((m.screen, m.query.filter.text.as_str()), (Screen::Grid, "kea"));
+    assert!(m.filter_bar && m.filter_on, "it can be seen and changed");
 }
 
 #[test]
@@ -866,11 +881,12 @@ fn going_through_photos_with_a_filter_on_does_not_skip_any() {
     }
     assert_eq!(seen, "abcde");
     assert!(m.photos.is_empty());
-    // Escape shows everything again.
-    assert!(press(&mut m, "Escape"));
+    // Escape is pressed for all kinds of reasons, so it leaves the filter alone.
+    assert!(!press(&mut m, "Escape"));
+    assert!(m.photos.is_empty());
+    m.change_filter(|f| *f = Filter::default());
     follow(&mut m);
     assert_eq!(listed(&m), "a b c d e");
-    assert!(!press(&mut m, "Escape"));
 }
 
 #[test]
@@ -1771,14 +1787,14 @@ fn the_filter_goes_through_the_flaws() {
     let mut model = seen();
     model.close_dialog();
     let all = model.photos.clone();
-    let mut next = || {
-        model.next_flaw();
+    let mut found = |which| {
+        model.look_for_flaws(which);
         model.photos.clone()
     };
-    assert_eq!(next(), [all[3]]);
-    assert_eq!(next(), [all[0]]);
-    assert_eq!(next(), [all[0], all[3]]);
-    assert_eq!(next(), all);
+    assert_eq!(found(1), [all[3]]);
+    assert_eq!(found(2), [all[0]]);
+    assert_eq!(found(3), [all[0], all[3]]);
+    assert_eq!(found(0), all);
 }
 
 fn rating(model: &Model) -> u8 {

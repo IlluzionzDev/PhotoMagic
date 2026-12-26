@@ -175,7 +175,7 @@ impl Panels {
             Screen::Develop => 4,
             Screen::Import => 5,
         });
-        ui.set_filter_bar(model.filter_bar && model.bars && model.screen.is_library());
+        ui.set_filter_bar(model.filter_bar && model.bars && model.screen == Screen::Grid);
         ui.set_filmstrip(model.has_strip());
         ui.set_zoom_label(model.zoom_label().into());
         // Several are selected, so one name would say little.
@@ -189,15 +189,17 @@ impl Panels {
             _ => 0,
         });
         flow::show(ui, model);
-        ui.set_side_panels(model.side_panels);
+        ui.set_left_panel(model.left_panel);
+        ui.set_right_panel(model.right_panel);
         ui.set_bars(model.bars);
         ui.global::<ui::Theme>().set_light(model.light_theme);
         self.show_stage(ui, model);
+        self.show_floating(ui, model);
         self.show_retouch(ui, model);
         let mut shelf = self.shelf.borrow_mut();
         shelf.show_filters(ui, model);
         shelf.show_marks(ui, model);
-        if model.side_panels {
+        if model.right_panel {
             self.show_shot(ui, model);
             match model.screen {
                 Screen::Develop => {
@@ -210,13 +212,13 @@ impl Panels {
                 Screen::Import => shelf.show_import(ui, model, self.library),
                 _ => shelf.show_details(ui, model),
             }
-            if model.left_tab == LeftTab::Library {
-                shelf.show_sources(ui, model);
-            }
-            drop(shelf);
+        }
+        if model.left_panel && model.left_tab == LeftTab::Library {
+            shelf.show_sources(ui, model);
+        }
+        drop(shelf);
+        if model.left_panel {
             self.show_browse(ui, model);
-        } else {
-            drop(shelf);
         }
         self.show_dialog(ui, model);
     }
@@ -248,6 +250,16 @@ impl Panels {
             lines += &format!("M {ax:.1} {ay:.1} L {bx:.1} {by:.1} ");
         }
         stage.set_guide_path(lines.into());
+        stage.set_browsing(match model.browse {
+            Some(browse) if browse.profiles => "Choose a profile".into(),
+            Some(_) => "Choose a preset".into(),
+            None => "".into(),
+        });
+        let tried = model.preview.as_ref().and_then(|p| model.presets.find(&p.id));
+        let tried = tried.map_or("", |entry| entry.preset.name.as_str());
+        if stage.get_preview() != tried {
+            stage.set_preview(tried.into());
+        }
         let info = shelf::info_text(model);
         if stage.get_info() != info.as_str() {
             stage.set_info(info.into());
@@ -268,9 +280,53 @@ impl Panels {
                 (format!("Reference: {}", model.name_of(id)), "This photo".into())
             }
         };
+        stage.set_choosing(model.screen == Screen::Compare && !left.is_empty());
+        if let (Screen::Compare, Compare::Reference(best)) = (model.screen, model.compare) {
+            let marks =
+                |id| model.library.photo(id).map_or((0, 1), |p| (p.rating.into(), p.flag as i32));
+            let (stars, flag) = marks(best);
+            stage.set_left_stars(stars);
+            stage.set_left_flag(flag);
+            let (stars, flag) = model.current().map_or((0, 1), marks);
+            stage.set_right_stars(stars);
+            stage.set_right_flag(flag);
+        }
         stage.set_left_name(left.into());
         stage.set_right_name(right.into());
         stage.set_right_from(model.pane_left() / model.scale);
+        let out = model.take_out_at().map(|(_, at)| at);
+        stage.set_can_take_out(out.is_some());
+        let [x, y] = out.unwrap_or_default();
+        stage.set_take_out_x(x);
+        stage.set_take_out_y(y);
+    }
+
+    /// The menu at the pointer, and photos that are being dragged.
+    fn show_floating(&self, ui: &ui::App, model: &Model) {
+        let sources = ui.global::<ui::Sources>();
+        let (text, [x, y]) = model.carrying().unwrap_or_default();
+        if sources.get_carrying() != text.as_str() {
+            sources.set_carrying(text.into());
+        }
+        sources.set_carry_x(x + ui.get_photo_x());
+        sources.set_carry_y(y + ui.get_photo_y());
+
+        let shown = ui.global::<ui::PopupMenu>();
+        shown.set_is_open(model.menu.is_some());
+        let Some(menu) = &model.menu else { return };
+        let lines = menu.lines.iter().map(|line| ui::MenuLine {
+            text: line.text.as_str().into(),
+            keys: model.menu_keys(line).into(),
+            usable: line.usable,
+            on: line.on,
+            rule: line.act.is_none(),
+        });
+        set_list(shown.get_lines(), lines.collect(), |l| shown.set_lines(l));
+        shown.set_marks(menu.marks);
+        shown.set_upwards(menu.upwards);
+        shown.set_at(menu.chosen.map_or(-1, |c| c as i32));
+        shown.set_x(menu.at[0]);
+        shown.set_y(menu.at[1]);
     }
 
     /// Masks and healing: the panel, and what is drawn over the photo.
@@ -475,7 +531,7 @@ impl Panels {
                     self.presets_from = from;
                     let keys = |row: &PresetRow| {
                         let command = row.number.checked_sub(1).map(Command::for_favourite);
-                        command.map(|c| model.keymap.text(c)).unwrap_or_default()
+                        command.map(|c| model.keymap.first(c)).unwrap_or_default()
                     };
                     let rows = model.preset_rows().into_iter().map(|row| ui::PresetRow {
                         keys: keys(&row).into(),
@@ -554,12 +610,17 @@ impl Panels {
                     let icons = ui.global::<ui::Icons>();
                     let items = self.items.iter().map(|i| ui::ItemRow {
                         icon: match i.kind {
-                            ItemKind::Command | ItemKind::Action => icons.get_bolt(),
+                            ItemKind::Command | ItemKind::Action => match i.command() {
+                                Some(command) => flow::command_icon(&icons, command),
+                                None => icons.get_bolt(),
+                            },
                             ItemKind::Slider => icons.get_sliders(),
                             ItemKind::Preset => icons.get_presets(),
                             ItemKind::Workflow => icons.get_workflow(),
                             ItemKind::Collection => icons.get_collection(),
+                            ItemKind::Folder => icons.get_folder(),
                             ItemKind::Lens => icons.get_lens(),
+                            ItemKind::Photos => icons.get_search(),
                         },
                         label: i.label.as_str().into(),
                         hint: i.hint.as_str().into(),
@@ -573,7 +634,7 @@ impl Panels {
             Some(Dialog::Shortcuts) => {
                 let row = |(command, heading): (Command, bool)| ui::ShortcutRow {
                     id: command.id().into(),
-                    label: command.label().into(),
+                    label: command.words().into(),
                     menu: if heading { command.menu().into() } else { "".into() },
                     keys: model.keymap.text(command).into(),
                     waiting: model.shortcuts.waiting == Some(command),
@@ -604,6 +665,7 @@ impl Panels {
                     label: g.label().into(),
                     on: model.chosen_groups.contains(&g),
                 });
+                dialogs.set_any_group(!model.chosen_groups.is_empty());
                 if !dialogs.get_groups().iter().eq(rows.iter().cloned()) {
                     dialogs.set_groups(model_of(rows));
                 }
@@ -764,12 +826,15 @@ pub fn connect(
     on!(Adjust.on_clear_guides release, |m| m.clear_guides());
     on!(Adjust.on_set_ratio release, |m, i| m.set_ratio(i as usize));
     on!(Adjust.on_reset_crop release, |m| m.reset_crop());
+    on!(Adjust.on_swap_ratio release, |m| m.swap_ratio());
+    on!(Adjust.on_cancel_crop release, |m| m.cancel_crop());
 
     on!(Retouch.on_choose_mask release, |m, i| m.choose_mask(i as usize));
     on!(Retouch.on_toggle_mask release, |m, i| m.toggle_mask(i as usize));
     on!(Retouch.on_rename_mask release, |m, i, name| m.rename_mask(i as usize, &name));
     on!(Retouch.on_delete_mask release, |m, i| m.delete_mask(i as usize));
     on!(Retouch.on_duplicate_mask release, |m| m.duplicate_mask());
+    on!(Retouch.on_new_mask release, |m, x, y| m.open_mask_menu([x, y]));
     on!(Retouch.on_reset_mask release, |m| m.reset_mask());
     on!(Retouch.on_join_shape release, |m, kind, how| {
         let kind = ShapeKind::ALL[(kind as usize).min(ShapeKind::ALL.len() - 1)];
@@ -806,12 +871,7 @@ pub fn connect(
     on!(Browse.on_apply release, |m, id| m.apply_preset(&id));
     on!(Browse.on_toggle_group release, |m, name| m.toggle_group(&name));
     on!(Browse.on_star release, |m, id| m.actions.push(Action::ToggleFavourite(id.into())));
-    on!(Browse.on_preset_menu release, |m, id, _own, i| match i {
-        0 => m.actions.push(Action::SetDefault(Some(id.into()))),
-        1 => m.update_preset(&id),
-        2 => m.dialog = Some(Dialog::RenamePreset(id.into())),
-        _ => m.actions.push(Action::RemovePreset(id.into())),
-    });
+    on!(Browse.on_preset_menu release, |m, id, own, x, y| m.open_preset_menu(&id, own, [x, y]));
     on!(Browse.on_clear_default release, |m| m.actions.push(Action::SetDefault(None)));
     on!(Browse.on_go_to release, |m, row| m.go_to_row_of_history(row as usize));
     on!(Browse.on_use_snapshot release, |m, i| m.use_snapshot(i as usize));
@@ -839,6 +899,21 @@ pub fn connect(
     on!(Stage.on_pressed release, |m, x, y| m.pressed(x, y));
     on!(Stage.on_dragged keep, |m, x, y| m.dragged(x, y));
     on!(Stage.on_hovered keep, |m, x, y| m.hovered(x, y));
+    on!(Stage.on_pointer_left keep, |m| m.pointer_left());
+    on!(Stage.on_take_out release, |m| m.take_out());
+    on!(Stage.on_keep_this release, |m| m.promote());
+    on!(Stage.on_swap release, |m| m.swap_compared());
+    on!(Stage.on_right_clicked release, |m, x, y, at_x, at_y| {
+        m.right_clicked(x, y, [at_x, at_y]);
+    });
+    on!(Stage.on_end_browsing release, |m| {
+        m.browse = None;
+        m.dirty = true;
+    });
+    on!(Stage.on_zoom_menu release, |m, x, y| m.open_zoom_menu([x, y]));
+    on!(PopupMenu.on_choose release, |m, i| m.menu_choose(i as usize));
+    on!(PopupMenu.on_point keep, |m, i, on| m.menu_point(i as usize, on));
+    on!(PopupMenu.on_close release, |m| m.close_menu());
     on!(Stage.on_released keep, |m| m.let_go());
     on!(Stage.on_clicked keep, |m, x, y| m.clicked(x, y));
     on!(Stage.on_double_clicked keep, |m, x, y| m.double_clicked(x, y));
@@ -866,7 +941,7 @@ pub fn connect(
     });
     let state = model.clone();
     ui.global::<ui::Commands>().on_keys(move |id, _| {
-        let keys = |c| state.borrow().keymap.text(c);
+        let keys = |c| state.borrow().keymap.first(c);
         Command::named(&id).map(keys).unwrap_or_default().into()
     });
     on!(Commands.on_close_dialog release, |m| m.close_dialog());
@@ -908,10 +983,17 @@ pub fn connect(
         if plain.as_ref().is_some_and(|key| model.speed_press(key, repeat)) {
             return true;
         }
-        [plain, sign].into_iter().flatten().any(|key| {
+        let used = [plain, sign].into_iter().flatten().any(|key| {
             let held = |c: Command| repeat && !c.repeats();
             // Holding a key down should not switch something on and off.
             model.keymap.find(&key, model.key_place()).is_some_and(held) || model.key(&key)
-        })
+        });
+        let confirms = !used && !repeat && text == SharedString::from(Key::Return);
+        if let (true, true, Some(ui)) = (confirms, model.dialog.is_some(), weak.upgrade()) {
+            let keys = ui.global::<ui::Keys>();
+            keys.set_confirmed(keys.get_confirmed() + 1);
+            return true;
+        }
+        used
     });
 }

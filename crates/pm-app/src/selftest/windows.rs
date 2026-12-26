@@ -162,7 +162,7 @@ fn keyboard(app: &mut App, folder: &Path) -> Result<()> {
     while tab(app)? != second {
         stops += 1;
         ensure!(stops < 40, "Tab does not come back to where it started");
-        ensure!(app.model.borrow().side_panels, "Tab hid the panels behind the help");
+        ensure!(app.model.borrow().left_panel, "Tab hid the panels behind the help");
     }
     ensure!(stops >= 10, "only {stops} controls in the help can be reached");
     key(app, Key::Escape);
@@ -210,7 +210,7 @@ fn keyboard(app: &mut App, folder: &Path) -> Result<()> {
     settle(app)?;
     key(app, Key::Tab);
     settle(app)?;
-    ensure!(!app.model.borrow().side_panels, "Tab does not hide the panels any more");
+    ensure!(!app.model.borrow().left_panel, "Tab does not hide the panels any more");
     key(app, Key::Tab);
     settle(app)?;
     command(app, Command::Reset)

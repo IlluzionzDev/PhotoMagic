@@ -22,7 +22,7 @@ pub struct Pictures {
     tile_view: View,
     tiles: HashMap<String, wgpu::Texture>,
     /// What the tiles were drawn from.
-    tiles_of: Option<(Option<PhotoId>, Settings, (u32, u32))>,
+    tiles_of: Option<(Option<PhotoId>, Settings, u32)>,
 }
 
 /// A name to show under a tile, in output pixels.
@@ -167,11 +167,10 @@ impl Pictures {
         target: &wgpu::Texture,
     ) -> (Vec<Label>, bool) {
         let choices = model.choices();
-        let layout = model.browse_layout();
+        let layout = model.browse_rows();
         let scroll = model.browse.map_or(0.0, |b| b.scroll);
         let height = target.height() as f32;
-        let size = (layout.cell.0.max(1.0) as u32, layout.cell.1.max(1.0) as u32);
-        let of = Some((model.current(), model.settings(), size));
+        let of = Some((model.current(), model.settings(), model.area.0 as u32));
         if self.tiles_of != of {
             self.tiles.clear();
             self.tiles_of = of;
@@ -179,7 +178,7 @@ impl Pictures {
         clear(encoder, target);
 
         // Whatever has been scrolled far away is drawn again if it returns.
-        let visible = layout.visible(choices.len(), scroll, height);
+        let visible = layout.visible(scroll, height);
         let count = visible.len();
         let near = visible.start.saturating_sub(count)..visible.end + count;
         let near: Vec<&Choice> = choices.iter().take(near.end).skip(near.start).collect();
@@ -201,12 +200,12 @@ impl Pictures {
                 left -= 1;
                 let settings = &model.with_choice(choice);
                 let canvas: Canvas = photo.canvas(settings);
-                let area = [size.0 as f32, size.1 as f32];
+                let area = [w, h];
                 let placement = Placement::fitted(canvas, area, 0.0);
                 let show = Show::Picture;
                 let scene =
                     Scene { photo, settings, placement, space: self.space, show, headroom: 0.0 };
-                let tile = self.gpu.photo_target(size);
+                let tile = self.gpu.photo_target((w.max(1.0) as u32, h.max(1.0) as u32));
                 develop.render(encoder, &mut self.tile_view, &scene, &tile);
                 self.tiles.insert(choice.id.clone(), tile);
             }

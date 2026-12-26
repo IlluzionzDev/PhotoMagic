@@ -7,6 +7,7 @@ use pm_engine::needs_detail;
 use slint::ComponentHandle;
 
 use super::App;
+use crate::flow::count;
 use crate::loader::{Loaded, RawJob};
 use crate::model::{Compare, Model, Screen};
 use crate::{folders, ui};
@@ -18,6 +19,7 @@ enum Empty {
     Library = 1,
     Import = 2,
     Filtered = 3,
+    Source = 4,
 }
 
 /// GPU memory for decoded photos. The current photo always gets what it needs;
@@ -145,6 +147,7 @@ impl App {
         let entry = self.open_file(&model).and_then(|f| self.entries.get(&f));
         let failure = entry.and_then(|e| e.failure.as_ref());
         let mut empty = Empty::Not;
+        let mut title = String::new();
         let message = match model.current() {
             _ if model.screen == Screen::Import => {
                 let import = &model.import;
@@ -153,9 +156,12 @@ impl App {
                 } else if !import.found.is_empty() {
                     String::new()
                 } else if let Some(from) = &import.plan.from {
-                    format!("There are no photos in “{}”.", folders::name(from))
+                    empty = Empty::Import;
+                    title = format!("No photos in “{}”", folders::name(from));
+                    "Choose another folder or memory card.".into()
                 } else {
                     empty = Empty::Import;
+                    title = "What do you want to import?".into();
                     "Choose a folder or a memory card to see what is on it.".into()
                 }
             }
@@ -169,19 +175,27 @@ impl App {
             None if self.is_reading() => "Looking for photos…".into(),
             None if model.unfiltered > 0 => {
                 empty = Empty::Filtered;
-                "No photos match the filter.".into()
+                title = "No photos match the filter".into();
+                format!("Clear it to see all {}.", count(model.unfiltered, "photo"))
             }
             None if model.library.live().next().is_none() => {
                 empty = Empty::Library;
+                title = "No photos yet".into();
                 "Open a folder of photos to edit them where they are, or import them from a \
                  memory card."
                     .into()
             }
-            None => format!("There are no photos in “{}”.", model.source_name()),
+            None => {
+                empty = Empty::Source;
+                let about;
+                (title, about) = model.nothing_here();
+                about
+            }
         };
         let stage = self.ui.global::<ui::Stage>();
         stage.set_message(message.into());
         stage.set_empty(empty as i32);
+        stage.set_empty_title(title.into());
         stage.set_is_over_photo(model.screen.shows_photo() && failure.is_some());
     }
 
@@ -251,8 +265,9 @@ impl App {
         current.and_then(|f| self.entries.get(&f)).is_some_and(|e| e.smart)
     }
 
-    pub fn smart_ready(&self) -> bool {
-        self.smart_left == 0
+    /// How many smart previews are still to be made.
+    pub fn smart_waiting(&self) -> usize {
+        self.smart_left
     }
 
     pub fn neighbours_ready(&self) -> bool {

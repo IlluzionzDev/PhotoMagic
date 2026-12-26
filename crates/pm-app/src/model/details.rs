@@ -1,16 +1,21 @@
 //! What the panels of the library show: where photos come from, and what is
 //! known about the selected ones.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use pm_catalog::time::{Civil, here};
 use pm_catalog::{
     Added, Arrival, Collection, CollectionId, Flag, ImportPlan, KeywordId, Kind, Label, PhotoId,
     QUICK, Source, Words,
 };
-use pm_edit::Slider;
+use pm_edit::{Settings, Slider};
 
-use super::{Change, Model, keyword_paths};
+use super::{Change, Model, Screen, Step, keyword_paths};
+
+/// Reading the edits of more photos than this takes too long just to show values.
+const MOST_READ: usize = 200;
 
 /// A line in the list of folders and collections.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,7 +48,10 @@ pub enum RowKind {
 
 /// Settings that can be changed in steps without opening the photo, with a
 /// small and a large step.
-pub const QUICK_DEVELOP: [(&str, Slider, [f32; 2]); 8] = [
+pub const QUICK_DEVELOP: [(&str, Slider, [f32; 2]); 10] = [
+    // In percent of what it is, as a step means more in warm light.
+    ("Temperature", Slider::Temperature, [4.0, 12.0]),
+    ("Tint", Slider::Tint, [3.0, 10.0]),
     ("Exposure", Slider::Exposure, [0.33, 1.0]),
     ("Contrast", Slider::Contrast, [5.0, 20.0]),
     ("Highlights", Slider::Highlights, [5.0, 20.0]),
@@ -141,11 +149,11 @@ impl Model {
             source,
         };
         let target = self.target_collection();
-        let mut rows = vec![row(RowKind::BuiltIn, "All Photos", Some(Source::All))];
+        let mut rows = vec![row(RowKind::BuiltIn, "All photos", Some(Source::All))];
         if self.library.setting("last_import").is_some() {
-            rows.push(row(RowKind::BuiltIn, "Last Import", Some(Source::LastImport)));
+            rows.push(row(RowKind::BuiltIn, "Last import", Some(Source::LastImport)));
         }
-        let quick = row(RowKind::BuiltIn, "Quick Collection", Some(Source::Collection(QUICK)));
+        let quick = row(RowKind::BuiltIn, "Quick collection", Some(Source::Collection(QUICK)));
         rows.push(SourceRow { target: target == QUICK, ..quick });
 
         rows.push(row(RowKind::FolderHeading, "Folders", None));
@@ -219,7 +227,7 @@ impl Model {
 
     /// The rating, flag and label that the photos have in common.
     pub fn common_marks(&self) -> (Option<u8>, Option<Flag>, Option<Label>) {
-        let targets = self.targets();
+        let targets = self.marked();
         let mut photos = targets.iter().take(COMPARED).filter_map(|id| self.library.photo(*id));
         let Some(first) = photos.next() else { return (None, None, None) };
         let mut common = (Some(first.rating), Some(first.flag), Some(first.label));
@@ -343,7 +351,86 @@ impl Model {
     pub fn quick_develop(&mut self, which: usize, steps: i32) {
         let Some((_, slider, [small, large])) = QUICK_DEVELOP.get(which) else { return };
         let size = if steps.abs() > 1 { *large } else { *small };
-        self.edit_all(&Change::Nudge(*slider, size * steps.signum() as f32));
+        let by = size * steps.signum() as f32;
+        match slider {
+            Slider::Temperature => self.act_on_photos(Step::WhiteBalance { warmer: by, tint: 0.0 }),
+            Slider::Tint => self.act_on_photos(Step::WhiteBalance { warmer: 0.0, tint: by }),
+            _ => self.edit_all(&Change::Nudge(*slider, by)),
+        }
+    }
+
+    /// The photos whose values are shown there: those that the steps change, unless
+    /// there are too many of them.
+    fn quick_photos(&self) -> Vec<PhotoId> {
+        let is_shown = self.right_panel
+            && !matches!(self.screen, Screen::Develop | Screen::Import)
+            && !self.closed_details.contains(&0)
+            && self.selection.len() <= MOST_READ;
+        if is_shown { self.targets() } else { Vec::new() }
+    }
+
+    /// Reads the edits of those photos, a few at a time.
+    pub fn read_quick(&mut self) {
+        let start = Instant::now();
+        for id in self.quick_photos() {
+            let is_saved = self.library.photo(id).is_some_and(|p| p.saved);
+            if !is_saved || self.documents.contains_key(&id) || self.locked.contains_key(&id) {
+                continue;
+            }
+            if start.elapsed() > Duration::from_millis(8) {
+                self.dirty = true;
+                return;
+            }
+            self.load_document(id);
+        }
+    }
+
+    /// What each of them is now, and whether any photo has been changed there.
+    pub fn quick_values(&self) -> Vec<(String, bool)> {
+        // What the photos have in common so far.
+        #[derive(Clone, Copy)]
+        struct Shown {
+            value: Option<f32>,
+            differs: bool,
+            changed: bool,
+        }
+        let mut shown: Vec<Shown> = Vec::new();
+        let mut starts = HashMap::new();
+        for id in self.quick_photos() {
+            let known = self.documents.get(&id);
+            let (start, now) = match known {
+                Some(document) => (&document.start, &document.history.now),
+                None if self.library.photo(id).is_some_and(|p| !p.saved) => {
+                    let shot = self.shot_of(id);
+                    let start: &Settings =
+                        starts.entry(shot).or_insert_with_key(|shot| self.start_for(shot));
+                    (start, start)
+                }
+                // It has not been read yet, or it cannot be.
+                None => return vec![Default::default(); QUICK_DEVELOP.len()],
+            };
+            let is_first = shown.is_empty();
+            for (i, (_, slider, _)) in QUICK_DEVELOP.iter().enumerate() {
+                let value = slider.get(now);
+                let changed = value != slider.get(start);
+                if is_first {
+                    shown.push(Shown { value, differs: false, changed });
+                } else {
+                    let all = &mut shown[i];
+                    all.differs |= all.value != value;
+                    all.changed |= changed;
+                }
+            }
+        }
+        if shown.is_empty() {
+            return vec![Default::default(); QUICK_DEVELOP.len()];
+        }
+        let text = |((_, slider, _), shown): (&(_, Slider, _), &Shown)| match shown.value {
+            _ if shown.differs => ("Mixed".into(), shown.changed),
+            Some(value) => (slider.text(value), shown.changed),
+            None => ("As shot".into(), shown.changed),
+        };
+        QUICK_DEVELOP.iter().zip(&shown).map(text).collect()
     }
 
     /// What the camera and the catalog know about the current photo.

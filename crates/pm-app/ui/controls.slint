@@ -97,12 +97,16 @@ export component PanelTitle inherits Rectangle {
 export component TextButton inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    // After the text. An arrow says that a menu opens.
+    in property <string> arrow;
     // What it does and its shortcut, shown after resting on it.
     in property <string> tip;
     in property <bool> active;
     in property <bool> enabled: true;
     // The one that does what the window is for.
     in property <bool> primary;
+    // Return does the same, in a dialog.
+    in property <bool> confirms: root.primary;
     in property <bool> compact;
     in property <bool> in-dialog;
     // In place of the usual colour of the picture.
@@ -115,9 +119,11 @@ export component TextButton inherits Rectangle {
     private property <length> between: root.icon != "" && root.text != "" ? 6px : 0px;
     private property <length> picture: root.icon != "" ? (compact ? 14px : 16px) : 0px;
     private property <length> words: root.text != "" ? label.preferred-width : 0px;
+    private property <length> tail: root.arrow != "" ? 15px : 0px;
+    private property <bool> only-icon: root.text == "" && root.arrow == "";
     private property <brush> ink: !root.enabled ? Theme.faint : root.primary ? Theme.on-accent
         : root.active || touch.has-hover ? Theme.bright : root.tint;
-    width: root.text == "" ? root.height + (compact ? 0px : 2px) : side * 2 + picture + between + words;
+    width: root.only-icon ? root.height + (compact ? 0px : 2px) : side * 2 + picture + between + words + tail;
     height: compact ? 24px : 28px;
     border-radius: Theme.corner;
     background: !enabled ? (primary ? Theme.hover : transparent)
@@ -130,18 +136,24 @@ export component TextButton inherits Rectangle {
     accessible-enabled: root.enabled;
     accessible-action-default => { root.clicked(); }
     if root.icon != "": Icon {
-        x: root.text == "" ? (parent.width - self.width) / 2 : root.side;
+        x: root.only-icon ? (parent.width - self.width) / 2 : root.side;
         path: root.icon;
         size: root.picture;
         colour: root.ink;
     }
     label := Text {
-        x: root.width / 2 + (root.picture + root.between - self.width) / 2;
+        x: (root.width + root.picture + root.between - root.tail - self.width) / 2;
         width: self.preferred-width;
         text: root.text;
         color: root.ink;
         font-size: Theme.body;
         font-weight: root.primary ? 600 : 400;
+    }
+    if root.arrow != "": Icon {
+        x: parent.width - self.width - root.side + 2px;
+        path: root.arrow;
+        size: 11px;
+        colour: !root.enabled ? Theme.faint : Theme.quiet;
     }
     touch := Touch {
         enabled: root.enabled;
@@ -149,6 +161,12 @@ export component TextButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
     Reach { in-dialog: root.in-dialog; usable: root.enabled; used => { root.clicked(); } }
+    if root.confirms && root.in-dialog: Rectangle {
+        private property <int> confirmed: Keys.confirmed;
+        width: 0px;
+        height: 0px;
+        changed confirmed => { if (root.enabled) { root.clicked(); } }
+    }
 }
 
 // A box to tick, with its text beside it.
@@ -158,7 +176,11 @@ export component Tick inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> in-dialog;
     callback toggled;
-    height: 24px;
+    // As tall as whatever is beside it, so that both are on one line.
+    min-height: 24px;
+    preferred-height: 24px;
+    max-height: 28px;
+    vertical-stretch: 0;
     min-width: label.preferred-width + 24px;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -168,15 +190,16 @@ export component Tick inherits Rectangle {
         x: 0px;
         width: 15px;
         height: 15px;
-        border-radius: 4px;
+        border-radius: Theme.small-corner;
         border-width: root.on && root.enabled ? 0px : 1px;
         border-color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.quiet : Theme.faint;
-        background: root.on && root.enabled ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+        background: root.on && root.enabled ? (touch.has-hover ? Theme.bright : Theme.knob)
+            : touch.has-hover ? Theme.hover : transparent;
         if root.on: Icon {
             path: Icons.check;
             size: 12px;
             thickness: 1.8px;
-            colour: root.enabled ? Theme.on-accent : Theme.faint;
+            colour: root.enabled ? Theme.panel : Theme.faint;
         }
     }
     label := Text {
@@ -203,7 +226,10 @@ export component Switch inherits Rectangle {
     in property <string> tip;
     in property <bool> in-dialog;
     callback toggled;
-    height: 24px;
+    min-height: 24px;
+    preferred-height: 24px;
+    max-height: 28px;
+    vertical-stretch: 0;
     min-width: root.text == "" ? 30px : label.preferred-width + 40px;
     accessible-role: switch;
     accessible-label: root.text;
@@ -269,7 +295,7 @@ export component KeyCap inherits Rectangle {
     out property <length> preferred: label.preferred-width + 10px;
     width: root.preferred;
     height: 18px;
-    border-radius: 4px;
+    border-radius: Theme.small-corner;
     border-width: 1px;
     border-color: Theme.edge;
     background: Theme.hover;
@@ -316,14 +342,14 @@ export component LevelSlider inherits Rectangle {
         root.changed(root.value);
     }
     Rectangle {
-        x: 6px;
-        width: root.span;
+        x: 0px;
+        width: parent.width;
         height: 3px;
         border-radius: 1.5px;
         background: Theme.track;
         Rectangle {
             x: 0px;
-            width: parent.width * root.share;
+            width: root.span * root.share + 6px;
             border-radius: 1.5px;
             background: root.enabled ? Theme.quiet : Theme.faint;
         }
@@ -365,6 +391,8 @@ export component Field inherits Rectangle {
     in property <string> icon;
     in property <bool> focus-at-start;
     in property <bool> in-dialog;
+    // Whether Return also presses the main button of the dialog.
+    in property <bool> confirms: root.in-dialog;
     callback edited(string);
     callback accepted(string);
     // The keyboard went elsewhere.
@@ -375,7 +403,7 @@ export component Field inherits Rectangle {
     border-radius: Theme.corner;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent : hover.has-hover ? Theme.edge : Theme.line;
-    background: Theme.sunken;
+    background: Theme.field;
     clip: true;
     hover := TouchArea { mouse-cursor: MouseCursor.text; clicked => { root.take-focus(); } }
     if root.icon != "": Icon {
@@ -386,8 +414,10 @@ export component Field inherits Rectangle {
     }
     if input.text == "": Text {
         x: root.start;
+        width: parent.width - self.x - 8px;
         text: root.placeholder;
-        color: Theme.faint;
+        color: Theme.hint;
+        overflow: elide;
     }
     input := TextInput {
         x: root.start;
@@ -403,7 +433,10 @@ export component Field inherits Rectangle {
         enabled: root.in-dialog || !Keys.in-dialog;
         init => { if (root.focus-at-start) { self.focus(); self.select-all(); } }
         edited => { root.edited(self.text); }
-        accepted => { root.accepted(self.text); }
+        accepted => {
+            root.accepted(self.text);
+            if (root.confirms) { Keys.confirmed += 1; }
+        }
         changed has-focus => { if (!self.has-focus) { root.left(); } }
         key-pressed(event) => {
             if (event.text == Key.Escape || event.text == Key.UpArrow || event.text == Key.DownArrow) {
@@ -451,7 +484,6 @@ export component AdjustmentSlider inherits Rectangle {
     private property <bool> revealed;
 
     height: 34px;
-    background: data.selected ? Theme.hover : transparent;
     accessible-role: slider;
     accessible-label: data.label;
     accessible-value: data.text;
@@ -468,6 +500,12 @@ export component AdjustmentSlider inherits Rectangle {
         }
     }
 
+    if data.selected: Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        border-radius: Theme.corner;
+        background: Theme.hover;
+    }
     Text {
         x: root.inset;
         y: 3px;
@@ -549,8 +587,8 @@ export component AdjustmentSlider inherits Rectangle {
         y: 1px;
         width: 64px;
         height: 20px;
-        background: Theme.sunken;
-        border-radius: 4px;
+        background: Theme.field;
+        border-radius: Theme.small-corner;
         border-width: 1px;
         border-color: Theme.accent;
         input := TextInput {
@@ -598,7 +636,7 @@ export component MenuList inherits Rectangle {
     callback chosen(int);
     private property <length> line: 26px;
     background: Theme.raised;
-    border-radius: 8px;
+    border-radius: Theme.round;
     border-width: 1px;
     border-color: Theme.edge;
     for name[index] in root.items: Rectangle {
@@ -606,7 +644,7 @@ export component MenuList inherits Rectangle {
         y: 4px + index * root.line;
         width: parent.width - 8px;
         height: root.line;
-        border-radius: 5px;
+        border-radius: Theme.corner;
         background: item.has-hover ? Theme.chosen : transparent;
         accessible-role: list-item;
         accessible-label: name;
@@ -642,6 +680,10 @@ export component Choice inherits Rectangle {
     in property <bool> upwards;
     // Wider than the button, for longer names.
     in property <length> list-width: root.width;
+    // In place of the name of what is chosen.
+    in property <string> shown;
+    // Something other than usual is chosen.
+    in property <bool> active;
     callback chosen(int);
 
     private property <length> line: 26px;
@@ -650,14 +692,15 @@ export component Choice inherits Rectangle {
     preferred-width: self.min-width;
     height: 28px;
     border-radius: Theme.corner;
-    background: !enabled ? transparent : touch.has-hover ? Theme.strong : plain ? transparent : Theme.chosen;
+    background: !enabled ? transparent : plain && !active ? (touch.has-hover ? Theme.hover : transparent)
+        : touch.has-hover ? Theme.strong : Theme.chosen;
     accessible-role: combobox;
     accessible-value: current < 0 ? otherwise : model[current];
     label := Text {
         x: 10px;
         width: parent.width - 28px;
-        text: root.current < 0 ? root.otherwise : root.model[root.current];
-        color: !root.enabled ? Theme.faint : root.plain && !touch.has-hover ? Theme.text : Theme.bright;
+        text: root.shown != "" ? root.shown : root.current < 0 ? root.otherwise : root.model[root.current];
+        color: !root.enabled ? Theme.faint : root.plain && !root.active && !touch.has-hover ? Theme.text : Theme.bright;
         overflow: elide;
     }
     Icon {
@@ -708,7 +751,8 @@ export component Choice inherits Rectangle {
 export component Tabs inherits Rectangle {
     in property <[string]> names;
     in property <int> current;
-    in property <length> inset: 14px;
+    in property <length> inset: 8px;
+    in property <bool> in-dialog;
     callback chosen(int);
     height: 34px;
     Rectangle {
@@ -723,7 +767,7 @@ export component Tabs inherits Rectangle {
             spacing: 1px;
             for name[index] in root.names: Rectangle {
                 horizontal-stretch: 1;
-                border-radius: 4px;
+                border-radius: Theme.small-corner;
                 background: index == root.current ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
                 accessible-role: tab;
                 accessible-label: name;
@@ -735,7 +779,7 @@ export component Tabs inherits Rectangle {
                     color: index == root.current || touch.has-hover ? Theme.bright : Theme.quiet;
                 }
                 touch := TouchArea { clicked => { root.chosen(index); } }
-                Reach { ring-radius: 4px; used => { root.chosen(index); } }
+                Reach { in-dialog: root.in-dialog; ring-radius: Theme.small-corner; used => { root.chosen(index); } }
             }
         }
     }
@@ -834,7 +878,7 @@ export component PartHeader inherits Rectangle {
 // Floats over everything else.
 export component Sheet inherits Rectangle {
     background: Theme.raised;
-    border-radius: 12px;
+    border-radius: Theme.round;
     border-width: 1px;
     border-color: Theme.edge;
     drop-shadow-blur: 32px;
@@ -989,6 +1033,15 @@ export component DialogButton inherits TextButton { in-dialog: true; }
 export component DialogTick inherits Tick { in-dialog: true; }
 export component DialogChoice inherits Choice { in-dialog: true; }
 export component DialogField inherits Field { in-dialog: true; }
+export component DialogTabs inherits Tabs { in-dialog: true; inset: 0px; height: 30px; }
+export component DialogSwitch inherits Switch { in-dialog: true; }
+// Closes a window in which everything has happened already.
+export component DoneButton inherits DialogButton {
+    text: "Done";
+    active: true;
+    confirms: true;
+    clicked => { Commands.close-dialog(); }
+}
 export component DialogLevel inherits LevelSlider { in-dialog: true; }
 
 export struct Frame { x: length, y: length, width: length, height: length }

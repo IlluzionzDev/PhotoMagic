@@ -42,6 +42,8 @@ pub enum Column {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Value {
     Unknown,
+    /// Counted from the year 0. Days are numbers.
+    Month(i64),
     Number(i64),
     Name(Arc<str>),
     Keyword(KeywordId),
@@ -67,6 +69,9 @@ impl Column {
             true => Value::Unknown,
             false => Value::Name(name.clone()),
         };
+        if self == Self::Date {
+            value(Value::Month(month_of(file.facts.time())));
+        }
         value(match self {
             Self::Date => Value::Number(file.facts.time().div_euclid(DAY)),
             Self::Camera => name(&file.facts.camera),
@@ -87,7 +92,11 @@ impl Column {
         match (self, value) {
             (Self::Keyword, Value::Unknown) => "None".into(),
             (_, Value::Unknown) => "Unknown".into(),
-            (Self::Date, Value::Number(day)) => Civil::from_seconds(day * DAY).day_text(),
+            (Self::Date, Value::Number(day)) => Civil::from_seconds(day * DAY).day_name(),
+            (_, Value::Month(month)) => {
+                let (year, month) = (month.div_euclid(12), month.rem_euclid(12));
+                Civil::date(year as i32, month as u32 + 1, 1).month_name()
+            }
             (Self::Aperture, Value::Number(tenths)) => format!("f/{:.1}", *tenths as f64 / 10.0),
             (_, Value::Number(number)) => number.to_string(),
             (_, Value::Name(name)) => name.to_string(),
@@ -96,6 +105,11 @@ impl Column {
             }
         }
     }
+}
+
+fn month_of(seconds: i64) -> i64 {
+    let day = Civil::from_seconds(seconds);
+    i64::from(day.year) * 12 + i64::from(day.month) - 1
 }
 
 /// Narrows down what is shown. Empty parts allow everything.
@@ -121,8 +135,20 @@ impl Filter {
         *self == Self { compare: self.compare, ..Self::default() }
     }
 
-    fn matcher(&self) -> impl Fn(&Photo, &File) -> bool + '_ {
-        let words: Vec<String> = self.text.split_whitespace().map(|w| w.to_lowercase()).collect();
+    fn matcher(&self, library: &Library) -> impl Fn(&Photo, &File) -> bool + '_ {
+        let words = self.text.split_whitespace().map(|w| w.to_lowercase());
+        // The folder counts too, and the one around it.
+        let in_name = |path: &Path, word: &str| {
+            let names = path.iter().rev().take(2);
+            names.into_iter().any(|n| n.to_string_lossy().to_lowercase().contains(word))
+        };
+        let words: Vec<(String, HashSet<FolderId>)> = words
+            .map(|word| {
+                let folders = library.folders().filter(|(_, path)| in_name(path, &word));
+                let folders = folders.map(|(id, _)| id).collect();
+                (word, folders)
+            })
+            .collect();
         move |photo, file| {
             let stars = match self.compare {
                 _ if self.stars == 0 => true,
@@ -137,10 +163,40 @@ impl Filter {
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
                 && self.edited.is_none_or(|e| e == (photo.look != 0))
-                && words.iter().all(|w| photo.text.contains(w.as_str()))
+                && words
+                    .iter()
+                    .all(|(w, folders)| photo.text.contains(&**w) || folders.contains(&file.folder))
                 && self.columns.iter().all(|(c, wanted)| in_column(*c, wanted, photo, file))
         }
     }
+}
+
+/// More days than anyone would look through.
+const MOST_DAYS: usize = 40;
+
+/// Leaves out months if there is only one, and days if there are very many. Those of a
+/// month that was chosen stay.
+fn fold_days(counts: &mut HashMap<Value, usize>, wanted: Option<&BTreeSet<Value>>) {
+    let is_month = |v: &Value| matches!(v, Value::Month(_));
+    let months = counts.keys().filter(|v| is_month(v)).count();
+    if months < 2 {
+        return counts.retain(|v, _| !is_month(v));
+    }
+    if counts.len() - months <= MOST_DAYS {
+        return;
+    }
+    let mut open: HashSet<i64> = HashSet::new();
+    for value in wanted.into_iter().flatten() {
+        match value {
+            Value::Month(month) => _ = open.insert(*month),
+            Value::Number(day) => _ = open.insert(month_of(day * DAY)),
+            _ => {}
+        }
+    }
+    counts.retain(|v, _| match v {
+        Value::Number(day) => open.contains(&month_of(day * DAY)),
+        _ => true,
+    });
 }
 
 fn in_column(column: Column, wanted: &BTreeSet<Value>, photo: &Photo, file: &File) -> bool {
@@ -267,9 +323,15 @@ impl Library {
         }
     }
 
+    /// Every photo where the query looks, whatever its filter says.
+    pub fn inside(&self, query: &Query) -> impl Iterator<Item = &Photo> {
+        let inside = self.in_source(&query.source, query.subfolders);
+        self.live().filter(move |(photo, file)| inside(photo, file)).map(|(photo, _)| photo)
+    }
+
     pub fn list(&self, query: &Query) -> Listing {
         let inside = self.in_source(&query.source, query.subfolders);
-        let passes = query.filter.matcher();
+        let passes = query.filter.matcher(self);
         let mut unfiltered = 0;
         let mut found: Vec<(&Photo, &File)> = Vec::new();
         for (photo, file) in self.live() {
@@ -362,7 +424,7 @@ impl Library {
     pub fn columns(&self, query: &Query) -> Vec<Vec<(Value, usize)>> {
         let inside = self.in_source(&query.source, query.subfolders);
         let others = Filter { columns: BTreeMap::new(), ..query.filter.clone() };
-        let passes = others.matcher();
+        let passes = others.matcher(self);
         let mut left: Vec<(&Photo, &File)> =
             self.live().filter(|(p, f)| inside(p, f) && passes(p, f)).collect();
         let mut columns = Vec::new();
@@ -371,10 +433,21 @@ impl Library {
             for (photo, file) in &left {
                 column.each(photo, file, |v| *counts.entry(v).or_default() += 1);
             }
+            let wanted = query.filter.columns.get(&column);
+            if column == Column::Date {
+                fold_days(&mut counts, wanted);
+            }
             let mut rows: Vec<_> = counts.into_iter().collect();
             rows.sort_unstable_by(|a, b| match column {
-                // The newest day first, and names in alphabetical order.
-                Column::Date => b.0.cmp(&a.0),
+                // The newest month first with its days below, and names in alphabetical order.
+                Column::Date => {
+                    let place = |v: &Value| match v {
+                        Value::Month(month) => (*month, i64::MAX),
+                        Value::Number(day) => (month_of(day * DAY), *day),
+                        _ => (i64::MIN, 0),
+                    };
+                    place(&b.0).cmp(&place(&a.0))
+                }
                 Column::Keyword => {
                     let name = |v| column.value_label(self, v).to_lowercase();
                     name(&a.0).cmp(&name(&b.0))
@@ -382,7 +455,7 @@ impl Library {
                 _ => a.0.cmp(&b.0),
             });
             columns.push(rows);
-            if let Some(wanted) = query.filter.columns.get(&column) {
+            if let Some(wanted) = wanted {
                 left.retain(|(p, f)| in_column(column, wanted, p, f));
             }
         }

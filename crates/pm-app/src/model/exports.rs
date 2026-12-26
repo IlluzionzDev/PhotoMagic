@@ -8,12 +8,12 @@ use anyhow::Result;
 use pm_catalog::{Naming, PhotoId};
 use pm_edit::Canvas;
 use pm_export::{
-    About, Afterwards, ColourSpace, Existing, ExportOptions, ExportPreset, MarkKind, first_presets,
-    wanted_path,
+    About, Afterwards, ColourSpace, Existing, ExportOptions, ExportPreset, MarkKind, Size,
+    first_presets, wanted_path,
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Change, ExportFile, ExportScope, Model};
+use super::{Change, Dialog, ExportFile, ExportScope, Model};
 
 /// Saved export settings, and which of them are ticked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +89,28 @@ pub struct ExportBatch {
     pub names: HashMap<PhotoId, Vec<String>>,
 }
 
+/// Such as `JPEG, quality 90, long edge 2048 px`.
+fn describe(options: &ExportOptions) -> String {
+    let mut parts = vec![options.format.label().to_owned()];
+    if options.format.has_quality() {
+        parts.push(format!("quality {}", options.quality));
+    }
+    if options.format.is_drawn() {
+        parts.push(match options.size {
+            Size::Full => "full size".into(),
+            Size::LongEdge(edge) => format!("long edge {edge} px"),
+            Size::ShortEdge(edge) => format!("short edge {edge} px"),
+            Size::Within(width, height) => format!("within {width} × {height} px"),
+            Size::Megapixels(millions) => format!("{millions} megapixels"),
+            Size::Percent(share) => format!("{share}% of its size"),
+        });
+    }
+    if options.watermark.is_some() {
+        parts.push("with a watermark".into());
+    }
+    parts.join(", ")
+}
+
 impl Model {
     pub fn photos_of(&self, scope: ExportScope) -> Vec<PhotoId> {
         match scope {
@@ -97,6 +119,57 @@ impl Model {
             ExportScope::EditedPhotos => self.edited(),
             ExportScope::Targets => self.targets(),
         }
+    }
+
+    pub(super) fn open_export(&mut self) {
+        // What is selected is what is most likely meant.
+        self.export_scope = match self.selection.len() {
+            0 | 1 => ExportScope::ThisPhoto,
+            _ => ExportScope::SelectedPhotos,
+        };
+        self.dialog = Some(Dialog::Export);
+        self.export_form += 1;
+    }
+
+    /// The photos to choose from when exporting, by name.
+    pub fn export_scopes(&self) -> Vec<(ExportScope, String)> {
+        let mut scopes = vec![(ExportScope::ThisPhoto, "This photo".to_owned())];
+        let selected = self.selection.len();
+        if selected > 1 {
+            scopes.push((ExportScope::SelectedPhotos, format!("{selected} selected")));
+        }
+        match self.edited().len() {
+            0 => {}
+            edited => scopes.push((ExportScope::EditedPhotos, format!("{edited} edited"))),
+        }
+        scopes
+    }
+
+    /// What the main button says: how many files there will be, or photos if that is the same.
+    pub fn export_button(&self) -> String {
+        let (photos, kinds) =
+            (self.photos_of(self.export_scope).len(), self.exports.ticked.len().max(1));
+        match (photos, kinds) {
+            (0 | 1, 1) => "Export".into(),
+            (_, 1) => format!("Export {photos} photos"),
+            _ => format!("Export {} files", photos * kinds),
+        }
+    }
+
+    /// The name of each ticked preset, what it makes and where that goes.
+    pub fn export_kinds(&self) -> Vec<(String, String, String)> {
+        let list = &self.exports;
+        let ticked = list.presets.iter().filter(|p| list.ticked.contains(&p.name));
+        let kind = |preset: &ExportPreset| {
+            let options = &preset.options;
+            let folder = options.folder.as_ref().or(self.export.folder.as_ref());
+            let mut place = folder.map_or("Asks for a folder".into(), |f| crate::folders::name(f));
+            if !options.subfolder.trim().is_empty() {
+                place += &format!(" / {}", options.subfolder.trim());
+            }
+            (preset.name.clone(), describe(options), place)
+        };
+        ticked.map(kind).collect()
     }
 
     /// What to make of each photo: all ticked presets, or else what is in the form.
@@ -121,6 +194,8 @@ impl Model {
         let folder = preset.options.folder.clone().or_else(|| self.export.folder.take());
         self.export = ExportOptions { folder, ..preset.options.clone() };
         self.exports.chosen = Some(preset.name.clone());
+        // The form is what counts from now on.
+        self.exports.ticked.clear();
         self.export_form += 1;
     }
 

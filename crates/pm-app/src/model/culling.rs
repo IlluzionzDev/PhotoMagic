@@ -279,14 +279,15 @@ impl Model {
 
     /// Goes through what the filter bar can look for: nothing, photos out of
     /// focus, closed eyes, or either.
-    pub fn next_flaw(&mut self) {
+    /// Nothing special, out of focus, eyes closed, or either of them.
+    pub fn look_for_flaws(&mut self, which: usize) {
         let below = Some(self.cull.soft_below);
         self.change_filter(|f| {
-            (f.soft_below, f.closed_eyes) = match (f.soft_below, f.closed_eyes) {
-                (None, false) => (below, false),
-                (Some(_), false) => (None, true),
-                (None, true) => (below, true),
-                (Some(_), true) => (None, false),
+            (f.soft_below, f.closed_eyes) = match which {
+                1 => (below, false),
+                2 => (None, true),
+                3 => (below, true),
+                _ => (None, false),
             };
         });
     }

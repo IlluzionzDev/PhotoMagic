@@ -108,6 +108,14 @@ impl Model {
         Some(if self.settings().turns % 2 == 1 { (h, w) } else { (w, h) })
     }
 
+    /// The width of the photo on screen over its height, with its edit.
+    pub(super) fn photo_shape(&self) -> f32 {
+        self.photo_size().map_or(1.5, |size| {
+            let canvas = Canvas::cropped(size, self.settings().crop);
+            canvas.width / canvas.height
+        })
+    }
+
     pub fn is_split(&self) -> bool {
         self.screen.shows_photo()
             && matches!(self.compare, Compare::SideBySide | Compare::Reference(_))
@@ -244,7 +252,7 @@ impl Model {
         self.zoom_to(next, if over { self.pointer } else { self.middle() });
     }
 
-    fn middle(&self) -> [f32; 2] {
+    pub(super) fn middle(&self) -> [f32; 2] {
         [self.pane_left() + self.pane()[0] / 2.0, self.area.1 / 2.0]
     }
 

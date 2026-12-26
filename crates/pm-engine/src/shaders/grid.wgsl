@@ -2,25 +2,25 @@
 
 struct Params { srgb_to_display: mat3x3f, size: vec2f, scale: f32, surround: f32 }
 struct Cell {
-    @location(0) card: vec4f,    // x, y, width, height of the whole cell in pixels
-    @location(1) photo: vec4f,   // where the picture is
+    @location(0) place: vec4f,   // x, y, width, height of the space for the picture, in pixels
+    @location(1) photo: vec4f,   // where the picture is within it
     @location(2) layer: u32,     // atlas layer, or NONE while loading
     // bit 0: current, 1: edited, 2: selected, 3-5: stars, 6-7: picked or rejected,
     // 8-10: label, 11: virtual copy, 12: missing, 13: faded, 14: out of focus,
-    // 15: eyes closed
+    // 15: eyes closed, 16: under the pointer, 17-18: can be ticked, and is
     @location(3) state: u32,
     @location(4) stack: u32,     // place, and count in the upper half
-    @location(5) footer: f32,    // height of the strip for stars and flags
+    @location(5) around: vec2f,  // room for a ring, and below that for stars and flags
 }
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) at: vec2f,
-    @location(1) @interpolate(flat) card: vec4f,
+    @location(1) @interpolate(flat) place: vec4f,
     @location(2) @interpolate(flat) photo: vec4f,
     @location(3) @interpolate(flat) layer: u32,
     @location(4) @interpolate(flat) state: u32,
     @location(5) @interpolate(flat) stack: u32,
-    @location(6) @interpolate(flat) footer: f32,
+    @location(6) @interpolate(flat) around: vec2f,
 }
 
 const NONE = 0xffffffffu;
@@ -41,16 +41,18 @@ fn shown(srgb: vec3f) -> vec3f { return encode(p.srgb_to_display * decode(srgb))
 @vertex
 fn vertex(@builtin(vertex_index) index: u32, cell: Cell) -> Vertex {
     let corner = vec2f(f32(index & 1u), f32(index >> 1u));
-    let at = cell.card.xy + corner * cell.card.zw;
+    let ring = vec2f(cell.around.x);
+    let all = cell.place.zw + 2.0 * ring + vec2f(0.0, cell.around.y);
+    let at = cell.place.xy - ring + corner * all;
     var out: Vertex;
     out.position = vec4f(at / p.size * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0);
     out.at = at;
-    out.card = cell.card;
+    out.place = cell.place;
     out.photo = cell.photo;
     out.layer = cell.layer;
     out.state = cell.state;
     out.stack = cell.stack;
-    out.footer = cell.footer;
+    out.around = cell.around;
     return out;
 }
 
@@ -98,6 +100,13 @@ fn digit(at: vec2f, value: u32, half_size: vec2f, half_width: f32) -> f32 {
 }
 fn cover(distance: f32) -> f32 { return clamp(0.5 - distance, 0.0, 1.0); }
 
+// Ink on top of what is there. Colours are not multiplied by how opaque they are.
+fn over(under: vec4f, ink: vec3f, opaque: f32) -> vec4f {
+    let alpha = opaque + under.a * (1.0 - opaque);
+    let sum = ink * opaque + under.rgb * under.a * (1.0 - opaque);
+    return vec4f(sum / max(alpha, 1e-5), alpha);
+}
+
 fn label_colour(label: u32) -> vec3f {
     switch label {
         case 1u: { return vec3f(0.86, 0.27, 0.24); }
@@ -113,42 +122,38 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let s = p.scale;
     let current = (in.state & 1u) != 0u;
     let selected = (in.state & 5u) != 0u;
+    // Shows where to click.
+    let open = selected || (in.state & 0x10000u) != 0u;
     let stars = in.state >> 3u & 7u;
     let flag = in.state >> 6u & 3u;
     let label = in.state >> 8u & 7u;
     let is_light = p.surround > 0.4;
+    let ring_room = in.around.x;
+    let compact = in.around.y == 0.0;
 
-    // The card. Chosen photos are a little brighter, with a thin line around the card.
-    // Bright or coloured areas next to a photo change how it looks, so both stay small.
-    // Labels are the exception.
-    let card_middle = in.card.xy + in.card.zw * 0.5;
-    let card_edge = box(in.at - card_middle, in.card.zw * 0.5, 5.0 * s);
-    let compact = in.footer == 0.0;
-    let lit = selected && !compact;
-    let raise = select(select(0.045, 0.10, lit), 0.14, current && lit);
-    var card = vec3f(p.surround + raise * select(1.0, 1.55, is_light));
-    if label != 0u {
-        card = mix(card, label_colour(label), select(0.38, 0.62, lit));
-    }
-    let accent = select(vec3f(0.95, 0.71, 0.27), vec3f(0.70, 0.40, 0.07), is_light);
-    let line_colour = mix(vec3f(select(0.60, 0.30, is_light)), accent, select(0.45, 1.0, current));
-    if lit {
-        let ring = 1.0 - cover(card_edge + select(1.25, 2.0, current) * s);
-        card = mix(card, line_colour, ring);
-    }
-    let has_card = in.card.z > in.photo.z + 0.5 || in.footer > 0.0;
-    var colour = vec4f(shown(card), select(0.0, cover(card_edge), has_card));
-
-    // The picture.
+    // The picture. Nothing coloured or bright goes next to it except a thin ring, as
+    // that would change how the photo looks.
     let photo_middle = in.photo.xy + in.photo.zw * 0.5;
-    let corner = select(3.0 * s, 0.0, in.card.z - in.photo.z > 3.0 * s && in.footer == 0.0);
-    let photo_edge = box(in.at - photo_middle, in.photo.zw * 0.5, corner);
+    let photo_edge = box(in.at - photo_middle, in.photo.zw * 0.5, 3.0 * s);
     let uv = (in.at - in.photo.xy) / in.photo.zw;
     let image = textureSampleLevel(atlas, smooth_sampler, uv, min(in.layer, 1023u), 0.0).rgb;
-    var picture = select(shown(image), vec3f(p.surround + 0.03), in.layer == NONE);
-    if (in.state & 0x2000u) != 0u { picture = mix(picture, vec3f(p.surround), 0.62); }
+    let blank = vec3f(p.surround + select(0.045, -0.05, is_light));
+    var picture = select(shown(image), blank, in.layer == NONE);
+    if (in.state & 0x2000u) != 0u {
+        // Less for an import, where they are still being chosen from.
+        let dimmed = select(0.62, 0.45, (in.state & 0x20000u) != 0u);
+        picture = mix(picture, vec3f(p.surround), dimmed);
+    }
     let inside = cover(photo_edge);
-    colour = vec4f(mix(colour.rgb, picture, inside), max(colour.a, inside));
+    var colour = vec4f(picture, inside);
+    if selected && ring_room > 0.0 {
+        let accent = select(vec3f(0.95, 0.71, 0.27), vec3f(0.72, 0.42, 0.05), is_light);
+        let plain = vec3f(select(0.80, 0.34, is_light));
+        let near = 0.34 * ring_room;
+        let far = select(0.76, 0.92, current) * ring_room;
+        let ring = cover(max(near - photo_edge, photo_edge - far));
+        colour = over(colour, shown(select(plain, accent, current)), ring);
+    }
 
     let ink = select(vec3f(0.86), vec3f(0.10), is_light);
     // Badges shrink with the picture, so that they never hide much of it.
@@ -225,42 +230,64 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         colour = vec4f(mix(colour.rgb, vec3f(0.88), bar * inside), colour.a);
     }
 
-    // Without a footer, stars and flags go on the picture itself.
-    let width = select(in.card.z, in.photo.z, compact);
-    let unit = select(1.0, 0.72, compact) * s * clamp(width / (92.0 * s), 0.55, 1.0);
-    let row = select(
-        vec2f(in.card.x + 7.0 * s, in.card.y + in.card.w - in.footer * 0.5 - 1.0 * s),
-        vec2f(in.photo.x + 4.0 * s, in.photo.y + in.photo.w - 8.0 * unit), compact);
+    if (in.state & 0x20000u) != 0u {
+        // A round box to tick.
+        let on = (in.state & 0x40000u) != 0u;
+        let at = in.at - in.photo.xy - vec2f(15.0, 15.0) * b;
+        let edge = length(at) - 8.5 * b;
+        let tick = min(line(at, vec2f(-3.8, 0.3) * b, vec2f(-1.2, 3.0) * b, 0.95 * b),
+            line(at, vec2f(-1.2, 3.0) * b, vec2f(4.0, -2.8) * b, 0.95 * b));
+        colour = vec4f(mix(colour.rgb, select(vec3f(0.07), vec3f(0.96), on), cover(edge) * select(0.45, 1.0, on)), colour.a);
+        if on {
+            colour = vec4f(mix(colour.rgb, vec3f(0.07), cover(tick)), colour.a);
+        } else {
+            colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(abs(edge) - 0.7 * b)), colour.a);
+        }
+    }
+
+    // Under the picture: stars on the left, and a flag and the label on the right.
+    // `mark_clicked` in the app knows the same places. Without room there, the flag
+    // and the stars go on the picture itself, in the lower left corner.
+    let place = select(in.place, in.photo, compact);
+    let unit = select(1.0, 0.8, compact) * s * clamp(place.z / (92.0 * s), 0.55, 1.0);
+    let bottom = place.y + place.w;
+    let middle = select(bottom + ring_room + in.around.y * 0.5 - 1.0 * s, bottom - 9.0 * unit, compact);
     if compact && (stars != 0u || flag != 0u) {
-        let shade = clamp(1.0 - (in.photo.y + in.photo.w - in.at.y) / (20.0 * unit), 0.0, 1.0);
-        colour = vec4f(mix(colour.rgb, vec3f(0.0), shade * 0.6 * inside), colour.a);
+        let shade = smoothstep(0.0, 1.0, 1.0 - (bottom - in.at.y) / (26.0 * unit));
+        colour = vec4f(mix(colour.rgb, vec3f(0.0), shade * 0.62 * inside), colour.a);
     }
-    let mark_ink = select(ink, vec3f(0.95), compact);
-    var marks = 1000.0;
-    let at_flag = in.at - row - vec2f(5.0 * unit, 0.0);
-    if flag == 1u {
-        marks = min(line(at_flag, vec2f(-3.5, -5.0) * unit, vec2f(-3.5, 5.0) * unit, 0.8 * unit),
-            triangle_right(at_flag - vec2f(-3.0, -1.8) * unit, 8.0 * unit, 3.4 * unit));
-    } else if flag == 2u {
-        marks = min(line(at_flag, vec2f(-3.4, -3.4) * unit, vec2f(3.4, 3.4) * unit, 1.0 * unit),
-            line(at_flag, vec2f(-3.4, 3.4) * unit, vec2f(3.4, -3.4) * unit, 1.0 * unit));
-    }
+    let aside = select(0.0, 5.0 * unit, compact);
+    let mark_ink = select(ink, vec3f(0.96), compact);
+    let after_flag = select(0.0, 15.0 * unit, compact && flag != 0u);
+    let at_stars = in.at - vec2f(place.x + aside + 5.0 * unit + after_flag, middle);
     let slot = 12.0 * unit;
-    let at_stars = in.at - row - vec2f(select(20.0, 20.0 * f32(flag != 0u) + 5.0 * f32(flag == 0u), compact) * unit, 0.0);
     let which = clamp(round(at_stars.x / slot), 0.0, 4.0);
     let from_star = at_stars - vec2f(which * slot, 0.0);
     if u32(which) < stars {
-        marks = min(marks, star(from_star, 5.4 * unit));
-    } else if !compact && selected {
-        // Faint dots to click on.
-        colour = vec4f(mix(colour.rgb, mark_ink, cover(length(from_star) - 1.0 * unit) * select(0.22, 0.5, current)), colour.a);
+        colour = over(colour, mark_ink, cover(star(from_star, 5.2 * unit)));
+    } else if open && !compact {
+        colour = over(colour, mark_ink, cover(length(from_star) - 1.1 * unit) * 0.45);
     }
-    colour = vec4f(mix(colour.rgb, mark_ink, cover(marks)), colour.a);
-
-    if compact && selected {
-        // A bright line around the picture instead of a card.
-        let ring = inside * (1.0 - cover(photo_edge + select(1.5, 2.0, current) * s));
-        colour = vec4f(mix(colour.rgb, line_colour, ring), colour.a);
+    let right = place.x + place.z - aside;
+    let has_tag = label != 0u && !compact;
+    let flag_from = select(right - select(5.0, 24.0, has_tag) * unit, place.x + aside + 5.0 * unit, compact);
+    let at_flag = in.at - vec2f(flag_from, middle);
+    if flag == 2u {
+        let cross = min(line(at_flag, vec2f(-3.2, -3.2) * unit, vec2f(3.2, 3.2) * unit, 0.95 * unit),
+            line(at_flag, vec2f(-3.2, 3.2) * unit, vec2f(3.2, -3.2) * unit, 0.95 * unit));
+        colour = over(colour, mark_ink, cover(cross));
+    } else if flag == 1u || (open && !compact) {
+        let pole = line(at_flag, vec2f(-3.5, -4.8) * unit, vec2f(-3.5, 4.8) * unit, 0.8 * unit);
+        let cloth = triangle_right(at_flag - vec2f(-3.0, -1.7) * unit, 8.0 * unit, 3.4 * unit);
+        colour = over(colour, mark_ink, cover(min(pole, cloth)) * select(0.22, 1.0, flag == 1u));
+    }
+    if has_tag {
+        let at = in.at - vec2f(right - 7.0 * unit, middle);
+        colour = over(colour, shown(label_colour(label)), cover(box(at, vec2f(7.0, 3.5) * unit, 2.0 * unit)));
+    } else if label != 0u {
+        // Along the lower edge of a small picture.
+        let bar = cover(bottom - 3.5 * s - in.at.y) * inside;
+        colour = vec4f(mix(colour.rgb, shown(label_colour(label)), bar), colour.a);
     }
     return colour;
 }

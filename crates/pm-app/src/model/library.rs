@@ -12,6 +12,7 @@ use pm_edit::{History, Settings};
 use serde::{Deserialize, Serialize};
 
 use super::{Action, Change, Compare, Dialog, Document, Model, Shot, Tool};
+use crate::commands::Command;
 
 /// What fills the middle of the window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +136,15 @@ impl Model {
         }
     }
 
+    /// The photos that stars, flags and labels go to. Among several that are being
+    /// compared it is one, as the point is to tell them apart.
+    pub fn marked(&self) -> Vec<PhotoId> {
+        match self.screen {
+            Screen::Survey => self.current().into_iter().collect(),
+            _ => self.targets(),
+        }
+    }
+
     pub(super) fn syncs(&self) -> bool {
         self.auto_sync && self.screen == Screen::Develop
     }
@@ -163,6 +173,7 @@ impl Model {
         self.listed = self.library.revision;
         let Listing { photos, stacks, unfiltered } = self.library.list(&self.effective_query());
         (self.stacks, self.unfiltered) = (stacks, unfiltered);
+        self.rearrange();
         self.dirty = true;
         if photos == self.photos {
             return;
@@ -199,6 +210,7 @@ impl Model {
         self.listed = self.library.revision;
         let Listing { photos, stacks, unfiltered } = self.library.list(&self.effective_query());
         (self.photos, self.stacks, self.unfiltered) = (photos, stacks, unfiltered);
+        self.rearrange();
         self.index = current.and_then(|c| self.photos.iter().position(|p| *p == c)).unwrap_or(0);
         self.selection = [self.index].into();
         self.scroll = 0.0;
@@ -228,13 +240,42 @@ impl Model {
     /// The name of what is being shown.
     pub fn source_name(&self) -> String {
         match &self.query.source {
-            Source::All => "All Photos".into(),
-            Source::LastImport => "Last Import".into(),
+            Source::All => "All photos".into(),
+            Source::LastImport => "Last import".into(),
             Source::Folder(path) => crate::folders::name(path),
             Source::Collection(id) => {
                 self.library.collection(*id).map(|c| c.name.clone()).unwrap_or_default()
             }
         }
+    }
+
+    /// What to say when there is nothing in it: a title, and how photos get there.
+    pub fn nothing_here(&self) -> (String, String) {
+        let name = self.source_name();
+        let (title, about) = match &self.query.source {
+            Source::All | Source::LastImport => ("Nothing here yet".into(), String::new()),
+            Source::Folder(_) => (
+                format!("No photos in “{name}”"),
+                "Photos that are added to this folder show up here by themselves.".into(),
+            ),
+            Source::Collection(id) => {
+                let collection = self.library.collection(*id);
+                let about = match collection.map(|c| &c.kind) {
+                    Some(Kind::Smart(_)) => {
+                        "Photos show up here as soon as they fit its rules.".into()
+                    }
+                    Some(Kind::Set) => "It shows whatever is in the collections inside it.".into(),
+                    _ => match self.keymap.first(Command::Collect) {
+                        key if *id == self.target_collection() && !key.is_empty() => {
+                            format!("Press {key} on a photo, or drag photos onto it in the list.")
+                        }
+                        _ => "Drag photos onto it in the list on the left.".into(),
+                    },
+                };
+                (format!("“{name}” is empty"), about)
+            }
+        };
+        (title, about)
     }
 
     pub fn name_of(&self, id: PhotoId) -> String {
@@ -349,11 +390,17 @@ impl Model {
 
     /// Changes the notes of the photos an action is for.
     fn mark(&mut self, label: &str, advance: bool, change: impl Fn(&mut pm_catalog::Photo) + Copy) {
-        let targets = self.targets();
+        let targets = self.marked();
+        self.menu = None;
         if targets.is_empty() {
             return;
         }
-        let next = self.photos.get(self.index + 1).copied();
+        // Outside the grid it goes on among the selected ones.
+        let next = match self.screen {
+            Screen::Grid => Some(self.index + 1),
+            _ => self.neighbour(1),
+        };
+        let next = next.and_then(|i| self.photos.get(i)).copied();
         self.step(label, |l| l.change_all(&targets, change));
         if targets.len() > 1 {
             self.say(format!("{label}: {} photos", targets.len()));
@@ -394,7 +441,7 @@ impl Model {
     /// The same label again takes it away.
     pub fn label(&mut self, label: Label, advance: bool) {
         let all = self
-            .targets()
+            .marked()
             .iter()
             .all(|id| self.library.photo(*id).is_some_and(|p| p.label == label));
         let label = if all { Label::None } else { label };
@@ -452,6 +499,47 @@ impl Model {
         };
         let verb = if all { "taken out of" } else { "added to" };
         self.say(format!("{count} {verb} “{name}”"));
+    }
+
+    /// Puts photos that were dragged into a collection, if that is what they were
+    /// dropped on.
+    pub fn drop_photos(&mut self, on: Option<&Source>) {
+        if let Some(Source::Collection(id)) = on
+            && self.carrying().is_some()
+        {
+            self.collect_into(*id);
+        }
+    }
+
+    /// Whether photos can be put there.
+    pub fn takes_photos(&self, source: &Source) -> bool {
+        matches!(source, Source::Collection(id)
+            if self.library.collection(*id).is_some_and(|c| c.items().is_some()))
+    }
+
+    /// Adds the photos to a collection.
+    pub fn collect_into(&mut self, collection: CollectionId) {
+        let mut targets = self.targets();
+        let Some(name) = self.library.collection(collection).map(|c| c.name.clone()) else {
+            return;
+        };
+        targets.retain(|id| !self.library.is_in(collection, *id));
+        let label = format!("Add to “{name}”");
+        if targets.is_empty() {
+            return self.say(format!("Already in “{name}”"));
+        }
+        self.step(&label, |l| l.collect(collection, &targets, true));
+        let photos = crate::flow::count(targets.len(), "photo");
+        self.offer_undo(format!("{photos} added to “{name}”"));
+    }
+
+    /// Takes everything out of a collection.
+    pub(super) fn empty_collection(&mut self, collection: CollectionId) {
+        let Some(found) = self.library.collection(collection) else { return };
+        let items: Vec<PhotoId> = found.items().into_iter().flatten().copied().collect();
+        let name = found.name.clone();
+        self.step("Empty collection", |l| l.collect(collection, &items, false));
+        self.offer_undo(format!("“{name}” emptied. The photos are still in the library."));
     }
 
     /// Where B puts photos.
@@ -561,10 +649,11 @@ impl Model {
         }
     }
 
-    /// Photos marked as rejected in what is being shown.
+    /// Photos marked as rejected in the folder or collection being shown, also
+    /// those that a filter or a closed stack hides.
     pub fn rejected(&self) -> Vec<PhotoId> {
-        let is = |id: &PhotoId| self.library.photo(*id).is_some_and(|p| p.flag == Flag::Rejected);
-        self.photos.iter().copied().filter(is).collect()
+        let inside = self.library.inside(&self.query);
+        inside.filter(|p| p.flag == Flag::Rejected).map(|p| p.id).collect()
     }
 
     pub fn virtual_copy(&mut self) {
@@ -877,7 +966,10 @@ impl Model {
 
     pub(super) fn ask_remove_rejected(&mut self) {
         match self.rejected().len() {
-            0 => self.say("No photos here are marked as rejected. Press X to reject one."),
+            0 => {
+                let place = self.source_name();
+                self.say(format!("Nothing in “{place}” is rejected. Press X to reject a photo."));
+            }
             _ => self.dialog = Some(Dialog::RemoveRejected),
         }
     }

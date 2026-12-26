@@ -55,6 +55,9 @@ fn slider_of(pressed: &Shortcut) -> Option<Slider> {
 impl Model {
     /// A key went down. Returns whether that is all there is to do for now.
     pub fn speed_press(&mut self, pressed: &Shortcut, repeat: bool) -> bool {
+        if self.menu.is_some() {
+            return false;
+        }
         if let Some(speed) = &mut self.speed {
             if speed.key == *pressed {
                 self.dirty |= repeat && !speed.is_shown;

@@ -8,64 +8,12 @@ use crate::{DisplaySpace, Gpu};
 
 const NOT_LOADED: u32 = u32::MAX;
 
-/// Where cells sit. Positions are in physical pixels.
-#[derive(Clone, Copy, Debug)]
-pub struct GridLayout {
-    pub columns: usize,
-    pub cell: (f32, f32),
-    pub gap: f32,
-    /// Room under each cell for a name, or for stars and flags.
-    pub caption: f32,
-}
-
-impl GridLayout {
-    pub fn new(view_width: f32, target_cell: f32, gap: f32) -> Self {
-        let columns = (((view_width - gap) / (target_cell + gap)) as usize).max(1);
-        let width = (view_width - gap * (columns + 1) as f32) / columns as f32;
-        Self { columns, cell: (width, (width * 2.0 / 3.0).round()), gap, caption: 0.0 }
-    }
-
-    fn row_height(&self) -> f32 {
-        self.cell.1 + self.caption + self.gap
-    }
-
-    pub fn content_height(&self, count: usize) -> f32 {
-        count.div_ceil(self.columns) as f32 * self.row_height() + self.gap
-    }
-
-    pub fn visible(&self, count: usize, scroll: f32, view_height: f32) -> std::ops::Range<usize> {
-        let first = (scroll.max(0.0) / self.row_height()) as usize;
-        let last = ((scroll + view_height).max(0.0) / self.row_height()) as usize + 1;
-        (first * self.columns).min(count)..(last * self.columns).min(count)
-    }
-
-    /// The top and bottom of a photo's row, including the gaps around it.
-    pub fn row_span(&self, index: usize) -> (f32, f32) {
-        let top = (index / self.columns) as f32 * self.row_height();
-        (top, top + self.row_height() + self.gap)
-    }
-
-    pub fn hit(&self, count: usize, x: f32, y: f32) -> Option<usize> {
-        let column = ((x - self.gap / 2.0) / (self.cell.0 + self.gap)) as usize;
-        let row = (y.max(0.0) / self.row_height()) as usize;
-        let index = row * self.columns + column.min(self.columns - 1);
-        (index < count).then_some(index)
-    }
-
-    /// Left, top, width and height, before scrolling.
-    pub fn rect(&self, index: usize) -> [f32; 4] {
-        let (row, column) = (index / self.columns, index % self.columns);
-        [
-            self.gap + column as f32 * (self.cell.0 + self.gap),
-            self.gap + row as f32 * self.row_height(),
-            self.cell.0,
-            self.cell.1,
-        ]
-    }
-}
-
 /// Where a photo of the given shape sits, centred in a space.
 fn fitted([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
+    // The space was made for it, but ends on whole pixels.
+    if (w / h / aspect - 1.0).abs() < 0.04 {
+        return [x, y, w, h];
+    }
     let (width, height) = (w.min(h * aspect), h.min(w / aspect));
     [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height]
 }
@@ -73,13 +21,14 @@ fn fitted([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Cell {
-    card: [f32; 4],
+    place: [f32; 4],
     photo: [f32; 4],
     layer: u32,
     state: u32,
     /// The place in a stack, and how many there are.
     stack: u32,
-    footer: f32,
+    /// Room for a ring, and below that for stars and flags.
+    around: [f32; 2],
 }
 
 #[repr(C)]
@@ -147,6 +96,10 @@ pub struct Mark {
     /// Out of focus.
     pub soft: bool,
     pub closed_eyes: bool,
+    /// Under the pointer, so it shows what can be clicked.
+    pub hovered: bool,
+    /// Whether it is ticked, if there is anything to tick.
+    pub tick: Option<bool>,
     /// Counting from 1, and how many there are in all. 0 if not in a stack.
     pub stack: (u16, u16),
 }
@@ -169,6 +122,9 @@ impl Mark {
             | u32::from(self.faded) << 13
             | u32::from(self.soft) << 14
             | u32::from(self.closed_eyes) << 15
+            | u32::from(self.hovered) << 16
+            | u32::from(self.tick.is_some()) << 17
+            | u32::from(self.tick == Some(true)) << 18
     }
 }
 
@@ -179,7 +135,8 @@ pub struct Tile {
     pub key: i64,
     /// The space for the picture, in pixels of the target.
     pub rect: [f32; 4],
-    /// Space around the picture for a frame, and below it for stars and flags.
+    /// Room around the picture for a ring, and below that for stars and flags.
+    /// None of it may reach into the room of another.
     pub frame: f32,
     pub footer: f32,
     pub mark: Mark,
@@ -230,7 +187,7 @@ impl ThumbnailGrid {
         });
         let shader = gpu.shader("grid", include_str!("shaders/grid.wgsl"));
         let attributes = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32
+            0 => Float32x4, 1 => Float32x4, 2 => Uint32, 3 => Uint32, 4 => Uint32, 5 => Float32x2
         ];
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("grid"),
@@ -257,7 +214,8 @@ impl ThumbnailGrid {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: crate::PHOTO_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    // Tiles never overlap, and transparent colours stay as they are.
+                    blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -372,15 +330,14 @@ impl ThumbnailGrid {
                 let layer = self.slots.see(tile.key);
                 blank += usize::from(layer.is_none());
                 let aspect = layer.map(|l| self.held[l as usize].aspect);
-                let ([x, y, w, h], frame) = (tile.rect, tile.frame);
                 let (place, count) = tile.mark.stack;
                 Cell {
-                    card: [x - frame, y - frame, w + 2.0 * frame, h + 2.0 * frame + tile.footer],
+                    place: tile.rect,
                     photo: aspect.map_or(tile.rect, |a| fitted(tile.rect, a)),
                     layer: layer.unwrap_or(NOT_LOADED),
                     state: tile.mark.bits(),
                     stack: u32::from(place) | u32::from(count) << 16,
-                    footer: tile.footer,
+                    around: [tile.frame, tile.footer],
                 }
             })
             .collect();
@@ -441,30 +398,12 @@ mod tests {
     }
 
     #[test]
-    fn only_visible_cells_are_drawn() {
-        let layout = GridLayout::new(1700.0, 220.0, 12.0);
-        let range = layout.visible(50_000, 100_000.0, 1300.0);
-        assert!(range.len() < 80, "{range:?}");
-        let end = layout.content_height(50_000) - 1300.0;
-        assert_eq!(layout.visible(50_000, end, 1300.0).end, 50_000);
-    }
-
-    #[test]
-    fn portrait_photos_keep_their_shape_inside_the_cell() {
-        let layout = GridLayout::new(1700.0, 220.0, 12.0);
-        let cell = layout.rect(7);
-        let [x, y, w, h] = fitted(cell, 2.0 / 3.0);
+    fn photos_keep_their_shape_in_a_space_that_was_not_made_for_them() {
+        let place = [20.0, 30.0, 300.0, 200.0];
+        let [x, y, w, h] = fitted(place, 2.0 / 3.0);
         assert!((w / h - 2.0 / 3.0).abs() < 1e-3);
-        assert!(x > cell[0] && x + w < cell[0] + cell[2]);
-        assert!((y, h) == (cell[1], cell[3]));
-    }
-
-    #[test]
-    fn clicking_a_cell_finds_that_cell() {
-        let layout = GridLayout::new(1700.0, 220.0, 12.0);
-        for index in [0, 5, 6, 777] {
-            let [x, y, w, h] = layout.rect(index);
-            assert_eq!(layout.hit(1000, x + w / 2.0, y + h / 2.0), Some(index));
-        }
+        assert!(x > 20.0 && x + w < 320.0);
+        assert!((y, h) == (30.0, 200.0));
+        assert_eq!(fitted(place, 1.505), place, "a pixel more or less is not a gap");
     }
 }

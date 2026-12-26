@@ -33,7 +33,31 @@ pub struct ImportScreen {
     last: usize,
 }
 
+/// A quick way to choose photos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ticks {
+    /// Those that are not in the library yet.
+    New,
+    All,
+    None,
+}
+
 impl ImportScreen {
+    fn those(&self, which: Ticks) -> BTreeSet<usize> {
+        let is_wanted = |i: &usize| match which {
+            Ticks::New => !self.found[*i].known,
+            Ticks::All => true,
+            Ticks::None => false,
+        };
+        (0..self.found.len()).filter(is_wanted).collect()
+    }
+
+    /// Which of these is how it is now, if any.
+    pub fn ticks(&self) -> Option<Ticks> {
+        let all = [Ticks::New, Ticks::All, Ticks::None];
+        all.into_iter().find(|which| self.those(*which) == self.ticked)
+    }
+
     /// Pictures of these photos are told apart by numbers below zero.
     pub fn key(&self, index: usize) -> i64 {
         -(self.round * 1_000_000 + index as i64 + 1)
@@ -78,13 +102,13 @@ impl Model {
         let import = &mut self.import;
         (import.looking, import.others) = (false, others);
         import.found = found;
-        import.ticked = (0..import.found.len()).filter(|i| !import.found[*i].known).collect();
+        import.ticked = import.those(Ticks::New);
+        self.rearrange();
         self.dirty = true;
     }
 
     pub(super) fn import_scrolled(&mut self, dy: f32) {
-        let height = self.grid_layout().content_height(self.import.found.len());
-        let end = (height - self.area.1).max(0.0);
+        let end = (self.grid_rows().height() - self.area.1).max(0.0);
         self.import.scroll = (self.import.scroll - dy).clamp(0.0, end);
         self.dirty = true;
     }
@@ -92,8 +116,7 @@ impl Model {
     /// Ticks a photo or takes the tick away. With Shift, does the same to all of
     /// them from the last one that was clicked.
     pub(super) fn import_clicked(&mut self, x: f32, y: f32) {
-        let layout = self.grid_layout();
-        let hit = layout.hit(self.import.found.len(), x, y + self.import.scroll);
+        let hit = self.grid_rows().hit(x, y + self.import.scroll);
         let Some(index) = hit else { return };
         let import = &mut self.import;
         let on = !import.ticked.contains(&index);
@@ -109,10 +132,8 @@ impl Model {
         self.dirty = true;
     }
 
-    pub fn tick_all(&mut self, on: bool) {
-        let import = &mut self.import;
-        let all = 0..import.found.len();
-        import.ticked = if on { all.collect() } else { BTreeSet::new() };
+    pub fn tick(&mut self, which: Ticks) {
+        self.import.ticked = self.import.those(which);
         self.dirty = true;
     }
 

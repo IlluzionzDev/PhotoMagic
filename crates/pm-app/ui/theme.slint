@@ -9,6 +9,8 @@ export global Theme {
     out property <color> sunken: light ? #c2c2c2 : #1a1a1a;
     // Around the photo, the same as the engine draws there.
     out property <color> surround: light ? #9e9e9e : #1d1d1d;
+    // Where something can be typed.
+    out property <color> field: light ? #ececec : #1a1a1a;
     out property <color> edge: light ? #a8a8a8 : #434343;
     // Between parts of a panel.
     out property <color> line: light ? #bdbdbd : #313131;
@@ -16,7 +18,10 @@ export global Theme {
     out property <color> knob: light ? #4a4a4a : #d0d0d0;
     out property <color> text: light ? #2a2a2a : #d6d6d6;
     out property <color> quiet: light ? #4a4a4a : #a0a0a0;
-    out property <color> faint: light ? #8a8a8a : #666666;
+    // What a field is for and which keys do the same: still easy to read.
+    out property <color> hint: light ? #666666 : #8c8c8c;
+    // What cannot be used right now.
+    out property <color> faint: light ? #8f8f8f : #666666;
     out property <color> bright: light ? #000000 : #f5f5f5;
     // These go on top of any of the greys.
     out property <color> hover: light ? #00000012 : #ffffff10;
@@ -31,7 +36,9 @@ export global Theme {
     out property <length> small: 11px;
     out property <length> body: 12px;
     out property <length> title: 14px;
-    // Corners of buttons and fields, and of what floats.
+    // Corners of what is inside of something else, of buttons and fields, and of
+    // what floats.
+    out property <length> small-corner: 4px;
     out property <length> corner: 6px;
     out property <length> round: 10px;
     out property <duration> quick: 110ms;
@@ -59,6 +66,8 @@ export global Keys {
     in property <bool> tabbing;
     // A control is being used with the keyboard and wants to keep it.
     in-out property <bool> staying;
+    // Goes up when Return is meant for the main button of a dialog.
+    in-out property <int> confirmed;
 }
 
 // Everything that also has a shortcut, by name.

@@ -2,10 +2,10 @@ import { ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import {
-    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Handle, PartHeader, Reach, SliderRow, Switch, Tabs,
+    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Gap, Handle, PartHeader, Reach, SliderRow, Switch, Tabs,
     TextButton, ToolTab,
 } from "controls.slint";
-import { DetailsPanel, ImportPanel } from "library.slint";
+import { Details, DetailsPanel, ImportPanel } from "library.slint";
 import { HealPanel, MaskPanel, Retouch } from "retouch.slint";
 
 export struct SectionRow {
@@ -90,6 +90,10 @@ export global Adjust {
     in property <int> ratio;
     callback set-ratio(int);
     callback reset-crop;
+    // Turns the frame on its side.
+    callback swap-ratio;
+    // Leaves the crop as it was.
+    callback cancel-crop;
 
     in property <int> selected-count;
     in property <bool> auto-sync;
@@ -98,10 +102,10 @@ export global Adjust {
 component Histogram inherits Rectangle {
     height: 128px;
     Rectangle {
-        x: 10px;
-        y: 10px;
-        width: parent.width - 20px;
-        height: 92px;
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: 94px;
         border-radius: Theme.corner;
         background: Theme.sunken;
         clip: true;
@@ -111,11 +115,11 @@ component Histogram inherits Rectangle {
     for highlights in [false, true]: Rectangle {
         private property <bool> on: highlights ? Adjust.warn-highlights : Adjust.warn-shadows;
         private property <bool> lit: highlights ? Adjust.clips-highlights : Adjust.clips-shadows;
-        x: highlights ? parent.width - self.width - 14px : 14px;
-        y: 14px;
+        x: highlights ? parent.width - self.width - 12px : 12px;
+        y: 12px;
         width: 16px;
         height: 16px;
-        border-radius: 4px;
+        border-radius: Theme.small-corner;
         background: on ? Theme.strong : clip-touch.has-hover ? Theme.hover : transparent;
         accessible-role: button;
         accessible-label: highlights ? "Mark clipped highlights" : "Mark clipped shadows";
@@ -136,14 +140,12 @@ component Histogram inherits Rectangle {
         y: 105px;
         width: parent.width - 28px;
         height: 20px;
-        for value[i] in Adjust.exposure: Text {
-            horizontal-stretch: 1;
+        alignment: space-between;
+        for value in Adjust.exposure: Text {
             text: value;
             color: Theme.quiet;
             font-size: Theme.small;
             vertical-alignment: center;
-            horizontal-alignment: i == 0 ? left : i == Adjust.exposure.length - 1 ? right : center;
-            overflow: elide;
         }
     }
 }
@@ -152,7 +154,7 @@ component ToolRow inherits HorizontalLayout {
     padding-left: 8px;
     padding-right: 8px;
     padding-top: 3px;
-    padding-bottom: 7px;
+    padding-bottom: 8px;
     spacing: 2px;
     ToolTab {
         text: "Adjust";
@@ -189,8 +191,9 @@ component CropPanel inherits Rectangle {
     clip: true;
     content := VerticalLayout {
         HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 10px;
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-top: 2px;
             padding-bottom: 6px;
             spacing: 4px;
             ratio-box := Choice {
@@ -199,34 +202,55 @@ component CropPanel inherits Rectangle {
                 current: Adjust.ratio;
                 chosen(index) => { Adjust.set-ratio(index); }
             }
+            TextButton {
+                icon: Icons.swap;
+                tip: "Turn the frame on its side (X)";
+                name: "Turn the frame on its side";
+                clicked => { Adjust.swap-ratio(); }
+            }
+            Gap { size: 16px; }
             CommandButton { icon: Icons.turn-left; command: "RotateLeft"; }
             CommandButton { icon: Icons.turn-right; command: "RotateRight"; }
         }
         AdjustmentSlider { data: Adjust.angle; }
         HorizontalLayout {
-            padding: 6px;
-            padding-left: 8px;
-            padding-right: 10px;
-            padding-bottom: 10px;
+            padding: 8px;
+            alignment: start;
             spacing: 4px;
             CommandButton { icon: Icons.level; text: "Straighten"; compact: true; command: "Straighten"; }
-            TextButton { icon: Icons.reset; text: "Reset"; compact: true; clicked => { Adjust.reset-crop(); } }
-            Rectangle { horizontal-stretch: 1; }
-            CommandButton { text: "Done"; compact: true; primary: true; command: "Crop"; }
+            TextButton { icon: Icons.reset; text: "Reset crop"; compact: true; clicked => { Adjust.reset-crop(); } }
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: 2px;
+            Text {
+                text: "Drag the frame, its edges or its corners. Drag beside it to turn the photo.";
+                color: Theme.quiet;
+                wrap: word-wrap;
+            }
         }
     }
+}
+
+// An explanation as wide as the panel.
+component Words inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 14px;
+    padding-right: 14px;
+    Text { text: root.text; color: Theme.quiet; wrap: word-wrap; }
 }
 
 component Extras inherits VerticalLayout {
     in property <int> index;
     in property <int> tab;
-    padding-left: 14px;
-    padding-right: 14px;
 
     if index == 0: VerticalLayout {
         spacing: 4px;
         padding-bottom: 4px;
         HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
             spacing: 6px;
             Text {
                 horizontal-stretch: 1;
@@ -237,14 +261,20 @@ component Extras inherits VerticalLayout {
             }
             CommandButton { text: "Browse…"; compact: true; active: true; command: "BrowseProfiles"; }
         }
-        Switch {
-            text: "Black and white";
-            on: Adjust.monochrome;
-            toggled => { Commands.run("BlackAndWhite"); }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            Switch {
+                text: "Black and white";
+                on: Adjust.monochrome;
+                toggled => { Commands.run("BlackAndWhite"); }
+            }
         }
     }
     if index == 1: HorizontalLayout {
-        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
         padding-bottom: 4px;
         Choice {
             horizontal-stretch: 1;
@@ -256,6 +286,8 @@ component Extras inherits VerticalLayout {
         CommandButton { icon: Icons.picker; active: Adjust.picking-white; command: "PickWhite"; }
     }
     if index == 4: VerticalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
         padding-bottom: 8px;
         CurveEditor {
             height: self.width;
@@ -270,19 +302,17 @@ component Extras inherits VerticalLayout {
     if index == 6: VerticalLayout {
         spacing: 6px;
         padding-bottom: 6px;
-        if Adjust.swatches.length == 0: Text {
-            text: "Pick a colour in the photo to change only that colour.";
-            color: Theme.quiet;
-            wrap: word-wrap;
-        }
+        if Adjust.swatches.length == 0: Words { text: "Pick a colour in the photo to change only that colour."; }
         HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
             spacing: 6px;
             alignment: start;
             // Before and after, side by side.
             for swatch[i] in Adjust.swatches: Rectangle {
                 width: 24px;
                 height: 24px;
-                border-radius: 4px;
+                border-radius: Theme.small-corner;
                 border-width: i == Adjust.swatch ? 2px : 1px;
                 border-color: i == Adjust.swatch ? Theme.bright : Theme.edge;
                 clip: true;
@@ -293,7 +323,9 @@ component Extras inherits VerticalLayout {
             }
         }
         HorizontalLayout {
-            spacing: 6px;
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 4px;
             alignment: start;
             CommandButton { icon: Icons.picker; text: "Pick a colour"; compact: true; active: true; command: "PickColour"; }
             if Adjust.swatches.length > 0: TextButton {
@@ -317,8 +349,17 @@ component Extras inherits VerticalLayout {
         }
     }
     if index == 11: HorizontalLayout {
-        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 14px;
+        spacing: 8px;
         padding-bottom: 4px;
+        CommandButton {
+            icon: Icons.target;
+            text: Adjust.picking-focus ? "Stop picking" : "Pick focus";
+            compact: true;
+            active: true;
+            command: "PickFocus";
+        }
         Text {
             horizontal-stretch: 1;
             text: Adjust.picking-focus ? "Click what should be sharp." : Adjust.finding != "" ? Adjust.finding + "…" : "";
@@ -326,17 +367,22 @@ component Extras inherits VerticalLayout {
             overflow: elide;
             vertical-alignment: center;
         }
-        CommandButton { icon: Icons.target; text: "Pick focus"; active: Adjust.picking-focus; command: "PickFocus"; }
     }
     if index == 9 && tab == 0: VerticalLayout {
         spacing: 2px;
         padding-bottom: 4px;
-        Switch {
-            text: "Correct for the lens";
-            on: Adjust.lens-on;
-            toggled => { Adjust.toggle-lens(); }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            Switch {
+                text: "Correct for the lens";
+                on: Adjust.lens-on;
+                toggled => { Adjust.toggle-lens(); }
+            }
         }
         HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
             spacing: 6px;
             Text {
                 horizontal-stretch: 1;
@@ -348,7 +394,9 @@ component Extras inherits VerticalLayout {
             TextButton { text: "Choose…"; compact: true; active: true; clicked => { Adjust.choose-lens(); } }
         }
     }
-    if index == 9 && tab == 1: VerticalLayout {
+    if index == 9 && tab == 1: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
         padding-bottom: 4px;
         Switch {
             text: "Remove coloured edges";
@@ -362,15 +410,14 @@ component Extras inherits VerticalLayout {
         Tabs {
             names: ["Off", "Auto", "Level", "Vertical", "Full", "Guided"];
             current: Adjust.guiding ? 5 : Adjust.upright;
-            inset: 0px;
             chosen(index) => { Adjust.set-upright(index); }
         }
-        if Adjust.guiding: Text {
+        if Adjust.guiding: Words {
             text: "Draw along things that should be upright or level. Two to four lines work best.";
-            color: Theme.quiet;
-            wrap: word-wrap;
         }
         if Adjust.guiding: HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
             alignment: end;
             spacing: 4px;
             TextButton {
@@ -393,9 +440,26 @@ export component RightPanel inherits Rectangle {
     background: Theme.panel;
     clip: true;
 
-    // Masks and healing take the place of the sections.
+    // Masks, healing and cropping take the place of the sections.
     private property <bool> retouching: root.mode == 0 && Retouch.tool > 0;
-    private property <bool> sectioned: root.mode == 0 && !root.retouching;
+    private property <bool> sectioned: root.mode == 0 && !root.retouching && !Adjust.cropping;
+    private property <bool> edits: root.mode != 2;
+    private property <bool> usable: root.mode == 0 ? Adjust.can-edit : Details.any;
+
+    // A section that is opened near the bottom scrolls up, so that what is in it can be
+    // seen. How long it is shows only once it is there.
+    private property <length> opened-at;
+    private property <length> length-before;
+    private property <bool> opening;
+    private property <length> sections-length: sections.preferred-height;
+    changed sections-length => {
+        if (root.opening && root.sections-length > root.length-before) {
+            root.opening = false;
+            // As much of it as there is room for, but always with its name.
+            root.reveal(root.opened-at,
+                min(34px + root.sections-length - root.length-before, scroll.height));
+        }
+    }
 
     // Scrolls just enough to show a row chosen with the keyboard.
     public function reveal(top: length, height: length) {
@@ -421,6 +485,7 @@ export component RightPanel inherits Rectangle {
         if root.mode == 0: ToolRow { }
         crop := CropPanel { }
         scroll := ScrollView {
+            animate content-y { duration: 160ms; easing: ease-out; }
             // Kept while hidden, so that it stays where it was scrolled to.
             visible: root.sectioned;
             vertical-stretch: root.sectioned ? 1 : 0;
@@ -435,7 +500,12 @@ export component RightPanel inherits Rectangle {
                         text: section.title;
                         open: section.open;
                         touched: section.changed;
-                        toggle => { Adjust.toggle(index); }
+                        toggle => {
+                            root.opened-at = self.absolute-position.y;
+                            root.length-before = sections.preferred-height;
+                            root.opening = !section.open;
+                            Adjust.toggle(index);
+                        }
                         reset => { Adjust.reset(index); }
                     }
                     if section.open: VerticalLayout {
@@ -464,7 +534,8 @@ export component RightPanel inherits Rectangle {
                 if Retouch.tool == 2: HealPanel { }
             }
         }
-        if root.mode == 0: Rectangle { height: 1px; background: Theme.line; }
+        if root.mode == 0 && Adjust.cropping: Rectangle { vertical-stretch: 1; }
+        if root.mode != 2: Rectangle { height: 1px; background: Theme.line; }
         if root.mode == 0 && Adjust.selected-count > 1: HorizontalLayout {
             padding-left: 14px;
             padding-right: 8px;
@@ -479,14 +550,41 @@ export component RightPanel inherits Rectangle {
             }
             CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; active: true; command: "Sync"; }
         }
-        if root.mode == 0: HorizontalLayout {
+        if root.mode == 1 && Details.count > 1: HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            padding-top: 6px;
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: "Changes go to all " + Details.count;
+                color: Theme.quiet;
+                vertical-alignment: center;
+            }
+            CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; active: true; command: "Sync"; }
+        }
+        // Always in the same place, so that it is found without looking.
+        if root.edits && !Adjust.cropping: HorizontalLayout {
             padding: 8px;
             alignment: space-between;
-            CommandButton { icon: Icons.wand; text: "Auto"; compact: true; enabled: Adjust.can-edit; command: "AutoTone"; }
-            CommandButton { icon: Icons.copy; text: "Copy"; compact: true; enabled: Adjust.can-edit; command: "CopySettings"; }
-            CommandButton { icon: Icons.paste; text: "Paste"; compact: true; enabled: Adjust.can-edit; command: "PasteSettings"; }
-            CommandButton { icon: Icons.reset; text: "Reset"; compact: true; enabled: Adjust.can-edit; command: "Reset"; }
+            CommandButton { icon: Icons.wand; text: "Auto"; compact: true; enabled: root.usable; command: "AutoTone"; }
+            CommandButton { icon: Icons.copy; text: "Copy"; compact: true; enabled: root.usable; command: "CopySettings"; }
+            CommandButton { icon: Icons.paste; text: "Paste"; compact: true; enabled: root.usable; command: "PasteSettings"; }
+            CommandButton { icon: Icons.reset; text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
         }
+        if root.edits && Adjust.cropping: HorizontalLayout {
+            padding: 6px;
+            padding-right: 8px;
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Adjust.cancel-crop(); } }
+            CommandButton { text: "Done"; primary: true; command: "Crop"; }
+        }
+    }
+    // There is nothing to work on.
+    if root.mode == 1 && !Details.any: TouchArea {
+        scroll-event(event) => { accept }
+        Rectangle { background: Theme.panel; opacity: 0.55; }
     }
     Rectangle { x: 0px; width: 1px; background: Theme.line; }
 }

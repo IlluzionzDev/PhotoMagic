@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    Choice, CommandButton, Field, Gap, MenuList, PartHeader, Reach, Tabs, TextButton, Tick,
+    Choice, CommandButton, Field, Gap, PartHeader, Reach, Tabs, TextButton, Tick, Touch,
 } from "controls.slint";
 
 // Headings, then what photos can come from.
@@ -10,6 +10,7 @@ export enum RowKind { folder-heading, collection-heading, built-in, folder, set,
 
 export struct SourceRow {
     kind: RowKind,
+    icon: string,
     name: string,
     // The folder it is in, for the first of a branch.
     place: string,
@@ -19,54 +20,67 @@ export struct SourceRow {
     has-inside: bool,
     open: bool,
     missing: bool,
-    // Where the shortcut for collecting puts photos.
-    target: bool,
+    // Photos can be put into it.
+    takes: bool,
 }
 
 // Where photos come from.
 export global Sources {
     in property <[SourceRow]> rows;
-    in property <bool> subfolders;
     callback choose(int);
     callback toggle(int);
-    // The row, and the place in its menu.
-    callback menu(int, int);
-    callback toggle-subfolders;
+    // The row, and where in the window its menu should open.
+    callback menu(int, length, length);
+    // Photos that are being dragged, in words, and where the pointer is in the window.
+    in property <string> carrying;
+    in property <length> carry-x;
+    in property <length> carry-y;
+    // The row that would take them, or -1.
+    in-out property <int> over: -1;
+    callback drop(int);
 }
 
 export component SourceList inherits Rectangle {
     out property <length> list-y: list.absolute-position.y;
-    private property <int> chosen;
-    private property <RowKind> chosen-kind;
-    private property <bool> chosen-missing;
-    private property <length> menu-x;
-    private property <length> menu-y;
-    private property <[string]> items: chosen-kind == RowKind.folder
-        ? ["Show in file browser", "Find where it went…", "Remove from library"]
-        : chosen-kind == RowKind.set ? ["Rename…", "Delete"]
-        : chosen-kind == RowKind.smart ? ["Change rules…", "Rename…", "Delete"]
-        : ["Rename…", "Use for the shortcut (B)", "Delete"];
-
     list := ListView {
         for row[index] in Sources.rows: entry := Rectangle {
             private property <bool> heading:
                 row.kind == RowKind.folder-heading || row.kind == RowKind.collection-heading;
+            private property <bool> has-menu: row.kind != RowKind.built-in || row.takes;
+            private property <bool> hovered: touch.has-hover || more.hovered;
+            // Photos are being dragged over it.
+            private property <bool> under: Sources.carrying != "" && row.takes
+                && Sources.carry-x >= self.absolute-position.x
+                && Sources.carry-x < self.absolute-position.x + self.width
+                && Sources.carry-y >= self.absolute-position.y
+                && Sources.carry-y < self.absolute-position.y + self.height;
+            changed under => {
+                if (self.under) {
+                    Sources.over = index;
+                } else if (Sources.over == index) {
+                    Sources.over = -1;
+                }
+            }
             height: heading ? 34px : 24px;
-            background: row.current ? Theme.chosen : touch.has-hover && !heading ? Theme.hover : transparent;
+            opacity: Sources.carrying != "" && !row.takes ? 0.4 : 1;
             accessible-role: list-item;
             accessible-label: row.name;
+            if !entry.heading: Rectangle {
+                x: 8px;
+                width: parent.width - 16px;
+                border-radius: Theme.corner;
+                border-width: entry.under ? 1.5px : 0px;
+                border-color: Theme.accent;
+                background: entry.under ? Theme.accent-soft
+                    : row.current ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
+            }
             touch := TouchArea {
                 enabled: !entry.heading;
                 clicked => { Sources.choose(index); }
                 pointer-event(event) => {
                     if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down
-                        && row.kind != RowKind.built-in) {
-                        root.chosen = index;
-                        root.chosen-kind = row.kind;
-                        root.chosen-missing = row.missing;
-                        root.menu-x = self.absolute-position.x + self.mouse-x - root.absolute-position.x;
-                        root.menu-y = self.absolute-position.y + self.mouse-y - root.absolute-position.y;
-                        menu.show();
+                        && entry.has-menu) {
+                        Sources.menu(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     }
                 }
             }
@@ -95,24 +109,20 @@ export component SourceList inherits Rectangle {
                 CommandButton { icon: Icons.plus; compact: true; command: "NewCollection"; }
             }
             if row.has-inside: Rectangle {
-                x: 2px + row.depth * 12px;
-                width: 16px;
-                Icon { path: row.open ? Icons.down : Icons.right; size: 12px; colour: Theme.quiet; }
+                x: 8px + row.depth * 12px;
+                width: 17px;
+                Icon { path: row.open ? Icons.down : Icons.right; size: 11px; colour: Theme.quiet; }
                 TouchArea { clicked => { Sources.toggle(index); } }
                 Reach { used => { Sources.toggle(index); } }
             }
             if !entry.heading: Icon {
-                x: 18px + row.depth * 12px;
-                path: row.kind == RowKind.folder ? Icons.folder
-                    : row.kind == RowKind.set ? Icons.set
-                    : row.kind == RowKind.smart ? Icons.rules
-                    : row.kind == RowKind.manual ? (row.target ? Icons.target : Icons.collection)
-                    : index == 0 ? Icons.photos : Icons.import;
+                x: 25px + row.depth * 12px;
+                path: row.icon;
                 size: 14px;
                 colour: row.missing ? Theme.faint : row.current ? Theme.accent : Theme.quiet;
             }
             if !entry.heading: HorizontalLayout {
-                x: 39px + row.depth * 12px;
+                x: 46px + row.depth * 12px;
                 width: parent.width - self.x - 52px;
                 spacing: 6px;
                 Text {
@@ -132,26 +142,30 @@ export component SourceList inherits Rectangle {
             }
             if !entry.heading: Text {
                 x: parent.width - self.width - 14px;
+                visible: !(entry.has-menu && entry.hovered);
                 text: (row.missing ? "?  " : "") + row.count;
                 color: Theme.quiet;
                 font-size: Theme.small;
             }
-        }
-    }
-    menu := PopupWindow {
-        x: min(root.menu-x, root.width - self.width - 4px);
-        y: min(root.menu-y, root.height - self.height - 4px);
-        width: 196px;
-        height: root.items.length * 26px + 8px;
-        MenuList {
-            items: root.items;
-            chosen(index) => { Sources.menu(root.chosen, index); }
+            more := TextButton {
+                x: parent.width - self.width - 9px;
+                visible: entry.has-menu && entry.hovered && Sources.carrying == "";
+                width: 24px;
+                height: 22px;
+                icon: Icons.dots;
+                name: "More about " + row.name;
+                compact: true;
+                tint: Theme.quiet;
+                clicked => { Sources.menu(index, self.absolute-position.x, self.absolute-position.y + self.height); }
+            }
         }
     }
 }
 
-export struct ValueRow { label: string, count: int, on: bool }
-export struct Column { title: string, rows: [ValueRow] }
+// `inner` is for days below their month.
+export struct ValueRow { label: string, count: int, on: bool, inner: bool }
+// `weight` is how much of the width it needs, compared to the others.
+export struct Column { title: string, rows: [ValueRow], weight: float }
 
 // Narrows down what is shown.
 export global Filters {
@@ -165,12 +179,8 @@ export global Filters {
     in property <int> compare;
     // None, then the colours.
     in property <[bool]> labels;
-    // Any, edited or not edited.
-    in property <int> edited;
-    // Any, out of focus, eyes closed, or either. Only of use once photos can be
-    // looked at.
-    in property <int> flaws;
-    in property <bool> has-flaws;
+    // Edited or not, and what is wrong with it. Nothing if that does not matter.
+    in property <string> state;
     in property <bool> has-columns;
     in property <[Column]> columns;
     in property <[string]> sorts;
@@ -183,8 +193,8 @@ export global Filters {
     callback set-stars(int);
     callback next-compare;
     callback toggle-label(int);
-    callback next-edited;
-    callback next-flaw;
+    // Where in the window the menu should open.
+    callback state-menu(length, length);
     callback toggle-columns;
     callback toggle-value(int, int);
     callback clear;
@@ -197,6 +207,7 @@ export component LabelDot inherits Rectangle {
     in property <int> label;
     in property <bool> on;
     in property <length> size: 14px;
+    in property <string> tip;
     callback clicked;
     width: size + 5px;
     height: size + 5px;
@@ -206,13 +217,13 @@ export component LabelDot inherits Rectangle {
     Rectangle {
         width: root.size;
         height: root.size;
-        border-radius: 3px;
+        border-radius: Theme.small-corner;
         border-width: root.on ? 2px : 1px;
         border-color: root.on ? Theme.bright : Theme.edge;
         background: [Colors.transparent, #db4540, #e6c238, #59ad52, #4585e0, #9e66d1][root.label];
         opacity: root.on || touch.has-hover ? 1 : 0.55;
     }
-    touch := TouchArea { clicked => { root.clicked(); } }
+    touch := Touch { tip: root.tip; clicked => { root.clicked(); } }
     Reach { used => { root.clicked(); } }
 }
 
@@ -220,10 +231,11 @@ export component FlagButton inherits Rectangle {
     // Rejected, none or picked.
     in property <int> flag;
     in property <bool> on;
+    in property <string> tip;
     callback clicked;
     width: 24px;
     height: 22px;
-    border-radius: 4px;
+    border-radius: Theme.small-corner;
     background: on ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: ["Rejected", "Not flagged", "Picked"][root.flag];
@@ -234,13 +246,15 @@ export component FlagButton inherits Rectangle {
         solid: root.flag == 2;
         colour: root.on ? Theme.bright : touch.has-hover ? Theme.text : Theme.quiet;
     }
-    touch := TouchArea { clicked => { root.clicked(); } }
+    touch := Touch { tip: root.tip; clicked => { root.clicked(); } }
     Reach { used => { root.clicked(); } }
 }
 
 // Five stars to click on. Clicking the last one again takes it away.
 export component Stars inherits HorizontalLayout {
     in property <int> count;
+    // Says what each of them does, and its key.
+    in property <bool> explains;
     callback chosen(int);
     alignment: start;
     horizontal-stretch: 0;
@@ -257,7 +271,10 @@ export component Stars inherits HorizontalLayout {
             solid: i < root.count;
             colour: i < root.count ? Theme.bright : touch.has-hover ? Theme.text : Theme.faint;
         }
-        touch := TouchArea { clicked => { root.chosen(i + 1 == root.count ? i : i + 1); } }
+        touch := Touch {
+            tip: root.explains ? Commands.tip("Stars" + (i + 1), Commands.version) : "";
+            clicked => { root.chosen(i + 1 == root.count ? i : i + 1); }
+        }
         Reach { used => { root.chosen(i + 1 == root.count ? i : i + 1); } }
     }
 }
@@ -267,7 +284,7 @@ export component MarkRow inherits HorizontalLayout {
     spacing: 10px;
     VerticalLayout {
         alignment: center;
-        Stars { count: max(0, Details.stars); chosen(n) => { Details.set-stars(n); } }
+        Stars { explains: true; count: max(0, Details.stars); chosen(n) => { Details.set-stars(n); } }
     }
     VerticalLayout {
         alignment: center;
@@ -275,6 +292,7 @@ export component MarkRow inherits HorizontalLayout {
             spacing: 1px;
             for flag in [2, 0]: FlagButton {
                 flag: flag;
+                tip: Commands.tip(flag == 2 ? "Pick" : "Reject", Commands.version);
                 on: Details.flag == flag;
                 clicked => { Details.set-flag(Details.flag == flag ? 1 : flag); }
             }
@@ -285,6 +303,7 @@ export component MarkRow inherits HorizontalLayout {
         HorizontalLayout {
             for label in [1, 2, 3, 4, 5]: LabelDot {
                 label: label;
+                tip: Commands.tip(["Red", "Yellow", "Green", "Blue", "Purple"][label - 1], Commands.version);
                 on: Details.label == label;
                 clicked => { Details.set-label(label); }
             }
@@ -292,154 +311,176 @@ export component MarkRow inherits HorizontalLayout {
     }
 }
 
+// The flags, stars, labels and states that photos have to have.
+component FilterMarks inherits HorizontalLayout {
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 1px;
+            for flag in [2, 1, 0]: FlagButton {
+                flag: flag;
+                tip: ["Show only rejected photos", "Show only photos without a flag", "Show only picked photos"][flag];
+                on: Filters.flags[flag];
+                clicked => { Filters.toggle-flag(flag); }
+            }
+        }
+    }
+    Gap { }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            TextButton {
+                text: ["≥", "=", "≤"][Filters.compare];
+                tip: ["At least this many stars", "Exactly this many stars", "At most this many stars"][Filters.compare];
+                compact: true;
+                clicked => { Filters.next-compare(); }
+            }
+            Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
+        }
+    }
+    Gap { }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            for label in [1, 2, 3, 4, 5, 0]: LabelDot {
+                label: label;
+                size: 13px;
+                tip: ["Show only photos without a label", "Show only red labels", "Show only yellow labels", "Show only green labels", "Show only blue labels", "Show only purple labels"][label];
+                on: Filters.labels[label];
+                clicked => { Filters.toggle-label(label); }
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        TextButton {
+            arrow: Icons.down;
+            text: Filters.state == "" ? "State" : Filters.state;
+            tip: "Edited or not, out of focus, or with closed eyes";
+            compact: true;
+            active: Filters.state != "";
+            clicked => { Filters.state-menu(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
+        }
+    }
+}
+
 export component FilterBar inherits Rectangle {
     public function find() { search.take-focus(); }
+    // In a small window the marks get a row of their own.
+    private property <bool> narrow: self.width < 680px;
+    out property <length> needed: (narrow ? 72px : 40px) + (Filters.has-columns ? 170px : 0px);
     background: Theme.panel;
-    height: 40px + (Filters.has-columns ? 170px : 0px);
+    height: self.needed;
     clip: true;
-    VerticalLayout {
-        // With a width of its own, it cannot push the panels aside in a small window. What
-        // does not fit can be scrolled to.
-        Flickable {
-            height: 40px;
-            interactive: false;
-            content-width: max(self.width, row.min-width);
-            row := HorizontalLayout {
-                width: parent.content-width;
-                height: 40px;
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    search := Field {
-                        min-width: 90px;
-                        icon: Icons.search;
-                        placeholder: "Find photos";
-                        text <=> Filters.text;
-                        edited(text) => { Filters.search(text); }
-                        accepted => { Keys.release(); }
-                    }
+    // With a width and a place of their own, the rows cannot push the panels aside.
+    HorizontalLayout {
+        y: 0px;
+        width: root.width;
+        height: 40px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            // Gets all the room there is, up to its largest size.
+            horizontal-stretch: 1000;
+            max-width: root.narrow ? 10000px : 340px;
+            search := Field {
+                min-width: 90px;
+                icon: Icons.search;
+                placeholder: "Find photos";
+                text <=> Filters.text;
+                edited(text) => { Filters.search(text); }
+                accepted => { Keys.release(); }
+            }
+        }
+        if !root.narrow: FilterMarks { }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2px;
+                TextButton {
+                    arrow: Filters.has-columns ? Icons.up : Icons.down;
+                    text: "More";
+                    tip: "Filter by date, camera, lens, ISO, aperture or keyword";
+                    compact: true;
+                    active: Filters.has-columns;
+                    clicked => { Filters.toggle-columns(); }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 1px;
-                        for flag in [2, 1, 0]: FlagButton {
-                            flag: flag;
-                            on: Filters.flags[flag];
-                            clicked => { Filters.toggle-flag(flag); }
-                        }
-                    }
-                }
-                VerticalLayout { alignment: center; Gap { } }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        TextButton {
-                            text: ["≥", "=", "≤"][Filters.compare];
-                            compact: true;
-                            clicked => { Filters.next-compare(); }
-                        }
-                        Stars { count: Filters.stars; chosen(n) => { Filters.set-stars(n); } }
-                    }
-                }
-                VerticalLayout { alignment: center; Gap { } }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        for label in [1, 2, 3, 4, 5, 0]: LabelDot {
-                            label: label;
-                            on: Filters.labels[label];
-                            clicked => { Filters.toggle-label(label); }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    TextButton {
-                        text: ["Edited?", "Edited", "Not edited"][Filters.edited];
-                        compact: true;
-                        active: Filters.edited != 0;
-                        clicked => { Filters.next-edited(); }
-                    }
-                }
-                if Filters.has-flaws: VerticalLayout {
-                    alignment: center;
-                    TextButton {
-                        text: ["Flaws?", "Out of focus", "Eyes closed", "Any flaw"][Filters.flaws];
-                        compact: true;
-                        active: Filters.flaws != 0;
-                        clicked => { Filters.next-flaw(); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    TextButton {
-                        icon: Filters.has-columns ? Icons.up : Icons.down;
-                        text: "More";
-                        compact: true;
-                        active: Filters.has-columns;
-                        clicked => { Filters.toggle-columns(); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    TextButton {
-                        icon: Icons.cross;
-                        name: "Clear the filter";
-                        tip: "Clear the filter";
-                        compact: true;
-                        enabled: !Filters.empty;
-                        clicked => { Filters.clear(); }
-                    }
+                TextButton {
+                    icon: Icons.cross;
+                    name: "Clear the filter";
+                    tip: "Clear the filter";
+                    compact: true;
+                    enabled: !Filters.empty;
+                    clicked => { Filters.clear(); }
                 }
             }
         }
-        if Filters.has-columns: HorizontalLayout {
-            height: 170px;
-            padding: 8px;
-            padding-top: 0px;
-            spacing: 6px;
-            for column[c] in Filters.columns: Rectangle {
-                horizontal-stretch: 1;
-                background: Theme.sunken;
-                border-radius: 4px;
-                VerticalLayout {
-                    Rectangle {
-                        height: 22px;
+        if !root.narrow: Rectangle { horizontal-stretch: 1; min-width: 0px; }
+    }
+    if root.narrow: HorizontalLayout {
+        y: 40px;
+        x: 0px;
+        width: self.preferred-width;
+        height: 32px;
+        padding-left: 8px;
+        padding-bottom: 6px;
+        alignment: start;
+        FilterMarks { }
+    }
+    if Filters.has-columns: HorizontalLayout {
+        y: root.height - 170px;
+        width: root.width;
+        height: 170px;
+        padding: 8px;
+        padding-top: 0px;
+        spacing: 6px;
+        for column[c] in Filters.columns: Rectangle {
+            horizontal-stretch: column.weight;
+            min-width: 0px;
+            preferred-width: 0px;
+            background: Theme.sunken;
+            border-radius: Theme.corner;
+            VerticalLayout {
+                Rectangle {
+                    height: 22px;
+                    Text {
+                        x: 11px;
+                        text: column.title;
+                        color: Theme.quiet;
+                        font-size: Theme.small;
+                        font-weight: 600;
+                    }
+                }
+                ListView {
+                    for value[v] in column.rows: Rectangle {
+                        height: 21px;
+                        Rectangle {
+                            x: 4px;
+                            width: parent.width - 8px;
+                            border-radius: Theme.small-corner;
+                            background: value.on ? Theme.chosen : value-touch.has-hover ? Theme.hover : transparent;
+                        }
+                        accessible-role: list-item;
+                        accessible-label: value.label;
                         Text {
-                            x: 8px;
-                            text: column.title;
+                            x: value.inner ? 22px : 11px;
+                            width: parent.width - self.x - amount.width - 18px;
+                            text: value.label;
+                            overflow: elide;
+                            color: value.on ? Theme.bright : Theme.text;
+                            font-size: Theme.small;
+                        }
+                        amount := Text {
+                            x: parent.width - self.width - 12px;
+                            text: value.count;
                             color: Theme.quiet;
                             font-size: Theme.small;
-                            font-weight: 600;
                         }
-                    }
-                    ListView {
-                        for value[v] in column.rows: Rectangle {
-                            height: 20px;
-                            background: value.on ? Theme.chosen : value-touch.has-hover ? Theme.hover : transparent;
-                            accessible-role: list-item;
-                            accessible-label: value.label;
-                            Text {
-                                x: 8px;
-                                width: parent.width - 52px;
-                                text: value.label;
-                                overflow: elide;
-                                color: value.on ? Theme.bright : Theme.text;
-                                font-size: Theme.small;
-                            }
-                            Text {
-                                x: parent.width - self.width - 12px;
-                                text: value.count;
-                                color: Theme.quiet;
-                                font-size: Theme.small;
-                            }
-                            value-touch := TouchArea { clicked => { Filters.toggle-value(c, v); } }
-                            Reach { used => { Filters.toggle-value(c, v); } }
-                        }
+                        value-touch := TouchArea { clicked => { Filters.toggle-value(c, v); } }
+                        Reach { used => { Filters.toggle-value(c, v); } }
                     }
                 }
             }
@@ -450,6 +491,8 @@ export component FilterBar inherits Rectangle {
 
 export struct Tag { name: string, all: bool }
 export struct Fact { name: string, value: string }
+// The value is empty with several photos, or while it is not known.
+export struct QuickRow { name: string, value: string, changed: bool }
 
 // What is known about the selected photos.
 export global Details {
@@ -466,7 +509,7 @@ export global Details {
     in property <[bool]> open;
     callback toggle(int);
 
-    in property <[string]> quick;
+    in property <[QuickRow]> quick;
     callback nudge(int, int);
 
     in property <[Tag]> tags;
@@ -504,8 +547,8 @@ component Part inherits VerticalLayout {
         clip: true;
         inside := VerticalLayout {
             width: 100%;
-            padding-left: 14px;
-            padding-right: 14px;
+            padding-left: 8px;
+            padding-right: 8px;
             padding-bottom: 10px;
             @children
         }
@@ -515,6 +558,7 @@ component Part inherits VerticalLayout {
 component WordField inherits HorizontalLayout {
     in property <int> index;
     in-out property <string> text <=> field.text;
+    padding-left: 6px;
     spacing: 8px;
     Text {
         width: 62px;
@@ -531,34 +575,48 @@ component WordField inherits HorizontalLayout {
     }
 }
 
+component StepButton inherits TextButton {
+    in property <int> index;
+    in property <string> of;
+    in property <int> step;
+    icon: step == -2 ? Icons.far-left : step == -1 ? Icons.left : step == 1 ? Icons.right : Icons.far-right;
+    name: root.of + (step == -2 ? " much lower" : step == -1 ? " lower" : step == 1 ? " higher" : " much higher");
+    compact: true;
+    width: 26px;
+    clicked => { Details.nudge(root.index, root.step); }
+}
+
 export component DetailsPanel inherits VerticalLayout {
     ScrollView {
         vertical-stretch: 1;
         content-width: self.visible-width;
-        enabled: Details.any;
         VerticalLayout {
             alignment: start;
             Part {
                 title: "Quick develop";
                 index: 0;
-                for name[i] in Details.quick: HorizontalLayout {
-                    height: 26px;
-                    Text { text: name; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
-                    for step in [-2, -1, 1, 2]: TextButton {
-                        icon: step == -2 ? Icons.far-left : step == -1 ? Icons.left : step == 1 ? Icons.right : Icons.far-right;
-                        name: name + (step == -2 ? " much lower" : step == -1 ? " lower" : step == 1 ? " higher" : " much higher");
-                        compact: true;
-                        width: 32px;
-                        clicked => { Details.nudge(i, step); }
+                for row[i] in Details.quick: HorizontalLayout {
+                    height: 28px;
+                    padding-left: 6px;
+                    Text { text: row.name; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                    Rectangle {
+                        y: 2px;
+                        height: 24px;
+                        border-radius: Theme.corner;
+                        background: Theme.hover;
+                        HorizontalLayout {
+                            for step in [-2, -1]: StepButton { index: i; of: row.name; step: step; }
+                            Text {
+                                width: 52px;
+                                text: row.value;
+                                color: row.changed ? Theme.bright : Theme.quiet;
+                                font-size: Theme.small;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            for step in [1, 2]: StepButton { index: i; of: row.name; step: step; }
+                        }
                     }
-                }
-                HorizontalLayout {
-                    padding-top: 4px;
-                    alignment: space-between;
-                    CommandButton { icon: Icons.wand; text: "Auto"; compact: true; command: "AutoTone"; }
-                    CommandButton { icon: Icons.copy; text: "Copy"; compact: true; command: "CopySettings"; }
-                    CommandButton { icon: Icons.paste; text: "Paste"; compact: true; command: "PasteSettings"; }
-                    CommandButton { icon: Icons.reset; compact: true; command: "Reset"; }
                 }
             }
             Part {
@@ -574,7 +632,7 @@ export component DetailsPanel inherits VerticalLayout {
                 Rectangle { height: 4px; }
                 for tag[i] in Details.tags: line := Rectangle {
                     height: 22px;
-                    border-radius: 4px;
+                    border-radius: Theme.small-corner;
                     private property <bool> hovered: tag-touch.has-hover || remove.hovered || Keys.walking;
                     background: hovered ? Theme.hover : transparent;
                     tag-touch := TouchArea { double-clicked => { Details.edit(i); } }
@@ -587,7 +645,8 @@ export component DetailsPanel inherits VerticalLayout {
                         color: tag.all ? Theme.text : Theme.quiet;
                     }
                     remove := TextButton {
-                        x: parent.width - self.width;
+                        x: parent.width - self.width - 3px;
+                        height: 22px;
                         visible: line.hovered;
                         icon: Icons.cross;
                         name: "Remove " + tag.name;
@@ -596,16 +655,19 @@ export component DetailsPanel inherits VerticalLayout {
                         clicked => { Details.remove(i); }
                     }
                 }
-                if Details.suggested.length > 0: Text {
+                if Details.suggested.length > 0: HorizontalLayout {
                     height: 22px;
-                    vertical-alignment: center;
-                    text: Details.typed == "" ? "Used last" : "Existing keywords";
-                    color: Theme.quiet;
-                    font-size: Theme.small;
+                    padding-left: 6px;
+                    Text {
+                        vertical-alignment: center;
+                        text: Details.typed == "" ? "Used last" : "Existing keywords";
+                        color: Theme.quiet;
+                        font-size: Theme.small;
+                    }
                 }
                 for tag[i] in Details.suggested: Rectangle {
                     height: 21px;
-                    border-radius: 4px;
+                    border-radius: Theme.small-corner;
                     background: use-touch.has-hover ? Theme.hover : transparent;
                     accessible-role: button;
                     accessible-label: "Add " + tag.name;
@@ -636,6 +698,8 @@ export component DetailsPanel inherits VerticalLayout {
                 title: "Information";
                 index: 3;
                 for fact in Details.facts: HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
                     padding-top: 2px;
                     padding-bottom: 2px;
                     spacing: 8px;
@@ -644,17 +708,6 @@ export component DetailsPanel inherits VerticalLayout {
                 }
             }
         }
-    }
-    if Details.count > 1: HorizontalLayout {
-        padding: 6px;
-        padding-left: 14px;
-        Text {
-            horizontal-stretch: 1;
-            text: Details.count + " selected";
-            color: Theme.quiet;
-            vertical-alignment: center;
-        }
-        CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; command: "Sync"; }
     }
 }
 
@@ -693,16 +746,30 @@ export global Importing {
     callback set-collection(int);
     callback toggle-smart;
     callback write;
-    callback tick-all(bool);
+    // Only the new ones, all, none, or something else (-1).
+    in property <int> ticks;
+    in property <bool> has-known;
+    callback tick(int);
+    // What the main button says.
+    in property <string> button;
     callback start;
     callback cancel;
 }
 
 component Line inherits HorizontalLayout {
     in property <string> name;
+    padding-left: 6px;
     spacing: 8px;
     Text { width: 62px; text: root.name; color: Theme.quiet; vertical-alignment: center; }
     @children
+}
+
+// Words that start where the names of the lines do.
+component Words inherits HorizontalLayout {
+    in property <string> text;
+    padding-left: 6px;
+    padding-right: 6px;
+    Text { text: root.text; color: Theme.quiet; wrap: word-wrap; }
 }
 
 component Place inherits Line {
@@ -734,16 +801,37 @@ export component ImportPanel inherits VerticalLayout {
         content-width: self.visible-width;
         VerticalLayout {
             alignment: start;
-            padding: 14px;
+            padding: 8px;
+            padding-top: 14px;
+            padding-bottom: 14px;
             spacing: 9px;
-            Text { text: "Import photos"; color: Theme.bright; font-size: 15px; font-weight: 600; }
-            Place { name: "From"; folder: Importing.from; which: 0; }
-            Text { text: Importing.summary; color: Theme.quiet; wrap: word-wrap; }
             HorizontalLayout {
+                padding-left: 6px;
+                Text { text: "Import photos"; color: Theme.bright; font-size: 15px; font-weight: 600; }
+            }
+            Place { name: "From"; folder: Importing.from; which: 0; }
+            if Importing.summary != "": Words { text: Importing.summary; }
+            if Importing.summary != "": HorizontalLayout {
                 alignment: start;
                 spacing: 4px;
-                TextButton { text: "Tick all"; compact: true; active: true; enabled: Importing.summary != ""; clicked => { Importing.tick-all(true); } }
-                TextButton { text: "Tick none"; compact: true; active: true; enabled: Importing.summary != ""; clicked => { Importing.tick-all(false); } }
+                if Importing.has-known: TextButton {
+                    text: "Only new";
+                    compact: true;
+                    active: Importing.ticks == 0;
+                    clicked => { Importing.tick(0); }
+                }
+                TextButton {
+                    text: "All";
+                    compact: true;
+                    active: Importing.ticks == 1 || (Importing.ticks == 0 && !Importing.has-known);
+                    clicked => { Importing.tick(1); }
+                }
+                TextButton {
+                    text: "None";
+                    compact: true;
+                    active: Importing.ticks == 2;
+                    clicked => { Importing.tick(2); }
+                }
             }
             Rectangle { height: 1px; background: Theme.line; }
             Tabs {
@@ -752,12 +840,10 @@ export component ImportPanel inherits VerticalLayout {
                 inset: 0px;
                 chosen(index) => { Importing.set-handling(index); }
             }
-            Text {
+            Words {
                 text: Importing.handling == 0 ? "Copies the photos to a folder. The originals stay as they are."
                     : Importing.handling == 1 ? "Copies the photos to a folder, checks them, then removes the originals."
                     : "Leaves the photos where they are.";
-                color: Theme.quiet;
-                wrap: word-wrap;
             }
             if Importing.handling != 2: Place { name: "To"; folder: Importing.into; which: 1; }
             if Importing.handling != 2: Line {
@@ -819,32 +905,38 @@ export component ImportPanel inherits VerticalLayout {
                     chosen(index) => { Importing.set-collection(index); }
                 }
             }
-            Tick {
-                text: "Make smart previews";
-                on: Importing.smart-previews;
-                toggled => { Importing.toggle-smart(); }
+            Line {
+                name: "";
+                Tick {
+                    horizontal-stretch: 1;
+                    text: "Make smart previews";
+                    on: Importing.smart-previews;
+                    toggled => { Importing.toggle-smart(); }
+                }
             }
         }
     }
-    HorizontalLayout {
-        padding: 10px;
-        padding-left: 14px;
-        spacing: 6px;
-        Text {
-            horizontal-stretch: 1;
+    Rectangle { height: 1px; background: Theme.line; }
+    // As tall as it needs to be: without this it would share the room with the form.
+    VerticalLayout {
+        height: Importing.problem == "" ? 44px : 70px;
+        padding: 8px;
+        spacing: 8px;
+        if Importing.problem != "": Text {
+            height: 18px;
             text: Importing.problem;
             color: Theme.quiet;
-            wrap: word-wrap;
+            horizontal-alignment: right;
             vertical-alignment: center;
+            overflow: elide;
         }
-        VerticalLayout {
-            alignment: center;
+        HorizontalLayout {
+            height: 28px;
+            alignment: end;
+            spacing: 4px;
             TextButton { text: "Cancel"; clicked => { Importing.cancel(); } }
-        }
-        VerticalLayout {
-            alignment: center;
             TextButton {
-                text: "Import";
+                text: Importing.button;
                 primary: true;
                 enabled: Importing.problem == "";
                 clicked => { Importing.start(); }

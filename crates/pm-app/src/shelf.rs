@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use pm_catalog::time::{Civil, DAY};
 use pm_catalog::{
     Collection, CollectionId, Compare as Stars, Field as RuleField, Filter, Flag, Handling, Kind,
     Label, Layout, NAMES, PhotoId, SortBy, Source, Value,
@@ -13,7 +14,7 @@ use slint::{ComponentHandle, Model as _, SharedString, VecModel};
 
 use crate::model::{
     Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, QUICK_DEVELOP, RowKind, Screen,
-    SourceRow, Tag,
+    SourceRow, Tag, Ticks,
 };
 use crate::panels::{model_of, names, set_list, update};
 use crate::updates::{HOME, problem_page};
@@ -21,6 +22,10 @@ use crate::{folders, ui};
 
 /// Room for previews, in GB.
 const CACHE_SIZES: [u64; 6] = [2, 5, 10, 20, 50, 100];
+
+/// How much of the width each column in the filter bar gets, compared to the others.
+/// In the order of `Column::ALL`.
+const COLUMN_WIDTHS: [f32; 6] = [1.2, 1.4, 2.0, 0.9, 0.9, 1.3];
 
 /// What the list of folders and collections was made from.
 type RowsFrom = (u64, u64, Source);
@@ -56,7 +61,6 @@ impl Shelf {
         filters.set_columns(shelf.columns.clone().into());
         filters.set_sorts(names(SortBy::ALL.map(SortBy::label)));
         let details = ui.global::<ui::Details>();
-        details.set_quick(names(QUICK_DEVELOP.map(|(name, ..)| name)));
         details.set_fields(names(Field::ALL.map(Field::label)));
         let importing = ui.global::<ui::Importing>();
         importing.set_layouts(names(Layout::ALL.map(Layout::label)));
@@ -77,8 +81,18 @@ impl Shelf {
         }
         self.rows_from = Some(from);
         self.rows = model.source_rows();
-        ui.global::<ui::Sources>().set_subfolders(model.query.subfolders);
+        let icons = ui.global::<ui::Icons>();
         let rows = self.rows.iter().map(|row| ui::SourceRow {
+            icon: match (row.kind, &row.source) {
+                (RowKind::Folder, _) => icons.get_folder(),
+                (RowKind::Set, _) => icons.get_set(),
+                (RowKind::Smart, _) => icons.get_rules(),
+                (_, Some(Source::All)) => icons.get_photos(),
+                (_, Some(Source::LastImport)) => icons.get_import(),
+                _ if row.target => icons.get_target(),
+                _ => icons.get_collection(),
+            },
+            takes: row.source.as_ref().is_some_and(|s| model.takes_photos(s)),
             kind: match row.kind {
                 RowKind::FolderHeading => ui::RowKind::FolderHeading,
                 RowKind::CollectionHeading => ui::RowKind::CollectionHeading,
@@ -96,7 +110,6 @@ impl Shelf {
             has_inside: row.has_inside,
             open: row.open,
             missing: row.missing,
-            target: row.target,
         });
         update(&self.sources, rows.collect());
     }
@@ -123,19 +136,7 @@ impl Shelf {
             Stars::Exactly => 1,
             Stars::AtMost => 2,
         });
-        filters.set_edited(match filter.edited {
-            None => 0,
-            Some(true) => 1,
-            Some(false) => 2,
-        });
-        filters.set_flaws(match (filter.soft_below, filter.closed_eyes) {
-            (None, false) => 0,
-            (Some(_), false) => 1,
-            (None, true) => 2,
-            (Some(_), true) => 3,
-        });
-        let is_set = filter.soft_below.is_some() || filter.closed_eyes;
-        filters.set_has_flaws(is_set || model.ai.has(pm_ai::Skill::Cull));
+        filters.set_state(model.state_shown().into());
         filters.set_has_columns(model.filter_columns);
         if !model.filter_columns || !model.filter_bar {
             return;
@@ -151,10 +152,22 @@ impl Shelf {
         let mut columns = Vec::new();
         for (column, values) in pm_catalog::Column::ALL.into_iter().zip(found) {
             let chosen = filter.columns.get(&column);
-            let rows = values.iter().map(|(value, count)| ui::ValueRow {
-                label: column.value_label(&model.library, value).into(),
-                count: *count as i32,
-                on: chosen.is_some_and(|c| c.contains(value)),
+            let has_months = values.iter().any(|(value, _)| matches!(value, Value::Month(_)));
+            let rows = values.iter().map(|(value, count)| {
+                // A day of the month above it, which says the year.
+                let day = match value {
+                    Value::Number(day) if has_months => Some(Civil::from_seconds(day * DAY)),
+                    _ => None,
+                };
+                let label = day.map(|day| day.short_day());
+                ui::ValueRow {
+                    label: label
+                        .unwrap_or_else(|| column.value_label(&model.library, value))
+                        .into(),
+                    count: *count as i32,
+                    inner: day.is_some(),
+                    on: chosen.is_some_and(|c| c.contains(value)),
+                }
             });
             let rows: Vec<_> = rows.collect();
             // The same list as before keeps its place when scrolled.
@@ -170,7 +183,8 @@ impl Shelf {
                 }
                 None => model_of(rows),
             };
-            columns.push(ui::Column { title: column.label().into(), rows });
+            let weight = COLUMN_WIDTHS[columns.len()];
+            columns.push(ui::Column { title: column.label().into(), rows, weight });
             self.values.push(values.into_iter().map(|(v, _)| v).collect());
         }
         update(&self.columns, columns);
@@ -178,7 +192,7 @@ impl Shelf {
 
     /// Stars, flags and labels, which are along the bottom everywhere.
     pub fn show_marks(&mut self, ui: &ui::App, model: &Model) {
-        let targets = model.targets();
+        let targets = model.marked();
         let from = Some((model.library.revision, targets));
         if self.marks_from == from {
             return;
@@ -198,6 +212,13 @@ impl Shelf {
         let details = ui.global::<ui::Details>();
         let open: Vec<bool> = (0..4).map(|i| !model.closed_details.contains(&i)).collect();
         set_list(details.get_open(), open, |l| details.set_open(l));
+        let quick = QUICK_DEVELOP.iter().zip(model.quick_values());
+        let quick = quick.map(|((name, ..), (value, changed))| ui::QuickRow {
+            name: (*name).into(),
+            value: value.into(),
+            changed,
+        });
+        set_list(details.get_quick(), quick.collect(), |l| details.set_quick(l));
         if self.typed.as_ref() != Some(&model.keyword_search) {
             self.typed = Some(model.keyword_search.clone());
             if details.get_typed() != model.keyword_search.as_str() {
@@ -252,15 +273,23 @@ impl Shelf {
             let Some(p) = p.filter(|p| !p.as_os_str().is_empty()) else { return "".into() };
             let parent = p.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy());
             let name = folders::name(p);
-            parent.map_or(name.clone(), |parent| format!("{parent} / {name}")).into()
+            parent.map_or(name.clone(), |parent| format!("{name} ({parent})")).into()
         };
         importing.set_from(path(plan.from.as_ref()));
         importing.set_into(path(Some(&plan.into)));
         importing.set_backup(path(plan.backup.as_ref()));
         let known = import.found.iter().filter(|c| c.known).count();
         let mut summary = String::new();
+        let ticked = import.ticked.len();
+        importing.set_has_known(known > 0);
+        importing.set_ticks(import.ticks().map_or(-1, |t| t as i32));
+        importing.set_button(match ticked {
+            0 => "Import".into(),
+            1 => "Import 1 photo".into(),
+            n => format!("Import {n} photos").into(),
+        });
         if !import.found.is_empty() {
-            summary = format!("{} of {} photos ticked.", import.ticked.len(), import.found.len());
+            summary = format!("{ticked} of {} photos ticked.", import.found.len());
             if known > 0 {
                 summary += &format!(" {known} are in the library already.");
             }
@@ -336,6 +365,8 @@ impl Shelf {
                         (None, true) => "New collection set".into(),
                         (None, false) => "New collection".into(),
                     });
+                    let button = if old.is_some() { "Rename" } else { "Create" };
+                    dialogs.set_collection_button(button.into());
                     let count = if id.is_some() || *is_set { 0 } else { model.targets().len() };
                     dialogs.set_collectable(count as i32);
                 }
@@ -349,6 +380,8 @@ impl Shelf {
                     let title =
                         if old.is_some() { "Smart collection" } else { "New smart collection" };
                     dialogs.set_collection_title(title.into());
+                    let button = if old.is_some() { "Save" } else { "Create" };
+                    dialogs.set_collection_button(button.into());
                 }
                 dialogs.set_rules_any(model.rules.any);
                 let old = dialogs.get_rules();
@@ -379,6 +412,7 @@ impl Shelf {
                 let hints: Vec<SharedString> =
                     self.suggested.iter().map(|t| t.name.as_str().into()).collect();
                 set_list(dialogs.get_keyword_hints(), hints, |l| dialogs.set_keyword_hints(l));
+                dialogs.set_keyword_count(model.targets().len() as i32);
                 dialogs.set_current(ui::Dialog::Keywords);
             }
             Some(Dialog::Keyword(id)) => {
@@ -391,6 +425,7 @@ impl Shelf {
             Some(Dialog::RemoveRejected) => {
                 if opened {
                     dialogs.set_rejected_count(model.rejected().len() as i32);
+                    dialogs.set_rejected_place(model.source_name().into());
                 }
                 dialogs.set_current(ui::Dialog::Rejected);
             }
@@ -422,7 +457,11 @@ impl Shelf {
                 dialogs.set_cache_size(at.unwrap_or(CACHE_SIZES.len() - 1) as i32);
                 if opened {
                     let used = cache_bytes as f64 / 1e9;
-                    dialogs.set_cache_used(format!("{used:.1} GB used").into());
+                    dialogs.set_cache_used(match used {
+                        0.0 => "Nothing is stored yet".into(),
+                        ..0.05 => "Less than 0.1 GB used".into(),
+                        _ => format!("{used:.1} GB used").into(),
+                    });
                 }
                 dialogs.set_current(ui::Dialog::Settings);
             }
@@ -447,31 +486,6 @@ fn rule_row(rule: &pm_catalog::Rule) -> ui::RuleRow {
 }
 
 impl Model {
-    /// What was chosen from the menu of a folder or a collection.
-    fn source_menu(&mut self, row: &SourceRow, item: usize) {
-        match (&row.source, row.kind, item) {
-            (Some(Source::Folder(path)), _, 0) => {
-                self.actions.push(Action::ShowInFolder(path.clone()));
-            }
-            (Some(Source::Folder(path)), _, 1) => {
-                self.actions.push(Action::FindFolder(path.clone()));
-            }
-            (Some(Source::Folder(path)), ..) => self.remove_folder(path),
-            (Some(Source::Collection(id)), RowKind::Smart, 0) => self.edit_rules(Some(*id)),
-            (Some(Source::Collection(id)), RowKind::Smart, 1)
-            | (Some(Source::Collection(id)), RowKind::Set | RowKind::Manual, 0) => {
-                self.dialog = Some(Dialog::Collection { id: Some(*id), is_set: false });
-            }
-            (Some(Source::Collection(id)), RowKind::Manual, 1) => {
-                self.library.set_setting("target", id.0.to_string());
-                self.shelf += 1;
-                self.say(format!("B now adds photos to “{}”", row.name));
-            }
-            (Some(Source::Collection(id)), ..) => self.remove_collection(*id),
-            _ => {}
-        }
-    }
-
     fn save_named(&mut self, name: &str) {
         match self.dialog.clone() {
             Some(Dialog::Collection { id, is_set }) => {
@@ -525,8 +539,11 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         let source = s.rows.get(place(i)).and_then(|r| r.source.as_ref());
         source.map(|source| m.toggle_source(source))
     });
-    on!(Sources.on_menu release, |m, s, i, item| {
-        s.rows.get(place(i)).map(|row| m.source_menu(row, place(item)))
+    on!(Sources.on_menu release, |m, s, i, x, y| {
+        s.rows.get(place(i)).map(|row| m.open_source_menu(row, [x, y]))
+    });
+    on!(Sources.on_drop release, |m, s, i| {
+        m.drop_photos(s.rows.get(place(i)).and_then(|row| row.source.as_ref()));
     });
 
     on!(Filters.on_search keep, |m, s, text| m.change_filter(|f| f.text = text.into()));
@@ -554,14 +571,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
             }
         });
     });
-    on!(Filters.on_next_flaw release, |m, _s| m.next_flaw());
-    on!(Filters.on_next_edited release, |m, s| m.change_filter(|f| {
-        f.edited = match f.edited {
-            None => Some(true),
-            Some(true) => Some(false),
-            Some(false) => None,
-        };
-    }));
+    on!(Filters.on_state_menu release, |m, s, x, y| {
+        m.open_state_menu([x, y]);
+        m.dirty = true;
+    });
     on!(Filters.on_toggle_columns release, |m, s| m.filter_columns = !m.filter_columns);
     on!(Filters.on_toggle_value release, |m, s, column, row| {
         let value = s.values.get(place(column)).and_then(|v| v.get(place(row))).cloned();
@@ -664,7 +677,9 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         plan.creator = importing.get_creator().into();
         plan.copyright = importing.get_copyright().into();
     });
-    on!(Importing.on_tick_all release, |m, s, on| m.tick_all(on));
+    on!(Importing.on_tick release, |m, s, i| {
+        m.tick([Ticks::New, Ticks::All, Ticks::None][place(i).min(2)]);
+    });
     on!(Importing.on_start release, |m, s| m.confirm_import());
     on!(Importing.on_cancel release, |m, s| m.show_screen(Screen::Grid));
 
@@ -749,8 +764,20 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
             ui.invoke_focus_photo();
         }
     });
-    let state = model.clone();
-    ui.global::<ui::Stage>().on_strip_scrolled(move |by| state.borrow_mut().strip_scrolled(by));
+    let (state, weak) = (model.clone(), ui.as_weak());
+    ui.global::<ui::Stage>().on_strip_right_clicked(move |x, window_x, window_y| {
+        if let Some(ui) = weak.upgrade() {
+            let width = ui.get_strip_width();
+            state.borrow_mut().strip_right_clicked(x, width, [window_x, window_y]);
+            ui.invoke_focus_photo();
+        }
+    });
+    let (state, weak) = (model.clone(), ui.as_weak());
+    ui.global::<ui::Stage>().on_strip_scrolled(move |by| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().strip_scrolled(by, ui.get_strip_width());
+        }
+    });
 }
 
 /// The name of the photo and how it was taken, to show on top of it.

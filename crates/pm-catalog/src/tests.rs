@@ -307,7 +307,8 @@ fn photos_are_listed_by_source_filter_and_order() {
     let columns = [(Column::Camera, [canon].into())].into();
     let query = filter(Filter { columns, ..Default::default() });
     let counts = l.columns(&query);
-    assert_eq!((counts[0].len(), counts[1].len(), counts[3].len()), (9, 2, 4));
+    // Nine days in two months.
+    assert_eq!((counts[0].len(), counts[1].len(), counts[3].len()), (11, 2, 4));
     assert_eq!(list(&l, &query).len(), 4);
     assert_eq!(Column::Aperture.value_label(&l, &counts[4][0].0), "f/2.8");
 
@@ -322,6 +323,43 @@ fn photos_are_listed_by_source_filter_and_order() {
     let trip = l.collections().find(|c| c.name == "Trip").unwrap().id;
     assert_eq!(l.count(&Source::Collection(trip)), 5);
     assert_eq!(l.count(&Source::LastImport), 10);
+}
+
+#[test]
+fn photos_are_found_by_their_folder() {
+    let mut l = Library::default();
+    l.finish_loading();
+    let mut add = |path: &str, seed| l.add_file(&arrival(path, seed), 7).unwrap().photo();
+    let harbour = add("/p/Harbour 2026/Edit/x1.CR3", 1);
+    let beach = add("/p/Beach/Edit/x2.CR3", 2);
+    let found = |text: &str| {
+        let filter = Filter { text: text.into(), ..Default::default() };
+        l.list(&Query { filter, ..Query::default() }).photos
+    };
+    assert_eq!((found("harbour"), found("beach x2")), (vec![harbour], vec![beach]));
+    assert_eq!(found("edit").len(), 2);
+    assert_eq!(found("harbour beach").len(), 0);
+}
+
+#[test]
+fn many_days_are_folded_into_their_months() {
+    // From 29 May 2026 on, one a day.
+    let (l, _) = library(50);
+    let dates = |query: &Query| -> Vec<String> {
+        let counts = &l.columns(query)[0];
+        counts.iter().map(|(v, n)| format!("{}: {n}", Column::Date.value_label(&l, v))).collect()
+    };
+    assert_eq!(dates(&Query::default()), ["Jul 2026: 17", "Jun 2026: 30", "May 2026: 3"]);
+    // The days of a month that was chosen are there to choose from.
+    let (may, _) = l.columns(&Query::default())[0][2].clone();
+    let columns = [(Column::Date, [may].into())].into();
+    let query = Query { filter: Filter { columns, ..Default::default() }, ..Query::default() };
+    assert_eq!(l.list(&query).photos.len(), 3);
+    let days = dates(&query);
+    assert_eq!((days.len(), days[3].as_str()), (6, "31 May 2026: 1"));
+    // Within one month, days are enough.
+    let few = library(3).0.columns(&Query::default())[0].clone();
+    assert!(few.iter().all(|(value, _)| matches!(value, Value::Number(_))));
 }
 
 #[test]

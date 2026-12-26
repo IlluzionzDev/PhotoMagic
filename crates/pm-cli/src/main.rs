@@ -17,8 +17,8 @@ use pm_edit::{
     Shape, Spot, Stroke, WhiteBalance,
 };
 use pm_engine::{
-    Develop, DisplaySpace, Gpu, GridLayout, HistogramReader, Mark, Photo, Scene, Show, Still,
-    StillRenderer, ThumbnailGrid, Tile, View,
+    Develop, DisplaySpace, Gpu, HistogramReader, Mark, Photo, PhotoRows, Scene, Show, Spacing,
+    Still, StillRenderer, ThumbnailGrid, Tile, View,
 };
 use pm_export::{
     About, ColourSpace, Existing, ExportOptions, Exporter, Format, Job, Made, MarkKind, Medium,
@@ -1957,20 +1957,22 @@ fn enlarge(raw: &RawPhoto, width: u32, height: u32) -> Result<RawPhoto> {
 fn bench_grid(gpu: &Gpu, target: &wgpu::Texture, size: (u32, u32)) {
     const COUNT: usize = 50_000;
     const SIDE: u32 = 256;
-    let layout = GridLayout::new(size.0 as f32, 260.0, 12.0);
-    let most = layout.visible(COUNT, 0.0, size.1 as f32).len() + 2 * layout.columns;
+    let shape = |i: usize| if i % 5 == 3 { 2.0 / 3.0 } else { 1.5 };
+    let spacing = Spacing { height: 175.0, gap: 12.0, caption: 17.0 };
+    let layout = PhotoRows::new((0..COUNT).map(shape), size.0 as f32, spacing);
+    let most = layout.visible(0.0, size.1 as f32).len() * 2;
     let mut grid = ThumbnailGrid::new(gpu, DisplaySpace::DisplayP3, SIDE, most as u32);
-    let end = layout.content_height(COUNT) - size.1 as f32;
+    let end = layout.height() - size.1 as f32;
     let bytes = (SIDE * SIDE * 4) as usize;
     let thumbs: Vec<Vec<u8>> = (0..16u8).map(|i| vec![i * 15; bytes]).collect();
     // Four rows a frame is 240 rows a second, far faster than anyone can look.
-    let step = (layout.cell.1 + layout.gap) * 4.0;
+    let step = (spacing.height + spacing.gap) * 4.0;
     let mut blank = 0;
     let timings = Timings::collect(600, |i| {
         let scroll = (i as f32 * step) % end;
-        let visible = layout.visible(COUNT, scroll, size.1 as f32);
+        let visible = layout.visible(scroll, size.1 as f32);
         for index in visible.clone() {
-            grid.insert(index as i64, Some(0), &thumbs[index % thumbs.len()], 1.5);
+            grid.insert(index as i64, Some(0), &thumbs[index % thumbs.len()], shape(index));
         }
         let tile = |index: usize| {
             let [x, y, w, h] = layout.rect(index);
@@ -1985,7 +1987,7 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::Texture, size: (u32, u32)) {
         gpu.queue.submit([encoder.finish()]);
         gpu.wait();
     });
-    let shown = layout.visible(COUNT, 0.0, size.1 as f32).len();
+    let shown = layout.visible(0.0, size.1 as f32).len();
     timings.report(&format!("grid: 50,000 cells, {shown} visible"), 16.0);
     println!("     blank cells {blank}");
 }

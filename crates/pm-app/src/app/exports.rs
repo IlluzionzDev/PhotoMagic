@@ -164,15 +164,17 @@ impl App {
     pub(super) fn plan_export(
         &mut self,
         photos: &[PhotoId],
-        mut options: ExportOptions,
+        mut outputs: Vec<ExportOptions>,
     ) -> Option<Arc<ExportBatch>> {
-        if options.folder.is_none() {
+        if outputs.iter().any(|o| o.folder.is_none()) {
             if self.model.borrow().export.folder.is_none() && !self.choose_export_folder() {
                 return None;
             }
-            options.folder.clone_from(&self.model.borrow().export.folder);
+            for options in outputs.iter_mut().filter(|o| o.folder.is_none()) {
+                options.folder.clone_from(&self.model.borrow().export.folder);
+            }
         }
-        let mut batch = self.model.borrow().export_batch(photos, vec![options]);
+        let mut batch = self.model.borrow().export_batch(photos, outputs);
         self.ask_about_existing(&mut batch).then(|| Arc::new(batch))
     }
 

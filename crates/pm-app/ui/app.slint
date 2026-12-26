@@ -8,12 +8,12 @@ import {
 import { Adjust, RightPanel, SectionRow, Swatch } from "right.slint";
 import { Browse, LeftPanel, PresetRow, StepRow } from "left.slint";
 import {
-    Column, Details, Fact, FilterBar, Filters, Importing, MarkRow, RowKind, SourceRow, Sources, Tag, ValueRow,
+    Column, Details, Fact, FilterBar, Filters, Importing, MarkRow, QuickRow, RowKind, SourceRow, Sources, Tag, ValueRow,
 } from "library.slint";
 import {
     ActivityPanel, Flow, JobRow, SelectionBar, StepForm, StepKind, WorkflowRow,
 } from "workflow.slint";
-import { Exporting, ExportForm, ExportPresetRow } from "export.slint";
+import { Exporting, ExportForm, ExportKind, ExportPresetRow } from "export.slint";
 import { RootRow, TakingOver } from "lightroom.slint";
 import { Merging } from "merge.slint";
 import { AiModels, AiRow } from "models.slint";
@@ -21,12 +21,13 @@ import { Culling } from "culling.slint";
 import { Helping, HelpLine } from "help.slint";
 import { ProofBar, Proofing } from "proof.slint";
 import { Knob, MaskRow, PartRow, PhotoMarks, Retouch } from "retouch.slint";
+import { Carried, MenuLayer, MenuLine, PopupMenu } from "menu.slint";
 import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow } from "dialogs.slint";
 
 export {
     Adjust, AiModels, AiRow, Browse, Column, Commands, Culling, Details, Dialog, Dialogs, Exporting, ExportForm,
-    ExportPresetRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
-    Keys, Merging, Proofing, Knob, MaskRow, PartRow, PresetRow, Retouch, RowKind, Rows, RuleRow, RootRow, SectionRow,
+    ExportKind, ExportPresetRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
+    Keys, MenuLine, Merging, Proofing, Knob, MaskRow, PartRow, PopupMenu, PresetRow, QuickRow, Retouch, RowKind, Rows, RuleRow, RootRow, SectionRow,
     ShortcutRow, SliderRow, SourceRow, Sources, StepForm, StepKind, StepRow, Swatch, Tag, TakingOver, Theme, ValueRow,
     WorkflowRow,
 }
@@ -37,9 +38,10 @@ export struct TileLabel { name: string, x: length, y: length, width: length }
 // The middle of the window. The engine draws the photo underneath.
 export global Stage {
     in property <string> message;
-    // Why there is nothing to see: an empty library, nothing chosen to import, or a filter.
-    // 0 if it is something else.
+    // Why there is nothing to see: an empty library, nothing to import, a filter, or
+    // nothing in this folder or collection. 0 if it is something else.
     in property <int> empty;
+    in property <string> empty-title;
     in property <bool> is-over-photo;
     in property <int> pointer;
     in property <bool> cropping;
@@ -50,20 +52,44 @@ export global Stage {
     // Names above the pictures while comparing. The left one may be empty.
     in property <string> left-name;
     in property <string> right-name;
+    in property <int> left-stars;
+    in property <int> right-stars;
+    // Rejected, nothing or picked.
+    in property <int> left-flag: 1;
+    in property <int> right-flag: 1;
     in property <length> right-from;
+    // Two photos are being compared, and one of them stays.
+    in property <bool> choosing;
+    callback keep-this;
+    callback swap;
     // What the photo is, on top of it.
     in property <string> info;
+    // The preset under the pointer, which is only being tried out.
+    in property <string> preview;
+    // What is being chosen from pictures, if anything.
+    in property <string> browsing;
+    callback end-browsing;
     // The slider that a number key is being held for. No name if there is none.
     in property <SliderRow> speed;
 
     // The row of small pictures.
     callback strip-clicked(length);
     callback strip-scrolled(length);
+    callback strip-right-clicked(length, length, length);
 
     callback pressed(length, length);
     callback dragged(length, length);
     callback hovered(length, length);
+    callback pointer-left;
+    // A button on the photo under the pointer, while choosing among several.
+    in property <bool> can-take-out;
+    in property <length> take-out-x;
+    in property <length> take-out-y;
+    callback take-out;
     callback released;
+    // Over the photos, and where that is in the window.
+    callback right-clicked(length, length, length, length);
+    callback zoom-menu(length, length);
     callback clicked(length, length);
     callback double-clicked(length, length);
     callback scrolled(length, length, bool);
@@ -71,12 +97,51 @@ export global Stage {
 
 component PictureName inherits Rectangle {
     in property <string> text;
+    in property <int> stars;
+    in property <int> flag: 1;
+    // Something to do with that picture.
+    in property <string> action;
+    in property <string> icon;
+    in property <string> tip;
+    callback clicked;
     y: 10px;
-    width: label.preferred-width + 18px;
-    height: 24px;
+    private property <length> flag-room: root.flag == 1 ? 0px : 15px;
+    private property <length> marks: root.flag-room + root.stars * 12px + (root.flag != 1 || root.stars > 0 ? 6px : 0px);
+    width: label.preferred-width + 18px + root.marks + (root.action != "" ? act.width + 3px : 0px);
+    height: 28px;
     border-radius: Theme.corner;
-    background: #000000a0;
-    label := Text { text: root.text; color: #e0e0e0; font-size: Theme.small; }
+    background: #000000b0;
+    label := Text { x: 9px; text: root.text; color: #e0e0e0; font-size: Theme.small; }
+    if root.flag != 1: Icon {
+        x: label.x + label.width + 8px;
+        path: root.flag == 2 ? Icons.flag : Icons.cross;
+        solid: root.flag == 2;
+        size: 12px;
+        thickness: 1.6px;
+        colour: #ffffff;
+    }
+    for i in root.stars: Icon {
+        x: label.x + label.width + 8px + root.flag-room + i * 12px;
+        path: Icons.star;
+        solid: true;
+        size: 11px;
+        thickness: 1px;
+        colour: #ffffff;
+    }
+    act := Rectangle {
+        x: parent.width - self.width - 3px;
+        width: words.preferred-width + 34px;
+        height: 22px;
+        visible: root.action != "";
+        border-radius: Theme.small-corner;
+        background: touch.has-hover ? #ffffff50 : #ffffff28;
+        accessible-role: button;
+        accessible-label: root.action;
+        accessible-action-default => { root.clicked(); }
+        Icon { x: 8px; path: root.icon; size: 13px; thickness: 1.6px; colour: #ffffff; }
+        words := Text { x: 26px; text: root.action; color: #ffffff; font-size: Theme.small; font-weight: 600; }
+        touch := Touch { enabled: root.action != ""; tip: root.tip; clicked => { root.clicked(); } }
+    }
 }
 
 // The slider that is being changed with a number key, as it may not be on show.
@@ -99,7 +164,7 @@ component SpeedHint inherits Rectangle {
         y: 37px;
         width: abs(Stage.speed.position - Stage.speed.origin) * root.track;
         height: 3px;
-        background: Theme.accent;
+        background: Theme.bright;
     }
     Rectangle {
         x: 16px + Stage.speed.position * root.track - 5px;
@@ -122,7 +187,8 @@ component EmptyState inherits VerticalLayout {
             border-radius: 36px;
             background: Theme.panel;
             Icon {
-                path: Stage.empty == 1 ? Icons.photos : Stage.empty == 2 ? Icons.import : Icons.rules;
+                path: Stage.empty == 1 ? Icons.photos : Stage.empty == 2 ? Icons.import
+                    : Stage.empty == 3 ? Icons.filter : Icons.collection;
                 size: 32px;
                 thickness: 1.2px;
                 colour: Theme.quiet;
@@ -132,7 +198,8 @@ component EmptyState inherits VerticalLayout {
     VerticalLayout {
         spacing: 5px;
         Text {
-            text: Stage.empty == 1 ? "No photos yet" : Stage.empty == 2 ? "What do you want to import?" : "Nothing to show";
+            text: Stage.empty-title;
+            overflow: elide;
             color: Theme.bright;
             font-size: 17px;
             font-weight: 600;
@@ -179,7 +246,6 @@ component PhotoArea inherits Rectangle {
         color: Theme.text;
         font-size: Theme.small;
     }
-    if Stage.left-name != "": PictureName { x: 10px; text: Stage.left-name; }
     if Stage.info != "": Rectangle {
         x: 10px;
         y: parent.height - self.height - 10px;
@@ -189,7 +255,6 @@ component PhotoArea inherits Rectangle {
         background: #000000a0;
         info := Text { text: Stage.info; color: #e8e8e8; font-size: Theme.body; }
     }
-    if Stage.right-name != "": PictureName { x: Stage.right-from + 10px; text: Stage.right-name; }
     if Stage.speed.label != "": SpeedHint { y: 22px; }
     touch := TouchArea {
         mouse-cursor: Stage.pointer == 1 ? MouseCursor.crosshair
@@ -208,10 +273,16 @@ component PhotoArea inherits Rectangle {
                 if (event.kind == PointerEventKind.down) {
                     Stage.pressed(self.mouse-x, self.mouse-y);
                 } else {
+                    if (Sources.over >= 0) { Sources.drop(Sources.over); }
                     Stage.released();
                 }
+            } else if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                Stage.right-clicked(
+                    self.mouse-x, self.mouse-y, self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y);
             }
         }
+        changed has-hover => { if (!self.has-hover) { Stage.pointer-left(); } }
         moved => { Stage.dragged(self.mouse-x, self.mouse-y); }
         clicked => { Stage.clicked(self.mouse-x, self.mouse-y); }
         double-clicked => { Stage.double-clicked(self.mouse-x, self.mouse-y); }
@@ -220,11 +291,45 @@ component PhotoArea inherits Rectangle {
             accept
         }
     }
+    if Stage.left-name != "": PictureName {
+        x: 10px;
+        text: Stage.left-name;
+        stars: Stage.choosing ? Stage.left-stars : 0;
+        flag: Stage.choosing ? Stage.left-flag : 1;
+        action: Stage.choosing ? "Swap" : "";
+        icon: Icons.swap;
+        tip: "Swap the two photos (Down)";
+        clicked => { Stage.swap(); }
+    }
+    if Stage.right-name != "": PictureName {
+        x: Stage.right-from + 10px;
+        text: Stage.right-name;
+        stars: Stage.choosing ? Stage.right-stars : 0;
+        flag: Stage.choosing ? Stage.right-flag : 1;
+        action: Stage.choosing ? "Keep this one" : "";
+        icon: Icons.check;
+        tip: "Make this the best so far, and go on to the next (Up)";
+        clicked => { Stage.keep-this(); }
+    }
+    if Stage.preview != "": PictureName {
+        x: (parent.width - self.width) / 2;
+        text: "Preview: " + Stage.preview;
+    }
+    if Stage.can-take-out: Rectangle {
+        x: Stage.take-out-x - 34px;
+        y: Stage.take-out-y + 8px;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: out.has-hover ? #000000d0 : #00000090;
+        Icon { path: Icons.cross; size: 13px; thickness: 1.8px; colour: #f0f0f0; }
+        out := Touch { tip: "Take it out of the survey"; clicked => { Stage.take-out(); } }
+    }
     if Stage.empty > 0: EmptyState { width: min(parent.width - 40px, 380px); height: self.preferred-height; }
     if Stage.empty == 0 && Stage.message != "": Rectangle {
         width: min(parent.width * 80%, words.preferred-width + 32px);
         height: words.preferred-height + 20px;
-        border-radius: 6px;
+        border-radius: Theme.corner;
         // The camera's own picture may be behind it.
         background: Stage.is-over-photo ? Theme.panel : transparent;
         words := Text {
@@ -247,7 +352,7 @@ component ScreenButton inherits Rectangle {
     private property <brush> ink: root.active || touch.has-hover ? Theme.bright : Theme.quiet;
     width: label.preferred-width + 42px;
     height: 26px;
-    border-radius: 5px;
+    border-radius: Theme.corner;
     background: root.active ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
     accessible-role: tab;
     accessible-label: root.text;
@@ -259,14 +364,14 @@ component ScreenButton inherits Rectangle {
         tip: Commands.tip(root.command, Commands.version);
         clicked => { Commands.run(root.command); }
     }
-    Reach { ring-radius: 5px; used => { Commands.run(root.command); } }
+    Reach { used => { Commands.run(root.command); } }
 }
 
 // Finds anything by name.
 component SearchPill inherits Rectangle {
     private property <bool> roomy: self.width > 150px;
     height: 28px;
-    border-radius: 14px;
+    border-radius: Theme.corner;
     border-width: 1px;
     border-color: touch.has-hover ? Theme.edge : Theme.line;
     background: touch.has-hover ? Theme.hover : Theme.sunken;
@@ -292,13 +397,15 @@ component SearchPill inherits Rectangle {
         text: Commands.keys("Palette", Commands.version);
     }
     touch := Touch { tip: root.roomy ? "" : Commands.tip("Palette", Commands.version); clicked => { Commands.run("Palette"); } }
-    Reach { ring-radius: 14px; used => { Commands.run("Palette"); } }
+    Reach { used => { Commands.run("Palette"); } }
 }
 
 // Says what is going on, and opens the list of it.
 component ActivityButton inherits Rectangle {
     private property <bool> busy: Flow.going > 0;
-    width: busy ? words.x + words.width + 12px : 30px;
+    // Some things go on without anyone having asked for them.
+    private property <bool> tells: busy && Flow.summary != "";
+    width: tells ? words.x + words.width + 12px : 30px;
     height: 28px;
     border-radius: Theme.corner;
     clip: true;
@@ -314,15 +421,15 @@ component ActivityButton inherits Rectangle {
     words := Text {
         x: 29px;
         width: min(self.preferred-width, 130px);
-        visible: root.busy;
+        visible: root.tells;
         text: Flow.summary;
         overflow: elide;
         color: Theme.text;
     }
     if root.busy: ProgressLine {
-        x: 8px;
+        x: 7px;
         y: parent.height - 4px;
-        width: parent.width - 16px;
+        width: parent.width - 14px;
         height: 2px;
         share: Flow.share;
     }
@@ -408,7 +515,8 @@ export component App inherits Window {
     // Before, or before and after side by side.
     in property <int> comparing;
     in property <bool> proofing;
-    in property <bool> side-panels: true;
+    in property <bool> left-panel: true;
+    in property <bool> right-panel: true;
     in property <bool> bars: true;
     in property <length> titlebar-inset: 12px;
 
@@ -491,9 +599,10 @@ export component App inherits Window {
                     width: self.preferred-width;
                     height: 28px;
                     spacing: 2px;
+                    // First, as it changes its width.
+                    ActivityButton { }
                     CommandButton { icon: Icons.undo; command: "Undo"; enabled: root.screen != 5; }
                     CommandButton { icon: Icons.redo; command: "Redo"; enabled: root.screen != 5; }
-                    ActivityButton { }
                     Rectangle { width: 6px; }
                     CommandButton { icon: Icons.import; text: "Import"; active: root.screen == 5; command: "Import"; }
                     Rectangle { width: 2px; }
@@ -511,18 +620,42 @@ export component App inherits Window {
             HorizontalLayout {
                 vertical-stretch: 1;
                 left := LeftPanel {
-                    visible: root.side-panels;
-                    width: root.side-panels ? 236px : 0px;
+                    // Nothing in there has to do with an import.
+                    private property <bool> shown: root.left-panel && root.screen != 5;
+                    visible: self.shown;
+                    width: self.shown ? 236px : 0px;
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
                     filters := FilterBar {
                         visible: root.filter-bar;
-                        height: root.filter-bar ? 40px + (Filters.has-columns ? 170px : 0px) : 0px;
+                        height: root.filter-bar ? filters.needed : 0px;
                     }
                     proof := ProofBar {
                         visible: root.proofing;
                         height: root.proofing ? proof.needed : 0px;
+                    }
+                    if Stage.browsing != "": Rectangle {
+                        height: 40px;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            Text { text: Stage.browsing; color: Theme.bright; font-weight: 600; vertical-alignment: center; }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Click one to use it.";
+                                color: Theme.quiet;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                TextButton { text: "Cancel"; compact: true; active: true; clicked => { Stage.end-browsing(); } }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                     }
                     middle := PhotoArea { vertical-stretch: 1; }
                     strip := Rectangle {
@@ -530,6 +663,13 @@ export component App inherits Window {
                         clip: true;
                         TouchArea {
                             clicked => { Stage.strip-clicked(self.mouse-x); }
+                            pointer-event(event) => {
+                                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                                    Stage.strip-right-clicked(
+                                        self.mouse-x, self.absolute-position.x + self.mouse-x,
+                                        self.absolute-position.y + self.mouse-y);
+                                }
+                            }
                             scroll-event(event) => {
                                 Stage.strip-scrolled(event.delta-x + event.delta-y);
                                 accept
@@ -539,8 +679,8 @@ export component App inherits Window {
                 }
                 right := RightPanel {
                     mode: root.screen == 4 ? 0 : root.screen == 5 ? 2 : 1;
-                    visible: root.side-panels;
-                    width: root.side-panels ? 300px : 0px;
+                    visible: root.right-panel;
+                    width: root.right-panel ? 300px : 0px;
                 }
             }
 
@@ -552,7 +692,7 @@ export component App inherits Window {
                 clip: true;
                 HorizontalLayout {
                     x: 14px;
-                    width: (root.screen == 5 ? parent.width : marks.x) - 28px;
+                    width: (root.screen == 5 ? tools.x : marks.x) - 28px;
                     spacing: 10px;
                     alignment: start;
                     if root.photo-name != "": Text {
@@ -579,7 +719,10 @@ export component App inherits Window {
                     x: clamp((parent.width - self.width) / 2, 120px, max(120px, parent.width - tools.width - self.width - 16px));
                     width: self.preferred-width;
                     visible: root.screen != 5;
+                    opacity: Details.any ? 1 : 0.4;
                 }
+                // There is nothing to mark.
+                if !Details.any: TouchArea { x: marks.x; width: marks.width; }
                 tools := HorizontalLayout {
                     x: parent.width - self.width - 8px;
                     y: 5px;
@@ -600,14 +743,14 @@ export component App inherits Window {
                         tip: Filters.descending ? "Largest or newest first" : "Smallest or oldest first";
                         clicked => { Filters.turn-sort(); }
                     }
-                    if root.screen < 4: CommandButton {
+                    if root.screen == 0: CommandButton {
                         icon: Icons.filter;
                         compact: true;
                         active: root.filter-bar;
                         command: "FilterBar";
                     }
-                    if root.screen == 0: Icon { y: 5px; path: Icons.grid; size: 14px; colour: Theme.quiet; }
-                    if root.screen == 0: VerticalLayout {
+                    if root.screen == 0 || root.screen == 5: Icon { y: 5px; path: Icons.grid; size: 14px; colour: Theme.quiet; }
+                    if root.screen == 0 || root.screen == 5: VerticalLayout {
                         alignment: center;
                         LevelSlider {
                             width: 96px;
@@ -639,10 +782,17 @@ export component App inherits Window {
                         active: root.filmstrip;
                         command: "Filmstrip";
                     }
-                    if root.shows-photo && root.zoom-label != "": CommandButton {
-                        text: root.zoom-label;
-                        compact: true;
-                        command: "Zoom";
+                    // As wide for all, so that nothing beside it moves.
+                    if root.shows-photo && root.zoom-label != "": Rectangle {
+                        width: 68px;
+                        TextButton {
+                            x: parent.width - self.width;
+                            text: root.zoom-label;
+                            arrow: Icons.up;
+                            compact: true;
+                            tip: "Zoom";
+                            clicked => { Stage.zoom-menu(self.absolute-position.x, self.absolute-position.y - 4px); }
+                        }
                     }
                 }
             }
@@ -670,6 +820,8 @@ export component App inherits Window {
         }
 
         if Dialogs.current != Dialog.none: DialogLayer { width: 100%; height: 100%; }
+        if Sources.carrying != "": Carried { }
+        if PopupMenu.is-open: MenuLayer { width: 100%; height: 100%; }
 
         if Tip.text != "": Rectangle {
             x: min(max(6px, Tip.x - self.width / 2), root.width - self.width - 6px);

@@ -10,7 +10,7 @@ use pm_export::{
 };
 use slint::{ComponentHandle, SharedString};
 
-use crate::model::{Action, ExportFile, ExportScope, Model};
+use crate::model::{Action, ExportFile, Model};
 use crate::panels::{names, set_list};
 use crate::{folders, ui};
 
@@ -214,6 +214,13 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
         chosen: list.chosen.as_ref() == Some(&p.name),
     });
     set_list(exporting.get_presets(), presets.collect(), |l| exporting.set_presets(l));
+    exporting.set_has_chosen(list.chosen.is_some());
+    let kinds = model.export_kinds().into_iter().map(|(name, about, folder)| ui::ExportKind {
+        name: name.into(),
+        about: about.into(),
+        folder: folder.into(),
+    });
+    set_list(exporting.get_kinds(), kinds.collect(), |l| exporting.set_kinds(l));
     exporting.set_ticked(list.ticked.len() as i32);
     let folder = options.folder.as_deref().map(folders::name);
     exporting.set_folder(folder.unwrap_or_else(|| "Not chosen yet".into()).into());
@@ -250,8 +257,12 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     };
     exporting.set_example(example.into());
     exporting.set_has_problem(has_problem);
-    exporting.set_selected_count(model.selection.len() as i32);
-    exporting.set_edited_count(model.edited().len() as i32);
+    let scopes = model.export_scopes();
+    let at = scopes.iter().position(|(scope, _)| *scope == model.export_scope);
+    exporting.set_scope(at.unwrap_or(0) as i32);
+    let scopes = scopes.into_iter().map(|(_, name)| name.into()).collect();
+    set_list(exporting.get_scopes(), scopes, |l| exporting.set_scopes(l));
+    exporting.set_button(model.export_button().into());
 }
 
 pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
@@ -281,10 +292,22 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
             }
         });
     }
-    on!(Exporting.on_choose_preset, |m, i| m.choose_export_preset(i.max(0) as usize));
+    on!(Exporting.on_choose_preset, |m, i| {
+        m.choose_export_preset(i.max(0) as usize);
+        m.actions.push(Action::ExportPresetsChanged);
+    });
     on!(Exporting.on_tick_preset, |m, i| {
         m.exports.tick(i.max(0) as usize);
         m.actions.push(Action::ExportPresetsChanged);
+    });
+    on!(Exporting.on_untick_all, |m| {
+        m.exports.ticked.clear();
+        m.actions.push(Action::ExportPresetsChanged);
+    });
+    on!(Exporting.on_set_scope, |m, i| {
+        if let Some((scope, _)) = m.export_scopes().get(i.max(0) as usize) {
+            m.export_scope = *scope;
+        }
     });
     on!(Exporting.on_save_preset, |m, name| {
         let options = m.export.clone();
@@ -323,11 +346,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     });
     on!(Proofing.on_close, |m| m.proofing = false);
     on!(Exporting.on_close, |m| m.close_dialog());
-    on!(Exporting.on_export, |m, scope| m.actions.push(Action::Export(match scope {
-        0 => ExportScope::ThisPhoto,
-        1 => ExportScope::SelectedPhotos,
-        _ => ExportScope::EditedPhotos,
-    })));
+    on!(Exporting.on_export, |m| {
+        let scope = m.export_scope;
+        m.actions.push(Action::Export(scope));
+    });
 }
 
 #[cfg(test)]

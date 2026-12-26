@@ -1,0 +1,132 @@
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "icons.slint";
+import { MarkRow, Sources } from "library.slint";
+
+export struct MenuLine {
+    text: string,
+    keys: string,
+    usable: bool,
+    // In use right now.
+    on: bool,
+    // Only a line between groups.
+    rule: bool,
+}
+
+// The menu at the pointer. What is in it and what it does is up to the model.
+export global PopupMenu {
+    in property <bool> is-open;
+    in property <length> x;
+    in property <length> y;
+    // Opens above that place rather than below.
+    in property <bool> upwards;
+    // Stars, flags and labels come first.
+    in property <bool> marks;
+    in property <[MenuLine]> lines;
+    in property <int> at: -1;
+    callback choose(int);
+    callback point(int, bool);
+    callback close;
+}
+
+component MenuBox inherits Rectangle {
+    width: max(PopupMenu.marks ? 284px : 200px, content.preferred-width);
+    height: content.preferred-height;
+    background: Theme.raised;
+    border-radius: Theme.round;
+    border-width: 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 22px;
+    drop-shadow-offset-y: 5px;
+    drop-shadow-color: #00000090;
+    // Clicks between the lines do nothing.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 5px;
+        if PopupMenu.marks: HorizontalLayout {
+            height: 32px;
+            padding-left: 7px;
+            alignment: start;
+            MarkRow { }
+        }
+        if PopupMenu.marks: Rectangle {
+            height: 9px;
+            Rectangle { height: 1px; background: Theme.edge; }
+        }
+        for line[index] in PopupMenu.lines: Rectangle {
+            private property <bool> chosen: index == PopupMenu.at;
+            height: line.rule ? 9px : 25px;
+            border-radius: Theme.corner;
+            background: chosen ? Theme.strong : transparent;
+            accessible-role: list-item;
+            accessible-label: line.text;
+            accessible-enabled: line.usable;
+            if line.rule: Rectangle { height: 1px; background: Theme.edge; }
+            if !line.rule: HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 22px;
+                Text {
+                    horizontal-stretch: 1;
+                    // Names of collections and workflows can be long.
+                    max-width: 300px;
+                    text: line.text;
+                    color: !line.usable ? Theme.faint : chosen ? Theme.bright : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if line.keys != "": Text {
+                    text: line.keys;
+                    color: line.usable ? Theme.quiet : Theme.faint;
+                    font-size: Theme.small;
+                    vertical-alignment: center;
+                }
+                if line.on: Rectangle {
+                    width: 13px;
+                    Icon { path: Icons.check; size: 13px; colour: Theme.accent; }
+                }
+            }
+            if !line.rule: TouchArea {
+                changed has-hover => { PopupMenu.point(index, self.has-hover); }
+                clicked => { PopupMenu.choose(index); }
+            }
+        }
+    }
+}
+
+// On top of everything while it is open, so that a click beside it only closes it.
+export component MenuLayer inherits TouchArea {
+    pointer-event(event) => { if (event.kind == PointerEventKind.down) { PopupMenu.close(); } }
+    scroll-event(event) => { accept }
+    box := MenuBox {
+        x: clamp(PopupMenu.x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(PopupMenu.upwards ? PopupMenu.y - self.height : PopupMenu.y, 8px, max(8px, root.height - self.height - 8px));
+    }
+}
+
+// The photos that are being dragged, next to the pointer.
+export component Carried inherits Rectangle {
+    private property <bool> can-drop: Sources.over >= 0;
+    x: Sources.carry-x + 12px;
+    y: Sources.carry-y + 8px;
+    width: words.preferred-width + 42px;
+    height: 30px;
+    border-radius: Theme.corner;
+    background: can-drop ? Theme.accent : Theme.raised;
+    border-width: can-drop ? 0px : 1px;
+    border-color: Theme.edge;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000090;
+    Icon {
+        x: 11px;
+        path: root.can-drop ? Icons.plus : Icons.photos;
+        size: 15px;
+        colour: root.can-drop ? Theme.on-accent : Theme.text;
+    }
+    words := Text {
+        x: 32px;
+        text: Sources.carrying;
+        color: root.can-drop ? Theme.on-accent : Theme.bright;
+        font-weight: 600;
+    }
+}

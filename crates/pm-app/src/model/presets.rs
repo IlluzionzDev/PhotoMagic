@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use pm_catalog::PhotoId;
 use pm_edit::{Group, Patch, Profile, Settings, Slider, Snapshot};
-use pm_engine::GridLayout;
 use pm_preset::Preset;
 
 use super::library::Batch;
@@ -289,12 +288,6 @@ impl Model {
         self.dirty = true;
     }
 
-    pub fn browse_layout(&self) -> GridLayout {
-        let mut layout = GridLayout::new(self.area.0, 210.0 * self.scale, 14.0 * self.scale);
-        layout.caption = 22.0 * self.scale;
-        layout
-    }
-
     /// Everything there is to choose from. The search box narrows it down.
     pub fn choices(&self) -> Vec<Choice> {
         let suits = |c: &Choice| {
@@ -383,6 +376,16 @@ impl Model {
     pub fn copy(&mut self, groups: &[Group]) {
         self.copied = Some(Patch::copy(&self.settings(), groups));
         self.say("Settings copied");
+    }
+
+    /// With the parts that were chosen last time.
+    pub(super) fn copy_again(&mut self) {
+        let groups = self.copy_groups.clone();
+        self.copy(&groups);
+    }
+
+    pub(super) fn has_copied(&self) -> bool {
+        self.copied.is_some()
     }
 
     pub(super) fn paste(&mut self) {

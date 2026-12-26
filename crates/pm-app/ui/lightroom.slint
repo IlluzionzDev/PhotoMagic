@@ -28,7 +28,7 @@ export component LightroomDialog inherits Sheet {
         Text { text: TakingOver.summary; color: Theme.text; wrap: word-wrap; }
         Rectangle {
             height: min(TakingOver.roots.length, 6) * 30px + 8px;
-            border-radius: 4px;
+            border-radius: Theme.corner;
             background: Theme.sunken;
             list := ListView {
                 x: 4px;

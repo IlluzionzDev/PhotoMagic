@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use pm_ai::Skill;
-use pm_catalog::{Flag, Label, PhotoId};
-use pm_edit::{Local, Mask, Patch, Settings, Shape, UprightMode};
+use pm_catalog::{CollectionId, Flag, Label, PhotoId, Source};
+use pm_edit::{Local, Mask, Patch, Settings, Shape, Slider, UprightMode, WhiteBalance};
 use pm_engine::Photo;
 use pm_export::ExportOptions;
 use pm_preset::Preset;
@@ -73,9 +73,15 @@ pub enum Step {
     Straighten,
     FixLens,
     Denoise(Noise),
-    LiftSubject,
-    DeepenSky,
-    SoftenBackground,
+    /// How strongly, in percent.
+    LiftSubject(f32),
+    DeepenSky(f32),
+    SoftenBackground(f32),
+    /// Warmer in percent of the temperature, and more magenta.
+    WhiteBalance {
+        warmer: f32,
+        tint: f32,
+    },
     Preset {
         id: String,
         /// To say what is missing, should it be gone one day.
@@ -89,6 +95,11 @@ pub enum Step {
     Flag(Flag),
     Label(Label),
     Keywords(String),
+    /// Puts them into a collection. The name says what is missing, should it be gone.
+    Collect {
+        id: CollectionId,
+        name: String,
+    },
     /// By the name of an export preset.
     Export(String),
 }
@@ -104,6 +115,7 @@ pub enum StepKind {
     LiftSubject,
     DeepenSky,
     SoftenBackground,
+    WhiteBalance,
     Preset,
     BlackAndWhite,
     Paste,
@@ -111,13 +123,15 @@ pub enum StepKind {
     Flag,
     Label,
     Keywords,
+    Collect,
     Export,
 }
 
 impl StepKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::AutoTone,
         Self::MatchLight,
+        Self::WhiteBalance,
         Self::Straighten,
         Self::FixLens,
         Self::Denoise,
@@ -131,6 +145,7 @@ impl StepKind {
         Self::Flag,
         Self::Label,
         Self::Keywords,
+        Self::Collect,
         Self::Export,
     ];
 
@@ -140,10 +155,11 @@ impl StepKind {
             Self::MatchLight => "Match light",
             Self::Straighten => "Straighten",
             Self::FixLens => "Fix lens",
-            Self::Denoise => "Remove noise",
+            Self::Denoise => "Denoise",
             Self::LiftSubject => "Lift subject",
             Self::DeepenSky => "Deepen sky",
             Self::SoftenBackground => "Lens blur",
+            Self::WhiteBalance => "White balance",
             Self::Preset => "Preset",
             Self::BlackAndWhite => "Black and white",
             Self::Paste => "Paste settings",
@@ -151,6 +167,7 @@ impl StepKind {
             Self::Flag => "Flag",
             Self::Label => "Colour label",
             Self::Keywords => "Keywords",
+            Self::Collect => "Add to collection",
             Self::Export => "Export",
         }
     }
@@ -159,6 +176,12 @@ impl StepKind {
 const FLAGS: [(Flag, &str); 3] =
     [(Flag::Picked, "Pick"), (Flag::None, "No flag"), (Flag::Rejected, "Reject")];
 const AMOUNTS: [f32; 5] = [25.0, 50.0, 75.0, 100.0, 125.0];
+/// How strongly to lift a subject and the like.
+const LEVELS: [(&str, f32); 4] =
+    [("Gently", 60.0), ("As usual", 100.0), ("Strongly", 140.0), ("Very strongly", 180.0)];
+/// Warmer or cooler, in percent.
+const WARMTHS: [(&str, f32); 4] =
+    [("A little warmer", 4.0), ("Warmer", 10.0), ("A little cooler", -4.0), ("Cooler", -10.0)];
 /// Ways to remove noise, for a step.
 const STRENGTHS: [(&str, bool, f32); 6] = [
     ("Match the ISO", true, 50.0),
@@ -189,9 +212,10 @@ impl Step {
             Self::Straighten => StepKind::Straighten,
             Self::FixLens => StepKind::FixLens,
             Self::Denoise(_) => StepKind::Denoise,
-            Self::LiftSubject => StepKind::LiftSubject,
-            Self::DeepenSky => StepKind::DeepenSky,
-            Self::SoftenBackground => StepKind::SoftenBackground,
+            Self::LiftSubject(_) => StepKind::LiftSubject,
+            Self::DeepenSky(_) => StepKind::DeepenSky,
+            Self::SoftenBackground(_) => StepKind::SoftenBackground,
+            Self::WhiteBalance { .. } => StepKind::WhiteBalance,
             Self::Preset { .. } => StepKind::Preset,
             Self::BlackAndWhite => StepKind::BlackAndWhite,
             Self::Paste => StepKind::Paste,
@@ -199,6 +223,7 @@ impl Step {
             Self::Flag(_) => StepKind::Flag,
             Self::Label(_) => StepKind::Label,
             Self::Keywords(_) => StepKind::Keywords,
+            Self::Collect { .. } => StepKind::Collect,
             Self::Export(_) => StepKind::Export,
         }
     }
@@ -213,6 +238,8 @@ impl Step {
             Self::Flag(flag) => {
                 FLAGS.iter().find(|(f, _)| f == flag).map_or("", |(_, name)| name).into()
             }
+            Self::Collect { name, .. } if !name.is_empty() => format!("Add to “{name}”"),
+            Self::Export(name) if !name.is_empty() => format!("Export “{name}”"),
             Self::Label(Label::None) => "No label".into(),
             Self::Label(label) => format!("{} label", label.name()),
             other => other.kind().label().into(),
@@ -223,9 +250,9 @@ impl Step {
     fn skills(&self) -> Vec<Skill> {
         let shape = match self {
             Self::Denoise(noise) if noise.amount > 0.0 => return vec![Skill::Denoise],
-            Self::LiftSubject => Shape::Subject,
-            Self::DeepenSky => Shape::Sky,
-            Self::SoftenBackground => return pm_ai::skills(&pm_edit::Find::Depth).to_vec(),
+            Self::LiftSubject(_) => Shape::Subject,
+            Self::DeepenSky(_) => Shape::Sky,
+            Self::SoftenBackground(_) => return pm_ai::skills(&pm_edit::Find::Depth).to_vec(),
             _ => return Vec::new(),
         };
         shape.find().map(|find| pm_ai::skills(&find).to_vec()).unwrap_or_default()
@@ -247,12 +274,18 @@ pub enum Deed {
     /// Added once, however often it is done.
     Mask(Box<Mask>),
     Blur(f32),
+    /// Warmer in percent, and more magenta.
+    WhiteBalance(f32, f32),
 }
 
 impl Deed {
     /// Whether it depends on what is in the picture.
     pub fn looks(&self) -> bool {
-        matches!(self, Self::AutoTone | Self::MatchLight | Self::Straighten)
+        // What the camera chose as white is in the RAW as well.
+        matches!(
+            self,
+            Self::AutoTone | Self::MatchLight | Self::Straighten | Self::WhiteBalance(..)
+        )
     }
 
     /// The settings with this done. Without the photo, what depends on it is
@@ -301,6 +334,17 @@ impl Deed {
                 new = new.sanitised();
             }
             (Self::Blur(amount), _) => new.blur_amount = *amount,
+            (Self::WhiteBalance(warmer, tint), _) => {
+                if let Some(light) = now.white_balance.or(photo.map(Photo::as_shot)) {
+                    let (low, high) = Slider::Temperature.range();
+                    let (least, most) = Slider::Tint.range();
+                    let kelvin = (light.kelvin * (1.0 + warmer / 100.0)).clamp(low, high);
+                    new.white_balance = Some(WhiteBalance {
+                        kelvin: (kelvin / 10.0).round() * 10.0,
+                        tint: (light.tint + tint).clamp(least, most).round(),
+                    });
+                }
+            }
         }
         // A tilt that was not known yet, for example from a preset.
         if let Some(photo) = photo {
@@ -310,9 +354,9 @@ impl Deed {
     }
 }
 
-fn mask(name: &str, shape: Shape, adjust: Local) -> Deed {
+fn mask(name: &str, shape: Shape, amount: f32, adjust: Local) -> Deed {
     let parts = vec![shape.into()];
-    Deed::Mask(Box::new(Mask { name: name.into(), parts, adjust, ..Mask::default() }))
+    Deed::Mask(Box::new(Mask { name: name.into(), amount, parts, adjust, ..Mask::default() }))
 }
 
 /// Several things in a row, on their way to some photos.
@@ -329,7 +373,7 @@ pub struct Run {
     /// The number of its step in the list of what can be undone.
     pub batch: u64,
     /// What to make of the photos once all else is done.
-    pub export: Option<Box<ExportOptions>>,
+    pub exports: Vec<ExportOptions>,
 }
 
 impl Run {
@@ -384,7 +428,7 @@ impl Default for WorkflowList {
                 flow(
                     "Portrait finish",
                     false,
-                    &[Step::AutoTone, Step::LiftSubject, Step::SoftenBackground],
+                    &[Step::AutoTone, Step::LiftSubject(100.0), Step::SoftenBackground(100.0)],
                 ),
                 flow(
                     "Ready to share",
@@ -396,6 +440,18 @@ impl Default for WorkflowList {
     }
 }
 
+/// Some steps were only a name before their strength could be chosen.
+fn with_levels(mut list: serde_json::Value) -> serde_json::Value {
+    let flows = list.get_mut("workflows").and_then(|f| f.as_array_mut());
+    let steps = flows.into_iter().flatten().filter_map(|f| f.get_mut("steps")?.as_array_mut());
+    for step in steps.flatten() {
+        if let Some(name @ ("LiftSubject" | "DeepenSky" | "SoftenBackground")) = step.as_str() {
+            *step = serde_json::json!({ name: 100.0 });
+        }
+    }
+    list
+}
+
 impl WorkflowList {
     fn path(data: &Path) -> PathBuf {
         data.join("workflows.json")
@@ -405,7 +461,8 @@ impl WorkflowList {
     pub fn load(data: &Path) -> Self {
         let path = Self::path(data);
         let Ok(text) = std::fs::read(&path) else { return Self::default() };
-        serde_json::from_slice(&text).unwrap_or_else(|_| {
+        let read = |text| serde_json::from_value(with_levels(serde_json::from_slice(text)?));
+        read(&text).unwrap_or_else(|_: serde_json::Error| {
             let _ = std::fs::rename(&path, path.with_extension("damaged.json"));
             Self::default()
         })
@@ -422,7 +479,6 @@ pub struct WorkflowForm {
     /// The one that is being changed, or a new one.
     pub at: Option<usize>,
     pub workflow: Workflow,
-    pub problem: String,
     /// Goes up when the name has to be filled in.
     pub round: u64,
 }
@@ -508,7 +564,7 @@ impl Model {
                 });
             }
         }
-        let (deeds, export) = match self.prepared(&wish.steps) {
+        let (deeds, exports) = match self.prepared(&wish.steps) {
             Ok(ready) => ready,
             Err(problem) => return self.actions.push(Action::Warn(problem)),
         };
@@ -531,16 +587,16 @@ impl Model {
             reference,
             prepare: wish.prepare,
             batch: 0,
-            export,
+            exports,
         };
         if run.deeds.is_empty() {
             if let Some(step) = notes {
                 self.log.add(Done::Library(step));
-                if run.export.is_none() {
+                if run.exports.is_empty() {
                     self.offer_undo(done_text(&run.name, run.photos.len()));
                 }
             }
-            if run.export.is_some() {
+            if !run.exports.is_empty() {
                 self.actions.push(Action::Run(Box::new(run)));
             }
             self.dirty = true;
@@ -572,9 +628,9 @@ impl Model {
     }
 
     /// Looks up everything that the steps refer to.
-    fn prepared(&self, steps: &[Step]) -> Result<(Vec<Deed>, Option<Box<ExportOptions>>), String> {
+    fn prepared(&self, steps: &[Step]) -> Result<(Vec<Deed>, Vec<ExportOptions>), String> {
         let mut deeds = Vec::new();
-        let mut export = None;
+        let mut exports = Vec::new();
         for step in steps {
             deeds.push(match step {
                 Step::AutoTone => Deed::AutoTone,
@@ -582,14 +638,16 @@ impl Model {
                 Step::Straighten => Deed::Straighten,
                 Step::FixLens => Deed::FixLens,
                 Step::Denoise(noise) => Deed::Denoise(*noise),
-                Step::LiftSubject => mask(
+                Step::LiftSubject(amount) => mask(
                     "Lifted subject",
                     Shape::Subject,
+                    *amount,
                     Local { exposure: 0.35, shadows: 12.0, clarity: 6.0, ..Local::default() },
                 ),
-                Step::DeepenSky => mask(
+                Step::DeepenSky(amount) => mask(
                     "Deeper sky",
                     Shape::Sky,
+                    *amount,
                     Local {
                         exposure: -0.35,
                         highlights: -30.0,
@@ -598,7 +656,8 @@ impl Model {
                         ..Local::default()
                     },
                 ),
-                Step::SoftenBackground => Deed::Blur(40.0),
+                Step::SoftenBackground(amount) => Deed::Blur((0.4 * amount).round().min(100.0)),
+                Step::WhiteBalance { warmer, tint } => Deed::WhiteBalance(*warmer, *tint),
                 Step::Preset { id, name, amount } => match self.presets.find(id) {
                     Some(entry) => Deed::Preset(Box::new(entry.preset.clone()), *amount),
                     None => return Err(format!("The preset “{name}” is not there any more.")),
@@ -610,7 +669,7 @@ impl Model {
                 },
                 Step::Export(name) => {
                     match self.exports.presets.iter().find(|p| p.name == *name) {
-                        Some(preset) => export = Some(Box::new(preset.options.clone())),
+                        Some(preset) => exports.push(preset.options.clone()),
                         None => {
                             return Err(format!(
                                 "The export preset “{name}” is not there any more."
@@ -619,10 +678,16 @@ impl Model {
                     }
                     continue;
                 }
+                Step::Collect { id, name } => {
+                    if !self.takes_photos(&Source::Collection(*id)) {
+                        return Err(format!("The collection “{name}” is not there any more."));
+                    }
+                    continue;
+                }
                 Step::Stars(_) | Step::Flag(_) | Step::Label(_) | Step::Keywords(_) => continue,
             });
         }
-        Ok((deeds, export))
+        Ok((deeds, exports))
     }
 
     /// Rates, flags and so on, all at once.
@@ -633,6 +698,7 @@ impl Model {
                     Step::Stars(stars) => library.change_all(photos, |p| p.rating = *stars),
                     Step::Flag(flag) => library.change_all(photos, |p| p.flag = *flag),
                     Step::Label(label) => library.change_all(photos, |p| p.label = *label),
+                    Step::Collect { id, .. } => library.collect(*id, photos, true),
                     Step::Keywords(typed) => {
                         for path in keyword_paths(typed) {
                             if let Some(keyword) = library.add_keyword(&path) {
@@ -779,6 +845,10 @@ impl Model {
         }
         if self.has_or_ask(Skill::Denoise, Then::Noise) {
             self.finish_drag();
+            // Whoever asks for this wants it done, whatever was chosen last time.
+            if self.noise_count().changed == 0 {
+                self.noise.from = 0;
+            }
             self.dialog = Some(Dialog::Noise);
         }
     }
@@ -825,7 +895,7 @@ impl Model {
         self.close_dialog();
         let none = Noise { by_iso: false, amount: 0.0, from: 0 };
         self.carry_out(Wish {
-            name: "Noise put back".into(),
+            name: "Denoise removed".into(),
             prepare: false,
             ..Wish::of(Step::Denoise(none))
         });
@@ -874,35 +944,41 @@ impl Model {
         self.workflow_form = WorkflowForm {
             at: at.filter(|_| known.is_some()),
             workflow: known.unwrap_or_default(),
-            problem: String::new(),
             round: self.workflow_form.round + 1,
         };
         self.dialog = Some(Dialog::Workflow);
     }
 
-    pub fn workflow_menu(&mut self, at: usize, item: usize) {
+    pub(super) fn copy_workflow(&mut self, at: usize) {
         let list = &mut self.workflows.workflows;
         let Some(flow) = list.get(at).cloned() else { return };
-        match item {
-            0 => return self.edit_workflow(Some(at)),
-            1 => return self.run_workflow(at),
-            2 => {
-                let name = (2..)
-                    .map(|n| format!("{} {n}", flow.name))
-                    .find(|name| list.iter().all(|f| f.name != *name))
-                    .unwrap_or_default();
-                list.insert(at + 1, Workflow { name, ..flow });
-            }
-            3 if at > 0 => list.swap(at, at - 1),
-            3 => return,
-            _ => {
-                list.remove(at);
-                self.actions.push(Action::Say {
-                    text: format!("“{}” deleted", flow.name),
-                    offer: Some(Offer::PutBackWorkflow(at, Box::new(flow))),
-                });
-            }
+        let name = (2..)
+            .map(|n| format!("{} {n}", flow.name))
+            .find(|name| list.iter().all(|f| f.name != *name))
+            .unwrap_or_default();
+        list.insert(at + 1, Workflow { name, ..flow });
+        self.actions.push(Action::WorkflowsChanged);
+    }
+
+    pub(super) fn move_workflow(&mut self, at: usize, up: bool) {
+        let list = &mut self.workflows.workflows;
+        let to = if up { at.checked_sub(1) } else { Some(at + 1) };
+        if let Some(to) = to.filter(|to| at.max(*to) < list.len()) {
+            list.swap(at, to);
+            self.actions.push(Action::WorkflowsChanged);
         }
+    }
+
+    pub(super) fn remove_workflow(&mut self, at: usize) {
+        let list = &mut self.workflows.workflows;
+        if at >= list.len() {
+            return;
+        }
+        let flow = list.remove(at);
+        self.actions.push(Action::Say {
+            text: format!("“{}” deleted", flow.name),
+            offer: Some(Offer::PutBackWorkflow(at, Box::new(flow))),
+        });
         self.actions.push(Action::WorkflowsChanged);
     }
 
@@ -910,6 +986,14 @@ impl Model {
         let list = &mut self.workflows.workflows;
         list.insert(at.min(list.len()), flow);
         self.actions.push(Action::WorkflowsChanged);
+    }
+
+    /// Collections that photos can be put into, by name.
+    fn manual_collections(&self) -> Vec<(CollectionId, String)> {
+        let manual = self.library.collections().filter(|c| c.items().is_some());
+        let mut found: Vec<_> = manual.map(|c| (c.id, c.name.clone())).collect();
+        found.sort_by_key(|(_, name)| name.to_lowercase());
+        found
     }
 
     pub fn add_step(&mut self, kind: usize) {
@@ -920,9 +1004,10 @@ impl Model {
             StepKind::Straighten => Step::Straighten,
             StepKind::FixLens => Step::FixLens,
             StepKind::Denoise => Step::Denoise(Noise::default()),
-            StepKind::LiftSubject => Step::LiftSubject,
-            StepKind::DeepenSky => Step::DeepenSky,
-            StepKind::SoftenBackground => Step::SoftenBackground,
+            StepKind::LiftSubject => Step::LiftSubject(100.0),
+            StepKind::DeepenSky => Step::DeepenSky(100.0),
+            StepKind::SoftenBackground => Step::SoftenBackground(100.0),
+            StepKind::WhiteBalance => Step::WhiteBalance { warmer: 4.0, tint: 0.0 },
             StepKind::Preset => {
                 Step::Preset { id: String::new(), name: String::new(), amount: 100.0 }
             }
@@ -932,13 +1017,17 @@ impl Model {
             StepKind::Flag => Step::Flag(Flag::Picked),
             StepKind::Label => Step::Label(Label::Green),
             StepKind::Keywords => Step::Keywords(String::new()),
+            StepKind::Collect => {
+                let id = self.target_collection();
+                let name = self.library.collection(id).map(|c| c.name.clone());
+                Step::Collect { id, name: name.unwrap_or_default() }
+            }
             StepKind::Export => {
                 let first = self.exports.presets.first();
                 Step::Export(first.map(|p| p.name.clone()).unwrap_or_default())
             }
         };
         self.workflow_form.workflow.steps.push(step);
-        self.workflow_form.problem.clear();
     }
 
     pub fn remove_step(&mut self, at: usize) {
@@ -987,6 +1076,31 @@ impl Model {
                     ..Options::default()
                 }
             }
+            Step::LiftSubject(level) | Step::DeepenSky(level) | Step::SoftenBackground(level) => {
+                Options {
+                    choices: words(&LEVELS.map(|l| l.0)),
+                    choice: LEVELS.iter().position(|l| l.1 == *level),
+                    ..Options::default()
+                }
+            }
+            Step::WhiteBalance { warmer, .. } => Options {
+                choices: words(&WARMTHS.map(|w| w.0)),
+                choice: WARMTHS.iter().position(|w| w.1 == *warmer),
+                ..Options::default()
+            },
+            Step::Collect { id, name } => {
+                let choices = self.manual_collections();
+                let choice = choices.iter().position(|c| c.0 == *id);
+                Options {
+                    choice,
+                    problem: match choice {
+                        Some(_) => String::new(),
+                        None => format!("The collection “{name}” is not there any more."),
+                    },
+                    choices: choices.into_iter().map(|c| c.1).collect(),
+                    ..Options::default()
+                }
+            }
             Step::Stars(stars) => Options {
                 choices: (0..=5).map(|n| Step::Stars(n).text()).collect(),
                 choice: Some(usize::from(*stars)),
@@ -1030,6 +1144,7 @@ impl Model {
     pub fn choose_option(&mut self, at: usize, choice: usize) {
         let preset = self.presets.entries().get(choice).map(|e| (e.id(), e.preset.name.clone()));
         let export = self.exports.presets.get(choice).map(|p| p.name.clone());
+        let collection = self.manual_collections().into_iter().nth(choice);
         let Some(step) = self.workflow_form.workflow.steps.get_mut(at) else { return };
         match step {
             Step::Denoise(noise) => {
@@ -1046,9 +1161,17 @@ impl Model {
             Step::Flag(flag) => *flag = FLAGS[choice.min(2)].0,
             Step::Label(label) => *label = Label::ALL[choice.min(5)],
             Step::Export(name) => *name = export.unwrap_or_default(),
+            Step::LiftSubject(level) | Step::DeepenSky(level) | Step::SoftenBackground(level) => {
+                *level = LEVELS[choice.min(3)].1;
+            }
+            Step::WhiteBalance { warmer, .. } => *warmer = WARMTHS[choice.min(3)].1,
+            Step::Collect { id, name } => {
+                if let Some(collection) = collection {
+                    (*id, *name) = collection;
+                }
+            }
             _ => {}
         }
-        self.workflow_form.problem.clear();
     }
 
     pub fn choose_more(&mut self, at: usize, choice: usize) {
@@ -1066,22 +1189,28 @@ impl Model {
     }
 
     /// Keeps the workflow in the form, and runs it if that was asked for.
-    pub fn save_workflow(&mut self, run: bool) {
+    /// Why the workflow cannot be saved yet, or nothing.
+    pub fn form_problem(&self) -> String {
         let form = &self.workflow_form;
-        let flow = Workflow { name: form.workflow.name.trim().into(), ..form.workflow.clone() };
+        let (name, steps) = (form.workflow.name.trim(), &form.workflow.steps);
         let others = self.workflows.workflows.iter().enumerate();
-        let taken = others.filter(|(i, _)| Some(*i) != form.at).any(|(_, f)| f.name == flow.name);
-        let wrong = flow.steps.iter().map(|s| self.step_options(s).problem);
-        let problem = match wrong.into_iter().find(|p| !p.is_empty()) {
-            _ if flow.name.is_empty() => "Give the workflow a name first.".into(),
-            _ if taken => "Another workflow has this name.".into(),
-            _ if flow.steps.is_empty() => "Add at least one step.".into(),
-            problem => problem.unwrap_or_default(),
-        };
-        if !problem.is_empty() {
-            self.workflow_form.problem = problem;
+        let taken = others.filter(|(i, _)| Some(*i) != form.at).any(|(_, f)| f.name == name);
+        let mut wrong = steps.iter().map(|s| self.step_options(s).problem);
+        match wrong.find(|p| !p.is_empty()) {
+            _ if steps.is_empty() => "Add at least one step.".into(),
+            Some(problem) => problem,
+            None if name.is_empty() => "Give the workflow a name.".into(),
+            None if taken => "Another workflow has this name.".into(),
+            None => String::new(),
+        }
+    }
+
+    pub fn save_workflow(&mut self, run: bool) {
+        if !self.form_problem().is_empty() {
             return;
         }
+        let form = &self.workflow_form;
+        let flow = Workflow { name: form.workflow.name.trim().into(), ..form.workflow.clone() };
         let at = form.at;
         let list = &mut self.workflows.workflows;
         let at = match at.filter(|at| *at < list.len()) {
@@ -1103,6 +1232,6 @@ impl Model {
 
     /// The keys that run a workflow, for the first few.
     pub fn workflow_keys(&self, at: usize) -> String {
-        Command::for_workflow(at).map(|c| self.keymap.text(c)).unwrap_or_default()
+        Command::for_workflow(at).map(|c| self.keymap.first(c)).unwrap_or_default()
     }
 }

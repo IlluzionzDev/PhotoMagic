@@ -2,8 +2,8 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import {
-    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogLevel, DialogTick as Tick, Reach, Sheet,
-    SheetTitle,
+    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogLevel, DialogTabs as Tabs,
+    DialogTick as Tick, Reach, Sheet, SheetTitle,
 } from "controls.slint";
 
 // Everything in the form that is typed, ticked or chosen.
@@ -40,6 +40,8 @@ export struct ExportForm {
 }
 
 export struct ExportPresetRow { name: string, ticked: bool, chosen: bool }
+// What a ticked preset makes.
+export struct ExportKind { name: string, about: string, folder: string }
 
 export global Exporting {
     in-out property <ExportForm> form;
@@ -49,6 +51,9 @@ export global Exporting {
     in property <[ExportPresetRow]> presets;
     // How many are ticked.
     in property <int> ticked;
+    in property <[ExportKind]> kinds;
+    in property <bool> has-chosen;
+    callback untick-all;
     callback choose-preset(int);
     callback tick-preset(int);
     callback save-preset(string);
@@ -70,16 +75,18 @@ export global Exporting {
     // What the current photo turns into, or what is wrong.
     in property <string> example;
     in property <bool> has-problem;
-    in property <int> this-count;
-    in property <int> selected-count;
-    in property <int> edited-count;
+    // Which photos: this one, the selected ones or every edited one, if there are any.
+    in property <[string]> scopes;
+    in property <int> scope;
+    callback set-scope(int);
+    // What the main button says.
+    in property <string> button;
     callback choose-folder;
     callback choose-app;
     callback choose-logo;
     callback choose-space(int);
     callback insert-name(int);
-    // This photo, the selected ones, or every edited one.
-    callback export(int);
+    callback export;
     callback close;
 }
 
@@ -111,7 +118,7 @@ component Level inherits HorizontalLayout {
         horizontal-stretch: 1;
         DialogLevel { minimum: root.minimum; maximum: root.maximum; value <=> root.value; }
     }
-    Text { text: round(root.value) + root.unit; width: 36px; vertical-alignment: center; color: Theme.text; }
+    Text { text: round(root.value) + root.unit; width: 36px; vertical-alignment: center; horizontal-alignment: right; color: Theme.text; }
 }
 
 component Presets inherits VerticalLayout {
@@ -120,7 +127,7 @@ component Presets inherits VerticalLayout {
     spacing: 6px;
     Heading { text: "Presets"; }
     Text {
-        text: "Click one to load it. Tick several to make all of those files at once.";
+        text: "Click one to use it. Tick several to make all of those files at once.";
         color: Theme.quiet;
         font-size: Theme.small;
         wrap: word-wrap;
@@ -137,15 +144,15 @@ component Presets inherits VerticalLayout {
                 row := TouchArea { clicked => { Exporting.choose-preset(index); } }
                 Reach { in-dialog: true; x: 26px; width: parent.width - 26px; used => { Exporting.choose-preset(index); } }
                 Tick {
-                    x: 6px;
+                    x: 8px;
                     width: 20px;
                     text: "";
                     on: preset.ticked;
                     toggled => { Exporting.tick-preset(index); }
                 }
                 Text {
-                    x: 28px;
-                    width: parent.width - 32px;
+                    x: 31px;
+                    width: parent.width - 37px;
                     text: preset.name;
                     color: preset.chosen ? Theme.bright : Theme.text;
                     overflow: elide;
@@ -156,17 +163,26 @@ component Presets inherits VerticalLayout {
     if root.naming: Field {
         placeholder: "Name of the preset";
         focus-at-start: true;
+        confirms: false;
         accepted(text) => { root.naming = false; Exporting.save-preset(text); }
     }
     HorizontalLayout {
         alignment: start;
-        spacing: 2px;
+        spacing: 4px;
         TextButton {
             text: root.naming ? "Cancel" : "Save as…";
             compact: true;
+            active: true;
+            enabled: Exporting.ticked == 0 || root.naming;
             clicked => { root.naming = !root.naming; }
         }
-        TextButton { text: "Remove"; compact: true; clicked => { Exporting.remove-preset(); } }
+        TextButton {
+            text: "Remove";
+            compact: true;
+            active: true;
+            enabled: Exporting.has-chosen;
+            clicked => { Exporting.remove-preset(); }
+        }
     }
 }
 
@@ -286,14 +302,17 @@ component Form inherits VerticalLayout {
             chosen(index) => { Exporting.form.intent = index; }
         }
     }
-    if Exporting.has-hdr: Tick {
-        text: "HDR: brighter highlights on screens that can show them";
-        on: Exporting.form.hdr;
-        toggled => { Exporting.form.hdr = !Exporting.form.hdr; }
+    if Exporting.has-hdr: Line {
+        name: "";
+        Tick {
+            text: "HDR: brighter highlights on screens that can show them";
+            on: Exporting.form.hdr;
+            toggled => { Exporting.form.hdr = !Exporting.form.hdr; }
+        }
     }
 
     if Exporting.is-drawn: Rule { }
-    if Exporting.is-drawn: Heading { text: "Size"; }
+    if Exporting.is-drawn: Heading { text: "Image size"; }
     if Exporting.is-drawn: Line {
         name: "Size";
         Choice {
@@ -347,7 +366,7 @@ component Form inherits VerticalLayout {
     if Exporting.is-drawn: Rule { }
     if Exporting.is-drawn: Heading { text: "Watermark"; }
     if Exporting.is-drawn: Line {
-        name: "Watermark";
+        name: "Kind";
         Choice {
             horizontal-stretch: 1;
             model: ["None", "Text", "Picture"];
@@ -429,6 +448,32 @@ component Form inherits VerticalLayout {
     }
 }
 
+// In place of the form, when presets are ticked.
+component Kinds inherits VerticalLayout {
+    alignment: start;
+    padding-right: 14px;
+    spacing: 8px;
+    Heading { text: Exporting.ticked == 1 ? "One file from each photo" : Exporting.ticked + " files from each photo"; }
+    for kind in Exporting.kinds: Rectangle {
+        height: 62px;
+        border-radius: Theme.corner;
+        background: Theme.hover;
+        VerticalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            alignment: center;
+            spacing: 3px;
+            Text { text: kind.name; color: Theme.bright; overflow: elide; }
+            Text { text: kind.about; color: Theme.quiet; font-size: Theme.small; overflow: elide; }
+            Text { text: kind.folder; color: Theme.quiet; font-size: Theme.small; overflow: elide; }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        TextButton { text: "Use the form instead"; active: true; clicked => { Exporting.untick-all(); } }
+    }
+}
+
 export component ExportDialog inherits Sheet {
     in property <length> room;
     private property <ExportForm> now: Exporting.form;
@@ -444,10 +489,28 @@ export component ExportDialog inherits Sheet {
             spacing: 18px;
             Presets { }
             Rectangle { width: 1px; background: Theme.edge; }
-            ScrollView {
+            VerticalLayout {
                 horizontal-stretch: 1;
-                content-width: self.visible-width;
-                Form { }
+                spacing: 12px;
+                if Exporting.scopes.length > 1: HorizontalLayout {
+                    // Ends where the form does.
+                    padding-right: 14px;
+                    Line {
+                        name: "Photos";
+                        Tabs {
+                            horizontal-stretch: 1;
+                            names: Exporting.scopes;
+                            current: Exporting.scope;
+                            chosen(index) => { Exporting.set-scope(index); }
+                        }
+                    }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    if Exporting.ticked == 0: Form { width: parent.content-width; }
+                    if Exporting.ticked != 0: Kinds { width: parent.content-width; }
+                }
             }
         }
         Rule { }
@@ -462,24 +525,11 @@ export component ExportDialog inherits Sheet {
                 overflow: elide;
             }
             TextButton { text: "Cancel"; clicked => { Exporting.close(); } }
-            if Exporting.edited-count > 0: TextButton {
-                text: Exporting.edited-count + " edited";
-                active: true;
-                enabled: !Exporting.has-problem;
-                clicked => { Exporting.export(2); }
-            }
-            if Exporting.selected-count > 1: TextButton {
-                text: "This photo";
-                active: true;
-                enabled: !Exporting.has-problem;
-                clicked => { Exporting.export(0); }
-            }
-            // What is selected is what is most likely meant.
             TextButton {
-                text: Exporting.selected-count > 1 ? "Export " + Exporting.selected-count + " selected" : "Export this photo";
+                text: Exporting.button;
                 primary: true;
                 enabled: !Exporting.has-problem;
-                clicked => { Exporting.export(Exporting.selected-count > 1 ? 1 : 0); }
+                clicked => { Exporting.export(); }
             }
         }
     }

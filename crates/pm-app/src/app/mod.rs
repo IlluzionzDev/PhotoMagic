@@ -747,6 +747,7 @@ impl App {
 
     fn sync(&mut self) {
         self.inform();
+        self.model.borrow_mut().read_quick();
         // The control that had the keyboard may be gone, or hidden.
         if !self.ui_window.has_keyboard() {
             self.ui.invoke_focus_photo();
@@ -766,12 +767,13 @@ impl App {
             self.model.borrow_mut().ai.saved = self.helpers.assistant.saved.size();
             return self.sync();
         }
-        self.presenter.surround = if model.light_theme { 0.62 } else { 0.115 };
+        let surround = if model.light_theme { 0.62 } else { 0.115 };
+        // The filmstrip is drawn by the engine too.
+        self.strip_due |= std::mem::replace(&mut self.presenter.surround, surround) != surround;
         self.presenter.mark_changes = model.proof.marks;
         self.panels.show(&self.ui, &model);
         exporting::show_proof(&self.ui, &model);
         let proof = model.is_proofing().then(|| model.proof.clone());
-        let browsing = model.browse;
         drop(model);
         self.prepare_proof(proof);
         self.show_small_histogram();
@@ -780,13 +782,7 @@ impl App {
         self.status.take_if(|s| s.until.is_some_and(|t| t <= Instant::now()));
         let (text, is_problem, offer) = match &self.status {
             Some(s) => (s.text.as_str(), s.is_problem, s.offer.as_ref()),
-            None => match browsing {
-                Some(b) if b.profiles => {
-                    ("Click a profile to use it. Escape goes back.", false, None)
-                }
-                Some(_) => ("Click a preset to use it. Escape goes back.", false, None),
-                None => ("", false, None),
-            },
+            None => ("", false, None),
         };
         self.ui.set_status(text.into());
         self.ui.set_status_is_problem(is_problem);
@@ -899,7 +895,7 @@ impl App {
         let warnings = {
             let mut model = self.model.borrow_mut();
             model.scale = self.ui_window.scale();
-            model.area = (size.0 as f32, size.1 as f32);
+            model.resize_area((size.0 as f32, size.1 as f32));
             if (self.photo_target.width(), self.photo_target.height()) != size {
                 self.photo_target = self.gpu.photo_target(size);
                 self.photo_kept = false;

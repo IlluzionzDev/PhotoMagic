@@ -150,6 +150,17 @@ impl UiWindow {
         if let UiEvent::PointerMoved { position } = &event {
             self.pointer.set(*position);
         }
+        // Otherwise the shortcuts would get the key first, and the list would stay.
+        let is_escape = |text: &SharedString| *text == SharedString::from(Key::Escape);
+        if let UiEvent::KeyPressed { text } = &event
+            && is_escape(text)
+        {
+            let inner = i_slint_core::window::WindowInner::from_pub(&self.slint);
+            if !inner.active_popups().is_empty() {
+                inner.close_top_popup();
+                return;
+            }
+        }
         self.slint.dispatch_event(event);
     }
 
@@ -207,6 +218,12 @@ impl UiWindow {
             WindowEvent::CursorLeft { .. } => self.send(UiEvent::PointerExited),
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
+                    // On a Mac this is how a menu is opened with one button.
+                    MouseButton::Left
+                        if cfg!(target_os = "macos") && self.held.get().control_key() =>
+                    {
+                        PointerEventButton::Right
+                    }
                     MouseButton::Left => PointerEventButton::Left,
                     MouseButton::Right => PointerEventButton::Right,
                     MouseButton::Middle => PointerEventButton::Middle,

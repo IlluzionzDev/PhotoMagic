@@ -6,7 +6,7 @@ use pm_engine::{Gpu, Histogram, Mark, ThumbnailGrid, Tile};
 
 use super::App;
 use crate::loader::{DrawJob, ThumbJob, Thumbnail};
-use crate::model::{FOOTER, FRAME, Model, STRIP, Screen};
+use crate::model::{FOOTER, FRAME, Model, STRIP, Screen, THIN_FRAME};
 
 /// The sides of the squares that pictures in the survey are kept in.
 const SURVEY_SIDE: u32 = 1024;
@@ -26,7 +26,8 @@ pub(super) struct Thumbs {
     /// Whose histogram is shown: a photo's, or an empty one. Nothing if it is not known.
     pub shown: Option<Option<i64>>,
     pub strip: Option<wgpu::Texture>,
-    strip_tiles: Vec<Tile>,
+    /// What the filmstrip shows, on which grey and at which scale.
+    strip_shows: (Vec<Tile>, [f32; 2]),
     /// Pictures have arrived since the filmstrip was drawn.
     pub changed: bool,
 }
@@ -93,6 +94,8 @@ fn mark_of(model: &Model, index: usize) -> Mark {
         faded: photo.flag == Flag::Rejected,
         soft,
         closed_eyes,
+        hovered: model.hover == Some(index),
+        tick: None,
         stack,
     }
 }
@@ -121,20 +124,18 @@ impl App {
     pub(super) fn draw_grid(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
         self.thumbs.survey = None;
         let importing = model.screen == Screen::Import;
-        let layout = model.grid_layout();
-        let (count, scroll) = match importing {
-            true => (model.import.found.len(), model.import.scroll),
-            false => (model.photos.len(), model.scroll),
-        };
+        let layout = model.grid_rows();
+        let scroll = if importing { model.import.scroll } else { model.scroll };
         let height = self.photo_target.height() as f32;
-        let visible = layout.visible(count, scroll, height);
+        let visible = layout.visible(scroll, height);
         // A screen either side as well, what is visible first.
         let mut wanted: Vec<usize> = visible.clone().collect();
-        let screen = ((height / (layout.cell.1 + layout.gap)).ceil() as usize + 1) * layout.columns;
-        self.thumbs.grid(&self.gpu, self.display, layout.cell.0, screen * 3);
+        // Rows differ a little, so that there may be more photos elsewhere.
+        let most = (visible.len() * 4).max(48);
+        self.thumbs.grid(&self.gpu, self.display, model.thumb_size * model.scale, most);
         let room = self.thumbs.grid.as_ref().map_or(0, |g| g.capacity() as usize);
-        wanted.extend(layout.visible(count, scroll + height, height));
-        wanted.extend(layout.visible(count, scroll - height, height));
+        wanted.extend(layout.visible(scroll + height, height));
+        wanted.extend(layout.visible(scroll - height, height));
         wanted.truncate(room);
         let side = self.thumbs.grid.as_ref().map_or(0, ThumbnailGrid::side);
         if importing {
@@ -164,8 +165,7 @@ impl App {
                 let (key, mark) = if importing {
                     // Ticked photos stand out, and the others fade.
                     let on = model.import.ticked.contains(&i);
-                    let mark =
-                        Mark { selected: on, flag: i8::from(on), faded: !on, ..Mark::default() };
+                    let mark = Mark { tick: Some(on), faded: !on, ..Mark::default() };
                     (model.import.key(i), mark)
                 } else {
                     (model.photos[i].0, mark_of(model, i))
@@ -173,7 +173,7 @@ impl App {
                 Tile {
                     key,
                     rect: [x, y - scroll, w, h],
-                    frame: if marks { FRAME * model.scale } else { 0.0 },
+                    frame: if marks { FRAME } else { THIN_FRAME } * model.scale,
                     footer: if marks { FOOTER * model.scale } else { 0.0 },
                     mark,
                 }
@@ -202,7 +202,8 @@ impl App {
                 // All of them are selected, so only the current one stands out. This
                 // is for judging photos, so none is faded.
                 let mark = Mark { selected: false, faded: false, ..mark_of(model, i) };
-                Tile { key: model.photos[i].0, rect, frame: 0.0, footer: 0.0, mark }
+                let frame = FRAME * model.scale;
+                Tile { key: model.photos[i].0, rect, frame, footer: 0.0, mark }
             })
             .collect();
         if let Some(grid) = &mut self.thumbs.survey {
@@ -217,12 +218,12 @@ impl App {
         let (width, height) = (width.max(1.0) as u32, height.max(1.0) as u32);
         if !model.has_strip() || height < (STRIP * model.scale) as u32 / 2 {
             self.thumbs.strip = None;
-            self.thumbs.strip_tiles.clear();
+            self.thumbs.strip_shows.0.clear();
             return;
         }
         let rects = model.strip_rects(width as f32);
         let near: Vec<PhotoId> = rects.iter().map(|(i, _)| model.photos[*i]).collect();
-        let cell = rects.first().map_or(180.0, |(_, r)| r[2]);
+        let cell = rects.first().map_or(180.0, |(_, r)| r[3] * 1.5);
         // Whatever the grid left behind will do.
         if !self.thumbs.grid.as_ref().is_some_and(|g| g.capacity() as usize >= near.len()) {
             self.thumbs.grid(&self.gpu, self.display, cell, near.len() + 8);
@@ -234,14 +235,15 @@ impl App {
             .map(|(i, rect)| Tile {
                 key: model.photos[i].0,
                 rect,
-                frame: 0.0,
+                frame: THIN_FRAME * model.scale,
                 footer: 0.0,
                 mark: mark_of(model, i),
             })
             .collect();
         let size = |t: &wgpu::Texture| (t.width(), t.height());
         let fits = self.thumbs.strip.as_ref().is_some_and(|t| size(t) == (width, height));
-        if fits && !self.thumbs.changed && tiles == self.thumbs.strip_tiles {
+        let shows = (tiles, [self.presenter.surround, model.scale]);
+        if fits && !self.thumbs.changed && shows == self.thumbs.strip_shows {
             return;
         }
         if !fits {
@@ -250,9 +252,9 @@ impl App {
         self.thumbs.changed = false;
         if let (Some(grid), Some(target)) = (&mut self.thumbs.grid, &self.thumbs.strip) {
             (grid.scale, grid.surround) = (model.scale, self.presenter.surround);
-            grid.render(encoder, &tiles, target);
+            grid.render(encoder, &shows.0, target);
         }
-        self.thumbs.strip_tiles = tiles;
+        self.thumbs.strip_shows = shows;
     }
 
     /// Where the filmstrip is, in physical window pixels.
@@ -278,6 +280,9 @@ impl App {
         }
         self.thumbs.changed = true;
         let mut model = self.model.borrow_mut();
+        if look.is_some() {
+            model.shape_seen(key, aspect);
+        }
         // The photo itself stays as it is while only the filmstrip changes.
         if model.screen.shows_photo() {
             self.strip_due |= model.has_strip();

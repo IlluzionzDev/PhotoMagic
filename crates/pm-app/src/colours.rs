@@ -114,8 +114,9 @@ pub fn wheel() -> Image {
         let (x, y) = ((i % SIZE) as f32 + 0.5 - middle, (i / SIZE) as f32 + 0.5 - middle);
         let far = x.hypot(y);
         let hue = plain_hue((-y).atan2(x).to_degrees());
-        let strength = (far / middle).min(1.0) * 0.85;
-        let shade = |v: f32| ((0.42 + (v * 0.85 - 0.42) * strength) * 255.0) as u8;
+        // Not as bright as it could be: the photo beside it is what counts.
+        let strength = (far / middle).min(1.0) * 0.72;
+        let shade = |v: f32| ((0.40 + (v * 0.80 - 0.40) * strength) * 255.0) as u8;
         // A soft edge.
         let alpha = ((middle - far).clamp(0.0, 1.0) * 255.0) as u8;
         *pixel = Rgba8Pixel { r: shade(hue[0]), g: shade(hue[1]), b: shade(hue[2]), a: alpha };
@@ -134,24 +135,54 @@ pub fn clipped(h: &Histogram) -> [bool; 2] {
     ]
 }
 
+/// The three colours as soft shapes that overlap in grey. Transparent where there
+/// is nothing.
 pub fn histogram(h: &Histogram) -> Image {
-    const HEIGHT: usize = 96;
+    const SIZE: (usize, usize) = (512, 144);
+    // For no colour, red, green, red and green, blue, and so on.
+    const INKS: [[f32; 3]; 8] = [
+        [0.0, 0.0, 0.0],
+        [0.80, 0.32, 0.29],
+        [0.36, 0.65, 0.37],
+        [0.79, 0.69, 0.36],
+        [0.31, 0.47, 0.83],
+        [0.73, 0.42, 0.74],
+        [0.36, 0.69, 0.76],
+        [0.56, 0.56, 0.56],
+    ];
+    let smooth = |bins: &[u32; 256]| -> Vec<f32> {
+        let at = |i: isize| bins[i.clamp(0, 255) as usize] as f32;
+        let around = [1.0, 4.0, 7.0, 4.0, 1.0];
+        (0..256)
+            .map(|i| (-2..3).map(|d| at(i + d) * around[(d + 2) as usize]).sum::<f32>() / 17.0)
+            .collect()
+    };
+    let bins = [smooth(&h.red), smooth(&h.green), smooth(&h.blue)];
     // Ignore the end bins when scaling, so clipping does not flatten the rest.
-    let peak = [&h.red, &h.green, &h.blue]
-        .iter()
-        .flat_map(|c| &c[2..254])
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1) as f32;
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(256, HEIGHT as u32);
+    let middle = bins.iter().flat_map(|c| &c[4..252]).copied();
+    let peak = middle.fold(1.0, f32::max);
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(SIZE.0 as u32, SIZE.1 as u32);
     for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = (i % 256, HEIGHT - 1 - i / 256);
-        let on = |c: &[u32; 256]| {
-            let filled = (c[x] as f32 / peak).sqrt().min(1.0) * HEIGHT as f32 > y as f32;
-            if filled { 190 } else { 30 }
+        let (x, y) = (i % SIZE.0, SIZE.1 - 1 - i / SIZE.0);
+        let along = x as f32 / (SIZE.0 - 1) as f32 * 255.0;
+        // How much of the pixel each colour covers.
+        let covers = |c: &Vec<f32>| {
+            let left = along as usize;
+            let count = c[left] + (c[(left + 1).min(255)] - c[left]) * along.fract();
+            let height = (count / peak).sqrt().min(1.0) * SIZE.1 as f32;
+            (height - y as f32).clamp(0.0, 1.0)
         };
-        *pixel = Rgba8Pixel { r: on(&h.red), g: on(&h.green), b: on(&h.blue), a: 255 };
+        let covers = [covers(&bins[0]), covers(&bins[1]), covers(&bins[2])];
+        let mut colour = [0.0; 4];
+        for (set, ink) in INKS.iter().enumerate().skip(1) {
+            let share = |c: usize| if set >> c & 1 == 1 { covers[c] } else { 1.0 - covers[c] };
+            let share = share(0) * share(1) * share(2);
+            colour[3] += share;
+            (0..3).for_each(|c| colour[c] += share * ink[c]);
+        }
+        let alpha = colour[3];
+        let byte = |c: usize| (colour[c] / alpha.max(1e-4) * 255.0).round() as u8;
+        *pixel = Rgba8Pixel { r: byte(0), g: byte(1), b: byte(2), a: (alpha * 235.0) as u8 };
     }
     Image::from_rgba8(pixels)
 }

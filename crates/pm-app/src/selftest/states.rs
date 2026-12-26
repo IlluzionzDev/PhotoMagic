@@ -1,0 +1,203 @@
+//! What the tour in `looks.rs` leaves out: menus that are open, hints, filters, lists
+//! with nothing in them, and windows of other sizes.
+
+use pm_catalog::Label;
+use winit::dpi::LogicalSize;
+use winit::event::WindowEvent;
+
+use super::looks::{both, choose, dialog, look};
+use super::*;
+
+/// Gives the window another size, as if somebody had dragged its corner.
+fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
+    let wanted = LogicalSize::new(width, height).to_physical::<u32>(app.window.scale_factor());
+    _ = app.window.request_inner_size(wanted);
+    app.window_event(WindowEvent::Resized(wanted))?;
+    settle(app)
+}
+
+fn point_at(app: &mut App, x: f32, y: f32) {
+    app.ui_window.send(UiEvent::PointerMoved { position: at(x, y) });
+}
+
+/// Rests on something until it explains itself.
+fn rest_on(app: &mut App, x: f32, y: f32) -> Result<()> {
+    point_at(app, x, y);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(700) {
+        settle(app)?;
+    }
+    Ok(())
+}
+
+/// Everything that opens at the pointer, and photos on their way to a collection.
+fn menus(app: &mut App, folder: &Path) -> Result<()> {
+    let (left, top) = (app.ui.get_photo_x(), app.ui.get_photo_y());
+    app.model.borrow_mut().right_clicked(200.0, 90.0, [left + 200.0, top + 90.0]);
+    app.model.borrow_mut().menu_point(4, true);
+    look(app, folder, "m01-photo-menu")?;
+    key(app, Key::Escape);
+    command(app, Command::FolderPanel)?;
+    let row = app
+        .model
+        .borrow()
+        .source_rows()
+        .into_iter()
+        .find(|r| r.source.as_ref().is_some_and(|s| app.model.borrow().takes_photos(s)));
+    let row = row.context("no collection")?;
+    app.model.borrow_mut().open_source_menu(&row, [150.0, 300.0]);
+    look(app, folder, "m02-collection-menu")?;
+    key(app, Key::Escape);
+    {
+        let mut model = app.model.borrow_mut();
+        model.pressed(200.0, 90.0);
+        model.dragged(60.0, 120.0);
+        model.dirty = true;
+    }
+    look(app, folder, "m03-dragging")?;
+    app.model.borrow_mut().let_go();
+    let was = std::mem::replace(&mut app.model.borrow_mut().filter_columns, true);
+    look(app, folder, "m04-filter-columns")?;
+    app.model.borrow_mut().filter_columns = was;
+    app.model.borrow_mut().open_state_menu([left + 520.0, top - 8.0]);
+    look(app, folder, "m07-state-menu")?;
+    key(app, Key::Escape);
+    command(app, Command::CompareTwo)?;
+    both(app)?;
+    look(app, folder, "m05-compare")?;
+    command(app, Command::Survey)?;
+    look(app, folder, "m06-survey")?;
+    command(app, Command::Library)?;
+    choose(app, 0..8)?;
+    command(app, Command::ActionPanel)
+}
+
+pub fn run(app: &mut App, folder: &Path) -> Result<()> {
+    let window = app.window.inner_size().to_logical::<f32>(app.ui_window.scale().into());
+    command(app, Command::Library)?;
+    {
+        // As it looks after a first round of choosing.
+        let mut model = app.model.borrow_mut();
+        let photos = model.photos.clone();
+        model.library.step("marks", |library| {
+            for (at, id) in photos.iter().take(40).enumerate() {
+                library.change_all(&[*id], |photo| {
+                    photo.rating = [0, 3, 5, 0, 2, 4, 1][at % 7];
+                    photo.flag = [Flag::None, Flag::Picked, Flag::None, Flag::Rejected][at % 4];
+                    photo.label =
+                        [Label::None, Label::None, Label::Green, Label::Red, Label::Blue][at % 5];
+                });
+            }
+        });
+    }
+    look(app, folder, "s01-marked")?;
+    app.model.borrow_mut().change_filter(|f| f.stars = 3);
+    look(app, folder, "s02-filtered")?;
+    app.model.borrow_mut().change_filter(|f| f.text = "nothing at all".into());
+    look(app, folder, "s03-nothing-found")?;
+    app.model.borrow_mut().change_filter(|f| *f = Default::default());
+    command(app, Command::ActionPanel)?;
+    rest_on(app, 170.0, app.ui.get_list_y() + 84.0)?;
+    look(app, folder, "s04-hint")?;
+    point_at(app, 600.0, 400.0);
+    choose(app, 0..8)?;
+    menus(app, folder)?;
+    let bar = app.ui.get_photo_y() + app.ui.get_photo_height() - 62.0;
+    let middle = app.ui.get_photo_x() + app.ui.get_photo_width() / 2.0;
+    app.ui.global::<ui::Flow>().invoke_run_menu(middle + 160.0, bar);
+    look(app, folder, "s05-workflow-menu")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    app.ui.global::<ui::Flow>().invoke_preset_menu(middle + 90.0, bar);
+    look(app, folder, "s06-preset-menu")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    command(app, Command::Palette)?;
+    type_text(app, "zzzz")?;
+    look(app, folder, "s07-palette-nothing")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    dialog(app, folder, Command::Welcome, "s08-welcome")?;
+    dialog(app, folder, Command::About, "s09-about")?;
+    dialog(app, folder, Command::NewCollection, "s10-name")?;
+    dialog(app, folder, Command::RemoveRejected, "s11-remove")?;
+    let quick = app.model.borrow().target_collection();
+    app.model.borrow_mut().browse_source(Source::Collection(quick), None);
+    look(app, folder, "s12-empty-collection")?;
+    command(app, Command::Develop)?;
+    look(app, folder, "s13-develop-nothing")?;
+    command(app, Command::Library)?;
+    app.model.borrow_mut().browse_source(Source::All, None);
+    let from = app.model.borrow().folder().context("no folder")?;
+    command(app, Command::Import)?;
+    app.model.borrow_mut().look_in(from);
+    wait_until(app, "looking for photos", |app| !app.model.borrow().import.looking)?;
+    app.model.borrow_mut().import.ticked = (0..9).collect();
+    look(app, folder, "s14-import")?;
+    command(app, Command::Library)?;
+
+    // Several in Develop, and what the first tour did not open.
+    choose(app, 5..9)?;
+    command(app, Command::Develop)?;
+    wait_until(app, "the photo", |app| app.photo_ready())?;
+    command(app, Command::PresetPanel)?;
+    rest_on(app, 100.0, app.ui.get_list_y() + 24.0 * 5.0 + 12.0)?;
+    look(app, folder, "t01-preset-shown")?;
+    point_at(app, 600.0, 400.0);
+    let pairs: [&[Section]; 5] = [
+        &[Section::PointColour, Section::Detail],
+        &[Section::Lens, Section::Transform],
+        &[Section::Blur, Section::Effects],
+        &[Section::Calibration, Section::Presence],
+        &[],
+    ];
+    for (at, open) in pairs.into_iter().enumerate() {
+        app.model.borrow_mut().open_sections = open.iter().copied().collect();
+        look(app, folder, &format!("t0{}-sections", at + 2))?;
+    }
+    // One near the bottom comes into view when it is opened.
+    let (x, top) =
+        (app.ui.get_photo_x() + app.ui.get_photo_width() + 100.0, app.ui.get_sections_y());
+    click(app, x, top + 11.5 * 34.0)?;
+    look(app, folder, "t11-section-opened")?;
+    ensure!(app.ui.get_sections_y() < top - 60.0, "the section stayed out of sight");
+    app.model.borrow_mut().open_sections = [Section::Light, Section::Presence].into();
+    command(app, Command::Crop)?;
+    look(app, folder, "t09-crop")?;
+    command(app, Command::Crop)?;
+    command(app, Command::LinearMask)?;
+    let (x, y) = (app.ui.get_photo_x() + 200.0, app.ui.get_photo_y() + 150.0);
+    drag(app, (x, y), (x + 60.0, y + 200.0))?;
+    let button = app.ui.get_photo_x() + app.ui.get_photo_width() + 230.0;
+    app.model.borrow_mut().open_mask_menu([button, 260.0]);
+    look(app, folder, "t10-mask-menu")?;
+    key(app, Key::Escape);
+    command(app, Command::Masks)?;
+    command(app, Command::Zoom)?;
+    look(app, folder, "t07-zoomed")?;
+    command(app, Command::Zoom)?;
+    command(app, Command::SidePanels)?;
+    look(app, folder, "t08-no-panels")?;
+    command(app, Command::SidePanels)?;
+
+    for (at, (width, height)) in
+        [(960.0, 600.0), (1100.0, 700.0), (1680.0, 980.0)].iter().enumerate()
+    {
+        resize(app, *width, *height)?;
+        command(app, Command::Develop)?;
+        wait_until(app, "the photo", |app| app.photo_ready())?;
+        look(app, folder, &format!("w{at}-develop"))?;
+        command(app, Command::Library)?;
+        choose(app, 0..5)?;
+        look(app, folder, &format!("w{at}-grid"))?;
+        if at == 0 {
+            dialog(app, folder, Command::Export, "w0-export")?;
+            dialog(app, folder, Command::NewWorkflow, "w0-workflow")?;
+            dialog(app, folder, Command::Settings, "w0-settings")?;
+            dialog(app, folder, Command::Models, "w0-models")?;
+        }
+    }
+    resize(app, window.width, window.height)?;
+    println!("states done");
+    Ok(())
+}

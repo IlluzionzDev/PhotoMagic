@@ -9,8 +9,8 @@ import { AboutDialog, HelpDialog, WelcomeDialog } from "help.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
 import { NoiseDialog, WorkflowDialog } from "workflow.slint";
 import {
-    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogTick as Tick, KeyCap, Reach,
-    Sheet, SheetTitle,
+    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogSwitch as Switch,
+    DialogTick as Tick, DoneButton, KeyCap, Reach, Sheet, SheetTitle,
 } from "controls.slint";
 
 export struct ItemRow {
@@ -68,6 +68,7 @@ export global Dialogs {
     in property <string> groups-title;
     in property <string> groups-button;
     in property <[GroupRow]> groups;
+    in property <bool> any-group;
     in property <bool> names-preset;
     // How many selected photos have a different ISO.
     in property <int> iso-steps;
@@ -92,6 +93,7 @@ export global Dialogs {
     callback open-problem-page;
 
     in property <string> collection-title;
+    in property <string> collection-button;
     in property <string> collection-name;
     // Offers to put the selected photos into it.
     in property <int> collectable;
@@ -112,6 +114,8 @@ export global Dialogs {
     callback remove-rule(int);
 
     in property <[string]> keyword-hints;
+    // How many photos get them.
+    in property <int> keyword-count;
     callback type-keyword(string);
     callback use-keyword(int);
     callback add-keywords(string);
@@ -122,6 +126,8 @@ export global Dialogs {
     callback remove-keyword;
 
     in property <int> rejected-count;
+    // The folder or collection they are in.
+    in property <string> rejected-place;
     // Whether the files go as well.
     callback remove-rejected(bool);
 
@@ -134,7 +140,6 @@ export global Dialogs {
     in property <int> interface-size;
     callback set-interface-size(int);
     in property <string> cache-used;
-    in property <string> catalog-folder;
     in property <bool> updates;
     callback toggle-updates;
     callback toggle-sidecars;
@@ -147,7 +152,8 @@ export global Dialogs {
 
 component Palette inherits Sheet {
     width: 600px;
-    height: 440px;
+    // As long as what was found.
+    height: 96px + clamp(Dialogs.items.length, 1, 10) * root.line;
     private property <int> at: Dialogs.item;
     private property <length> line: 34px;
     changed at => {
@@ -166,11 +172,17 @@ component Palette inherits Sheet {
             icon: Icons.search;
             placeholder: "Search actions, workflows, presets, sliders and collections";
             focus-at-start: true;
+            confirms: false;
             edited(text) => { Dialogs.search-items(text); }
             accepted => { Dialogs.choose-item(Dialogs.item); }
         }
-        list := ListView {
+        Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
+            if Dialogs.items.length == 0: Text { text: "Nothing matches that."; color: Theme.quiet; }
+            list := ListView {
+            width: 100%;
+            height: 100%;
             for item[index] in Dialogs.items: Rectangle {
                 private property <bool> chosen: index == Dialogs.item;
                 height: root.line;
@@ -206,8 +218,8 @@ component Palette inherits Sheet {
                 }
                 touch := TouchArea { clicked => { Dialogs.choose-item(index); } }
             }
+            }
         }
-        if Dialogs.items.length == 0: Text { text: "Nothing matches that."; color: Theme.quiet; }
         HorizontalLayout {
             padding-left: 4px;
             spacing: 6px;
@@ -231,8 +243,10 @@ component Shortcuts inherits Sheet {
         spacing: 10px;
         SheetTitle { text: "Keyboard shortcuts"; }
         Field {
+            icon: Icons.search;
             placeholder: "Search by name or key";
             focus-at-start: true;
+            confirms: false;
             edited(text) => { Dialogs.search-shortcuts(text); }
         }
         ListView {
@@ -252,7 +266,7 @@ component Shortcuts inherits Sheet {
                 Rectangle {
                     y: parent.height - 28px;
                     height: 28px;
-                    border-radius: 4px;
+                    border-radius: Theme.corner;
                     background: row.waiting ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
                     touch := TouchArea { clicked => { Dialogs.change-shortcut(row.id); Keys.release(); } }
                     // Space and Return can be shortcuts too, so let them through then.
@@ -304,10 +318,7 @@ component Shortcuts inherits Sheet {
                 wrap: word-wrap;
                 vertical-alignment: center;
             }
-            VerticalLayout {
-                alignment: center;
-                TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
-            }
+            VerticalLayout { alignment: center; DoneButton { } }
         }
     }
 }
@@ -327,7 +338,6 @@ component Groups inherits Sheet {
                 placeholder: "Name";
                 focus-at-start: true;
                 edited(text) => { root.name = text; }
-                accepted => { Dialogs.confirm-groups(root.name, root.group); }
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -368,13 +378,14 @@ component Groups inherits Sheet {
         }
         HorizontalLayout {
             spacing: 4px;
-            TextButton { text: "All"; clicked => { Dialogs.tick-all(true); } }
-            TextButton { text: "None"; clicked => { Dialogs.tick-all(false); } }
+            TextButton { text: "All"; active: true; clicked => { Dialogs.tick-all(true); } }
+            TextButton { text: "None"; active: true; clicked => { Dialogs.tick-all(false); } }
             Rectangle { horizontal-stretch: 1; }
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
             TextButton {
                 text: Dialogs.groups-button;
                 primary: true;
+                enabled: Dialogs.any-group && !(Dialogs.names-preset && root.name.is-empty);
                 clicked => { Dialogs.confirm-groups(root.name, root.group); }
             }
         }
@@ -395,13 +406,11 @@ component Rename inherits Sheet {
             placeholder: "Name";
             focus-at-start: true;
             edited(text) => { root.name = text; }
-            accepted => { Dialogs.rename-preset(root.name, root.group); }
         }
         Field {
             text: Dialogs.preset-group;
             placeholder: "Group";
             edited(text) => { root.group = text; }
-            accepted => { Dialogs.rename-preset(root.name, root.group); }
         }
         HorizontalLayout {
             alignment: end;
@@ -410,6 +419,7 @@ component Rename inherits Sheet {
             TextButton {
                 text: "Rename";
                 primary: true;
+                enabled: !root.name.is-empty;
                 clicked => { Dialogs.rename-preset(root.name, root.group); }
             }
         }
@@ -432,10 +442,7 @@ component Report inherits Sheet {
                 Text { text: line; color: Theme.text; wrap: word-wrap; }
             }
         }
-        HorizontalLayout {
-            alignment: end;
-            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
-        }
+        HorizontalLayout { alignment: end; DoneButton { } }
     }
 }
 
@@ -453,7 +460,7 @@ component Problem inherits Sheet {
         }
         Rectangle {
             vertical-stretch: 1;
-            border-radius: 4px;
+            border-radius: Theme.corner;
             background: Theme.sunken;
             ScrollView {
                 x: 8px;
@@ -480,7 +487,7 @@ component Problem inherits Sheet {
                 active: true;
                 clicked => { Dialogs.open-problem-page(); }
             }
-            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
+            DoneButton { }
         }
     }
 }
@@ -498,7 +505,6 @@ component CollectionName inherits Sheet {
             placeholder: "Name";
             focus-at-start: true;
             edited(text) => { root.name = text; }
-            accepted => { Dialogs.save-collection(root.name); }
         }
         if Dialogs.collectable > 0: Tick {
             text: Dialogs.collectable == 1 ? "Add the selected photo" : "Add the " + Dialogs.collectable + " selected photos";
@@ -509,7 +515,12 @@ component CollectionName inherits Sheet {
             alignment: end;
             spacing: 4px;
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
-            TextButton { text: "Save"; primary: true; clicked => { Dialogs.save-collection(root.name); } }
+            TextButton {
+                text: Dialogs.collection-button;
+                primary: true;
+                enabled: !root.name.is-empty;
+                clicked => { Dialogs.save-collection(root.name); }
+            }
         }
     }
 }
@@ -527,7 +538,6 @@ component RuleList inherits Sheet {
             placeholder: "Name";
             focus-at-start: true;
             edited(text) => { root.name = text; }
-            accepted => { Dialogs.save-collection(root.name); }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -574,39 +584,54 @@ component RuleList inherits Sheet {
             }
         }
         HorizontalLayout {
+            alignment: start;
+            TextButton { icon: Icons.plus; text: "Add a rule"; compact: true; active: true; clicked => { Dialogs.add-rule(); } }
+        }
+        HorizontalLayout {
             spacing: 4px;
-            TextButton { icon: Icons.plus; text: "Add a rule"; active: true; clicked => { Dialogs.add-rule(); } }
             Text {
                 horizontal-stretch: 1;
                 text: Dialogs.rules-found;
                 color: Theme.quiet;
                 vertical-alignment: center;
-                horizontal-alignment: right;
             }
             TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
-            TextButton { text: "Save"; primary: true; clicked => { Dialogs.save-collection(root.name); } }
+            TextButton {
+                text: Dialogs.collection-button;
+                primary: true;
+                enabled: !root.name.is-empty;
+                clicked => { Dialogs.save-collection(root.name); }
+            }
         }
     }
 }
 
 component Keywords inherits Sheet {
-    width: 380px;
-    height: 330px;
-    VerticalLayout {
+    width: 420px;
+    height: content.preferred-height;
+    content := VerticalLayout {
         padding: 18px;
-        spacing: 8px;
-        SheetTitle { text: "Add keywords"; }
+        spacing: 10px;
+        SheetTitle {
+            text: "Add keywords";
+            about: "Put commas between them. “Wellington > New Zealand” puts one inside another.";
+        }
         entry := Field {
             placeholder: "Birds, Wellington > New Zealand";
             focus-at-start: true;
             edited(text) => { Dialogs.type-keyword(text); }
-            accepted(text) => { Dialogs.add-keywords(text); }
         }
-        ListView {
-            vertical-stretch: 1;
+        if Dialogs.keyword-hints.length == 0: Text {
+            height: 24px;
+            text: entry.text == "" ? "Keywords you use often will be listed here." : "This keyword is new.";
+            color: Theme.quiet;
+            vertical-alignment: center;
+        }
+        if Dialogs.keyword-hints.length > 0: ListView {
+            height: min(Dialogs.keyword-hints.length, 8) * 24px;
             for hint[i] in Dialogs.keyword-hints: Rectangle {
                 height: 24px;
-                border-radius: 4px;
+                border-radius: Theme.corner;
                 background: touch.has-hover ? Theme.hover : transparent;
                 accessible-role: button;
                 accessible-label: hint;
@@ -615,11 +640,16 @@ component Keywords inherits Sheet {
                 Reach { in-dialog: true; used => { Dialogs.use-keyword(i); } }
             }
         }
-        Text {
-            text: "Commas separate keywords. “>” comes before what one belongs to.";
-            color: Theme.quiet;
-            font-size: Theme.small;
-            wrap: word-wrap;
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            TextButton { text: "Cancel"; clicked => { Dialogs.close(); } }
+            TextButton {
+                text: Dialogs.keyword-count == 1 ? "Add to this photo" : "Add to " + Dialogs.keyword-count + " photos";
+                primary: true;
+                enabled: entry.text != "";
+                clicked => { Dialogs.add-keywords(entry.text); }
+            }
         }
     }
 }
@@ -638,13 +668,11 @@ component KeywordEditor inherits Sheet {
             placeholder: "Name";
             focus-at-start: true;
             edited(text) => { root.name = text; }
-            accepted => { Dialogs.save-keyword(root.name, root.synonyms); }
         }
         Field {
             text: Dialogs.keyword-synonyms;
             placeholder: "Other names, with commas between them";
             edited(text) => { root.synonyms = text; }
-            accepted => { Dialogs.save-keyword(root.name, root.synonyms); }
         }
         Text {
             text: "Changes it on every photo that has it.";
@@ -659,6 +687,7 @@ component KeywordEditor inherits Sheet {
             TextButton {
                 text: "Save";
                 primary: true;
+                enabled: !root.name.is-empty;
                 clicked => { Dialogs.save-keyword(root.name, root.synonyms); }
             }
         }
@@ -666,17 +695,17 @@ component KeywordEditor inherits Sheet {
 }
 
 component Rejected inherits Sheet {
-    width: 430px;
+    width: 460px;
     height: content.preferred-height;
     content := VerticalLayout {
         padding: 18px;
         spacing: 12px;
         SheetTitle {
-            text: Dialogs.rejected-count == 1 ? "Remove 1 rejected photo?"
-                : "Remove " + Dialogs.rejected-count + " rejected photos?";
+            text: Dialogs.rejected-count == 1 ? "Remove the rejected photo in “" + Dialogs.rejected-place + "”?"
+                : "Remove the " + Dialogs.rejected-count + " rejected photos in “" + Dialogs.rejected-place + "”?";
         }
         Text {
-            text: "They can leave only the library, or their files can go to the bin as well. Files in the bin cannot be brought back from here.";
+            text: "Removing them from the library leaves their files alone and can be undone. Moving the files to the bin cannot be undone here.";
             color: Theme.text;
             wrap: word-wrap;
         }
@@ -690,46 +719,63 @@ component Rejected inherits Sheet {
     }
 }
 
+// A line in the settings, with what goes on its right.
+component Setting inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> about;
+    padding-top: 11px;
+    padding-bottom: 11px;
+    spacing: 28px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 3px;
+        Text { text: root.name; color: Theme.text; }
+        if root.about != "": Text {
+            text: root.about;
+            color: Theme.quiet;
+            font-size: Theme.small;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout { alignment: center; HorizontalLayout { spacing: 6px; @children } }
+}
+
+component Hairline inherits Rectangle { height: 1px; background: Theme.edge; opacity: 0.6; }
+
 component Settings inherits Sheet {
-    width: 460px;
+    width: 540px;
     height: content.preferred-height;
     content := VerticalLayout {
         padding: 18px;
-        spacing: 12px;
         SheetTitle { text: "Settings"; }
-        Tick {
-            text: "Keep XMP files next to photos up to date";
-            on: Dialogs.sidecars;
-            toggled => { Dialogs.toggle-sidecars(); }
+        Rectangle { height: 6px; }
+        Setting {
+            name: "Write XMP files next to photos";
+            about: "Other apps can then read ratings, labels and keywords. The catalog always has everything.";
+            Switch { on: Dialogs.sidecars; toggled => { Dialogs.toggle-sidecars(); } }
         }
-        Text {
-            text: "Other apps can then read ratings, labels and keywords. Everything is always kept in the catalog too.";
-            color: Theme.quiet;
-            wrap: word-wrap;
+        Hairline { }
+        Setting {
+            name: "Go to the next photo after marking one";
+            about: "After a rating, a flag or a label.";
+            Switch { on: Dialogs.auto-advance; toggled => { Dialogs.toggle-auto-advance(); } }
         }
-        Tick {
-            text: "Go to the next photo after rating, flagging or labelling";
-            on: Dialogs.auto-advance;
-            toggled => { Dialogs.toggle-auto-advance(); }
+        Hairline { }
+        Setting {
+            name: "Hold a number key to change a slider";
+            about: "In Develop, scroll or drag over the photo while holding it. 1 to 6 are Exposure to Blacks, 7 Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.";
+            Switch { on: Dialogs.speed-edit; toggled => { Dialogs.toggle-speed-edit(); } }
         }
-        Tick {
-            text: "Hold a number key to change a slider in Develop";
-            on: Dialogs.speed-edit;
-            toggled => { Dialogs.toggle-speed-edit(); }
+        Hairline { }
+        if Dialogs.has-page: Setting {
+            name: "Look for new versions";
+            about: "Once a week. Nothing is installed by itself.";
+            Switch { on: Dialogs.updates; toggled => { Dialogs.toggle-updates(); } }
         }
-        Text {
-            text: "Scroll or drag over the photo while you hold it. 1 to 6 are Exposure to Blacks, 7 Temperature, 8 Tint, 9 Clarity and 0 Vibrance. A tap still gives stars and labels.";
-            color: Theme.quiet;
-            wrap: word-wrap;
-        }
-        if Dialogs.has-page: Tick {
-            text: "Look for a new version once a week";
-            on: Dialogs.updates;
-            toggled => { Dialogs.toggle-updates(); }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Size of the interface"; color: Theme.text; vertical-alignment: center; }
+        if Dialogs.has-page: Hairline { }
+        Setting {
+            name: "Size of the interface";
             Choice {
                 width: 110px;
                 model: Dialogs.interface-sizes;
@@ -737,33 +783,26 @@ component Settings inherits Sheet {
                 chosen(index) => { Dialogs.set-interface-size(index); }
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            Text { text: "Room for previews"; color: Theme.text; vertical-alignment: center; }
+        Hairline { }
+        Setting {
+            name: "Room for previews";
+            about: Dialogs.cache-used;
             Choice {
                 width: 110px;
                 model: Dialogs.cache-sizes;
                 current: Dialogs.cache-size;
                 chosen(index) => { Dialogs.set-cache-size(index); }
             }
-            Text { text: Dialogs.cache-used; color: Theme.quiet; vertical-alignment: center; }
         }
-        HorizontalLayout {
-            spacing: 6px;
-            Text {
-                horizontal-stretch: 1;
-                text: "The catalog is backed up once a day.";
-                color: Theme.text;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
+        Hairline { }
+        Setting {
+            name: "Catalog";
+            about: "Holds every edit, rating and collection. Backed up once a day.";
             TextButton { text: "Back up now"; active: true; clicked => { Dialogs.back-up(); } }
-            TextButton { text: "Show catalog"; active: true; clicked => { Dialogs.show-catalog(); } }
+            TextButton { text: "Show"; active: true; clicked => { Dialogs.show-catalog(); } }
         }
-        HorizontalLayout {
-            alignment: end;
-            TextButton { text: "Done"; primary: true; clicked => { Dialogs.close(); } }
-        }
+        Rectangle { height: 8px; }
+        HorizontalLayout { alignment: end; DoneButton { } }
     }
 }
 
@@ -774,7 +813,7 @@ export component DialogLayer inherits Rectangle {
         clicked => { Dialogs.close(); }
         scroll-event(event) => { accept }
     }
-    if Dialogs.current == Dialog.palette: Palette { y: min(90px, (root.height - self.height) / 2); }
+    if Dialogs.current == Dialog.palette: Palette { y: clamp((root.height - 432px) / 2, 20px, 90px); }
     if Dialogs.current == Dialog.shortcuts: Shortcuts { }
     if Dialogs.current == Dialog.groups: Groups { }
     if Dialogs.current == Dialog.rename: Rename { }

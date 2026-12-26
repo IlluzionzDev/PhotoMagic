@@ -15,11 +15,19 @@ fn size(bytes: u64) -> String {
     if mb < 10.0 { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }
 }
 
+/// With a capital, for the start of a line.
+fn upper(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    first + letters.as_str()
+}
+
 fn row(model: &Model, known: &pm_ai::Model) -> ui::AiRow {
     let coming = model.ai.coming(known.skill);
     ui::AiRow {
         title: known.title.into(),
         about: known.about.into(),
+        does: upper(known.about).into(),
         size: size(known.bytes()).into(),
         by: known.by.into(),
         licence: known.licence.into(),
@@ -51,10 +59,11 @@ pub fn show(ui: &ui::App, model: &Model) {
         models.set_rows(model_of(rows));
     }
     models.set_saved(match model.ai.saved {
-        0 => "Nothing yet.".into(),
+        0 => "There is nothing yet.".into(),
         bytes if bytes < 1_000_000_000 => format!("{} so far.", size(bytes)).into(),
         bytes => format!("{:.1} GB so far.", bytes as f64 / 1e9).into(),
     });
+    models.set_has_saved(model.ai.saved > 0);
 }
 
 pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {

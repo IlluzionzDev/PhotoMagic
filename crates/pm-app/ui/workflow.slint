@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    Choice, CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap, MenuList,
+    CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap,
     PanelTitle, ProgressLine, Reach, Sheet, SheetTitle, Switch, TextButton, Touch,
 } from "controls.slint";
 
@@ -51,16 +51,15 @@ export global Flow {
     // The last action, to do again.
     in property <string> last;
     in property <[WorkflowRow]> workflows;
-    in property <[string]> workflow-names;
     callback run-workflow(int);
-    // The row, and the place in its menu.
-    callback workflow-menu(int, int);
+    // The row, and where in the window its menu should open.
+    callback workflow-menu(int, length, length);
 
     // The bar over the selected photos.
     in property <bool> has-bar;
-    in property <[string]> favourites;
-    callback use-favourite(int);
-    callback select-none;
+    // Where in the window the menus with presets and workflows open.
+    callback preset-menu(length, length);
+    callback run-menu(length, length);
 
     // What is going on.
     in property <[JobRow]> jobs;
@@ -79,12 +78,12 @@ export global Flow {
     in property <string> noise-scope;
     in property <bool> noise-by-iso;
     in property <float> noise-amount;
-    in property <string> noise-text;
     in property <[string]> noise-from;
     in property <int> noise-from-at;
     in property <bool> noise-now;
     in property <string> noise-note;
     in property <bool> noise-can-start;
+    in property <string> noise-button;
     callback set-noise-by-iso(bool);
     callback set-noise-amount(float);
     callback set-noise-from(int);
@@ -151,18 +150,15 @@ component Tile inherits Rectangle {
 }
 
 component TileRow inherits HorizontalLayout {
-    padding-left: 10px;
-    padding-right: 10px;
-    padding-bottom: 5px;
-    spacing: 5px;
+    padding-left: 8px;
+    padding-right: 8px;
+    padding-bottom: 4px;
+    spacing: 4px;
 }
 
 // The list of things to do, on the left.
 export component ActionsPanel inherits Rectangle {
     private property <bool> any: Flow.count > 0;
-    private property <int> chosen;
-    private property <length> menu-x;
-    private property <length> menu-y;
     ScrollView {
         width: 100%;
         height: 100%;
@@ -173,9 +169,8 @@ export component ActionsPanel inherits Rectangle {
             alignment: start;
             // What all of this is for comes first.
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-top: 6px;
+                padding-left: 8px;
+                padding-right: 8px;
                 Rectangle {
                     height: Flow.can-widen ? 58px : 32px;
                     border-radius: Theme.corner;
@@ -221,7 +216,7 @@ export component ActionsPanel inherits Rectangle {
             PanelTitle { text: "Smart"; }
             TileRow {
                 Tile { text: "Denoise…"; icon: Icons.noise; command: "RemoveNoise"; enabled: root.any; }
-                Tile { text: "Cull…"; icon: Icons.cull; command: "AssistCulling"; }
+                Tile { text: "Cull…"; icon: Icons.cull; command: "AssistCulling"; enabled: root.any; }
             }
             TileRow {
                 Tile { text: "Lift subject"; icon: Icons.subject; command: "LiftSubject"; enabled: root.any; }
@@ -250,41 +245,46 @@ export component ActionsPanel inherits Rectangle {
             }
             for flow[index] in Flow.workflows: line := Rectangle {
                 height: 46px;
-                private property <bool> hovered: touch.has-hover || more.hovered || go.hovered || Keys.walking;
-                background: hovered ? Theme.hover : transparent;
+                private property <bool> hovered: touch.has-hover || more.hovered || Keys.walking;
                 accessible-role: list-item;
                 accessible-label: flow.name;
-                touch := TouchArea {
-                    clicked => { Flow.workflow-menu(index, 0); }
+                Rectangle {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    border-radius: Theme.corner;
+                    background: line.hovered ? Theme.hover : transparent;
+                }
+                touch := Touch {
+                    tip: root.any ? "Run on " + Flow.scope : "";
+                    clicked => { if (root.any) { Flow.run-workflow(index); } }
                     pointer-event(event) => {
                         if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
-                            root.open-menu(index,
-                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
-                                self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                            Flow.workflow-menu(
+                                index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                     }
                 }
                 Reach { ring-radius: 0px; used => { Flow.run-workflow(index); } }
                 Icon {
-                    x: 14px;
-                    path: Icons.workflow;
+                    x: 16px;
+                    path: line.hovered && root.any ? Icons.play : Icons.workflow;
                     size: 18px;
-                    colour: line.hovered ? Theme.bright : Theme.quiet;
+                    colour: !root.any ? Theme.faint : line.hovered ? Theme.accent : Theme.quiet;
                 }
                 Text {
-                    x: 42px;
+                    x: 44px;
                     y: 7px;
-                    width: parent.width - self.x - (line.hovered ? 72px : flow.keys != "" ? 62px : 12px);
+                    width: parent.width - self.x - (line.hovered ? 42px : flow.keys != "" ? 50px : 14px);
                     text: flow.name;
-                    color: line.hovered ? Theme.bright : Theme.text;
+                    color: !root.any ? Theme.faint : line.hovered ? Theme.bright : Theme.text;
                     overflow: elide;
                 }
                 Text {
-                    x: 42px;
+                    x: 44px;
                     y: 24px;
-                    width: parent.width - self.x - (line.hovered ? 72px : 12px);
+                    width: parent.width - self.x - (line.hovered ? 42px : 14px);
                     text: flow.about;
-                    color: Theme.quiet;
+                    color: root.any ? Theme.quiet : Theme.faint;
                     font-size: Theme.small;
                     overflow: elide;
                 }
@@ -292,47 +292,21 @@ export component ActionsPanel inherits Rectangle {
                     x: parent.width - self.width - 14px;
                     y: 8px;
                     text: flow.keys;
-                    color: Theme.faint;
+                    color: Theme.hint;
                     font-size: Theme.small;
                 }
                 more := TextButton {
-                    x: parent.width - self.width - 38px;
+                    x: parent.width - self.width - 11px;
                     visible: line.hovered;
                     icon: Icons.dots;
                     name: "More about " + flow.name;
                     compact: true;
-                    clicked => { root.open-menu(index, 40px, self.absolute-position.y + self.height - root.absolute-position.y); }
-                }
-                go := TextButton {
-                    x: parent.width - self.width - 10px;
-                    visible: line.hovered;
-                    icon: Icons.play;
-                    primary: true;
-                    enabled: root.any;
-                    compact: true;
-                    tip: "Run on " + Flow.scope;
-                    clicked => { Flow.run-workflow(index); }
+                    clicked => {
+                        Flow.workflow-menu(index, self.absolute-position.x, self.absolute-position.y + self.height);
+                    }
                 }
             }
             Rectangle { height: 12px; }
-        }
-    }
-    function open-menu(index: int, x: length, y: length) {
-        root.chosen = index;
-        root.menu-x = x;
-        root.menu-y = y;
-        menu.show();
-    }
-    menu := PopupWindow {
-        x: min(root.menu-x, root.width - self.width - 4px);
-        y: min(root.menu-y, root.height - self.height - 4px);
-        width: 180px;
-        height: 5 * 26px + 8px;
-        MenuList {
-            items: ["Change…", "Run", "Duplicate", "Move up", "Delete"];
-            chosen(index) => {
-                if (index == 1) { Flow.run-workflow(root.chosen); } else { Flow.workflow-menu(root.chosen, index); }
-            }
         }
     }
 }
@@ -340,10 +314,12 @@ export component ActionsPanel inherits Rectangle {
 // Appears over the photos as soon as several are selected.
 export component SelectionBar inherits Rectangle {
     in property <length> room;
-    private property <bool> wide: root.room > 700px;
+    // Words go one after another when there is less room.
+    private property <bool> wide: root.room > 720px;
+    private property <bool> narrow: root.room < 520px;
     width: min(row.preferred-width, root.room - 20px);
     height: 44px;
-    border-radius: 12px;
+    border-radius: Theme.round;
     background: Theme.raised;
     border-width: 1px;
     border-color: Theme.edge;
@@ -367,7 +343,7 @@ export component SelectionBar inherits Rectangle {
             padding-right: 8px;
             spacing: 5px;
             Text { text: Flow.count; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
-            Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
+            if !root.narrow: Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
         }
         Gap { }
         Rectangle { width: 4px; }
@@ -375,26 +351,22 @@ export component SelectionBar inherits Rectangle {
         CommandButton { icon: Icons.noise; text: root.wide ? "Denoise" : ""; command: "RemoveNoise"; }
         CommandButton { icon: Icons.match; text: root.wide ? "Match" : ""; command: "MatchLight"; }
         CommandButton { icon: Icons.paste; text: root.wide ? "Paste" : ""; command: "PasteSettings"; }
-        Choice {
-            plain: true;
-            upwards: true;
-            list-width: 230px;
-            model: Flow.favourites;
-            current: -1;
-            otherwise: "Preset";
-            chosen(index) => { Flow.use-favourite(index); }
+        TextButton {
+            icon: root.wide ? "" : Icons.presets;
+            text: root.narrow ? "" : "Preset";
+            arrow: Icons.up;
+            tip: root.narrow ? "Use a preset" : "";
+            clicked => { Flow.preset-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
         }
-        Choice {
-            plain: true;
-            upwards: true;
-            list-width: 230px;
-            model: Flow.workflow-names;
-            current: -1;
-            otherwise: "Workflow";
-            chosen(index) => { Flow.run-workflow(index); }
+        TextButton {
+            icon: root.wide ? "" : Icons.workflow;
+            text: root.narrow ? "" : "Workflow";
+            arrow: Icons.up;
+            tip: root.narrow ? "Run a workflow" : "";
+            clicked => { Flow.run-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
         }
         Rectangle { width: 4px; }
-        CommandButton { icon: Icons.export; text: "Export"; active: true; command: "Export"; }
+        CommandButton { icon: Icons.export; text: root.narrow ? "" : "Export"; active: true; command: "Export"; }
     }
 }
 
@@ -405,7 +377,7 @@ component JobLine inherits Rectangle {
         x: 14px;
         y: 11px;
         path: job.state == 3 ? Icons.check : job.state == 4 ? Icons.warning : job.icon;
-        colour: job.state == 3 ? Theme.accent : job.state == 4 ? Theme.problem : job.state == 1 ? Theme.bright : Theme.quiet;
+        colour: job.state == 3 ? Theme.text : job.state == 4 ? Theme.problem : job.state == 1 ? Theme.bright : Theme.quiet;
     }
     Text {
         x: 40px;
@@ -522,7 +494,7 @@ export component NoiseDialog inherits Sheet {
     content := VerticalLayout {
         padding: 18px;
         spacing: 14px;
-        SheetTitle { text: "Remove noise"; about: Flow.noise-scope; }
+        SheetTitle { text: "Denoise"; about: Flow.noise-scope; }
         HorizontalLayout {
             spacing: 8px;
             for way[index] in [
@@ -532,7 +504,7 @@ export component NoiseDialog inherits Sheet {
                 horizontal-stretch: 1;
                 preferred-width: 100px;
                 height: 54px;
-                border-radius: 8px;
+                border-radius: Theme.corner;
                 border-width: way.by-iso == Flow.noise-by-iso ? 1.5px : 1px;
                 border-color: way.by-iso == Flow.noise-by-iso ? Theme.accent : Theme.edge;
                 background: way.by-iso == Flow.noise-by-iso ? Theme.accent-soft : over.has-hover ? Theme.hover : transparent;
@@ -550,7 +522,7 @@ export component NoiseDialog inherits Sheet {
                     overflow: elide;
                 }
                 over := TouchArea { clicked => { Flow.set-noise-by-iso(way.by-iso); } }
-                Reach { in-dialog: true; ring-radius: 8px; used => { Flow.set-noise-by-iso(way.by-iso); } }
+                Reach { in-dialog: true; used => { Flow.set-noise-by-iso(way.by-iso); } }
             }
         }
         HorizontalLayout {
@@ -567,7 +539,7 @@ export component NoiseDialog inherits Sheet {
                     changed(value) => { Flow.set-noise-amount(value); }
                 }
             }
-            Text { width: 74px; text: Flow.noise-text; color: Theme.bright; vertical-alignment: center; horizontal-alignment: right; }
+            Text { width: 26px; text: round(Flow.noise-amount); color: Theme.bright; vertical-alignment: center; horizontal-alignment: right; }
         }
         HorizontalLayout {
             spacing: 10px;
@@ -588,14 +560,15 @@ export component NoiseDialog inherits Sheet {
         HorizontalLayout {
             spacing: 6px;
             DialogButton {
-                text: "Take it back out";
-                tip: "Sets AI denoise to 0 for these photos";
+                text: "Remove denoise";
+                active: true;
+                tip: "Sets it back to 0 for these photos";
                 clicked => { Flow.clear-noise(); }
             }
             Rectangle { horizontal-stretch: 1; }
             DialogButton { text: "Cancel"; clicked => { Commands.close-dialog(); } }
             DialogButton {
-                text: "Remove noise";
+                text: Flow.noise-button;
                 primary: true;
                 enabled: Flow.noise-can-start;
                 clicked => { Flow.start-noise(); }
@@ -610,7 +583,7 @@ component StepLine inherits Rectangle {
     in property <int> count;
     private property <bool> hovered: over.has-hover || up.hovered || down.hovered || drop.hovered || Keys.tabbing;
     height: 44px;
-    border-radius: 8px;
+    border-radius: Theme.corner;
     background: Theme.hover;
     over := TouchArea { }
     Text { x: 10px; width: 14px; text: root.index + 1; color: Theme.faint; font-size: Theme.small; horizontal-alignment: center; }
@@ -709,7 +682,7 @@ export component WorkflowDialog inherits Sheet {
                         spacing: 6px;
                         if Flow.steps.length == 0: Rectangle {
                             height: 90px;
-                            border-radius: 8px;
+                            border-radius: Theme.corner;
                             border-width: 1px;
                             border-color: Theme.edge;
                             Text { text: "Choose the first step on the right."; color: Theme.quiet; }
@@ -754,16 +727,21 @@ export component WorkflowDialog inherits Sheet {
             Text {
                 horizontal-stretch: 1;
                 text: Flow.form-problem;
-                color: Theme.problem;
+                color: Theme.quiet;
                 vertical-alignment: center;
                 overflow: elide;
             }
             DialogButton { text: "Cancel"; clicked => { Commands.close-dialog(); } }
-            DialogButton { text: "Save"; active: true; clicked => { Flow.save-form(false); } }
+            DialogButton {
+                text: "Save";
+                active: true;
+                enabled: Flow.form-problem == "";
+                clicked => { Flow.save-form(false); }
+            }
             DialogButton {
                 text: Flow.form-count == "" ? "Save and run" : "Save and run on " + Flow.form-count;
                 primary: true;
-                enabled: Flow.count > 0;
+                enabled: Flow.count > 0 && Flow.form-problem == "";
                 clicked => { Flow.save-form(true); }
             }
         }

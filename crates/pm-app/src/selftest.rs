@@ -10,6 +10,7 @@ mod looks;
 mod merging;
 mod retouch;
 mod sharing;
+mod states;
 mod windows;
 
 use std::path::Path;
@@ -23,7 +24,9 @@ use slint::{ComponentHandle, LogicalPosition, Model as _};
 
 use crate::app::App;
 use crate::commands::Command;
-use crate::model::{Compare, Dialog, LeftTab, Model, RowKind, Screen, Section, Tool};
+use crate::model::{
+    Compare, Dialog, ExportScope, FOOTER, FRAME, LeftTab, Model, RowKind, Screen, Section, Tool,
+};
 use crate::ui;
 
 const LEFT: PointerEventButton = PointerEventButton::Left;
@@ -194,8 +197,14 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "looks" {
         return looks::run(app, folder);
     }
+    if part == "states" {
+        return states::run(app, folder);
+    }
     if part == "flows" {
         return flows::run(app, folder);
+    }
+    if part == "files" {
+        return importing(app, folder);
     }
     if part == "damaged" {
         return damaged(app, folder);
@@ -527,7 +536,7 @@ fn presets(app: &mut App, folder: &Path) -> Result<()> {
     memory(app, "browsing presets")?;
     let [cx, cy, cw, ch] = {
         let model = app.model.borrow();
-        model.browse_layout().rect(1).map(|v| v / model.scale)
+        model.browse_rows().rect(1).map(|v| v / model.scale)
     };
     let origin = (app.ui.get_photo_x(), app.ui.get_photo_y());
     click(app, origin.0 + cx + cw / 2.0, origin.1 + cy + ch / 2.0)?;
@@ -762,7 +771,8 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(app.model.borrow().dialog == Some(Dialog::Export), "the export panel did not open");
     app.model.borrow_mut().export.folder = Some(folder.join("exports"));
     let start = Instant::now();
-    app.ui.global::<ui::Exporting>().invoke_export(0);
+    app.model.borrow_mut().export_scope = ExportScope::ThisPhoto;
+    app.ui.global::<ui::Exporting>().invoke_export();
     app.act()?;
     wait_until(app, "exporting", |app| !app.is_exporting())?;
     let path = app.last_export.clone().context("nothing was exported")?;
@@ -784,7 +794,8 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
     app.act()?;
     screenshot(app, folder, "28b-export-presets")?;
     app.pause_exports();
-    app.ui.global::<ui::Exporting>().invoke_export(0);
+    app.model.borrow_mut().export_scope = ExportScope::ThisPhoto;
+    app.ui.global::<ui::Exporting>().invoke_export();
     app.act()?;
     screenshot(app, folder, "28c-export-paused")?;
     ensure!(app.is_exporting() && app.exported_files() == 0, "exports did not wait");
@@ -905,19 +916,17 @@ fn library(app: &mut App, folder: &Path) -> Result<()> {
     screenshot(app, folder, "30-library")?;
     memory(app, "in the library")?;
     if app.model.borrow().photos.len() > 6 {
-        // The second cell of the second row.
-        let (cell, columns) = {
+        // One in the second row, or else the last one.
+        let (cell, wanted) = {
             let model = app.model.borrow();
-            let layout = model.grid_layout();
+            let rows = model.grid_rows();
+            let below = rows.across(0, 1, model.area.0 / 2.0).unwrap_or(rows.len() - 1);
+            let [x, y, w, h] = rows.rect(below);
             let unit = |v: f32| v / model.scale;
-            let at = (
-                unit(layout.cell.0 * 1.5 + layout.gap * 2.0),
-                unit(layout.rect(layout.columns)[1] + layout.cell.1 / 2.0 - model.scroll),
-            );
-            (at, layout.columns)
+            ((unit(x + w / 2.0), unit(y + h / 2.0 - model.scroll)), below)
         };
         click(app, app.ui.get_photo_x() + cell.0, app.ui.get_photo_y() + cell.1)?;
-        ensure!(app.model.borrow().index == columns + 1, "clicking chose the wrong photo");
+        ensure!(app.model.borrow().index == wanted, "clicking chose the wrong photo");
     }
     let rows = app.ui.global::<ui::Sources>().get_rows();
     ensure!(rows.iter().any(|r| r.current && r.count > 0), "the open folder is not in the list");
@@ -978,16 +987,14 @@ fn culling(app: &mut App, folder: &Path) -> Result<()> {
     // Clicking a star under a thumbnail.
     let at = {
         let model = app.model.borrow();
-        let layout = model.grid_layout();
-        let [x, y, _, h] = layout.rect(2).map(|v| v / model.scale);
+        let [x, y, w, h] = model.grid_rows().rect(2).map(|v| v / model.scale);
         // The fourth star, in the middle of the strip below the picture.
-        let star = x - 5.0 + 7.0 + 20.0 + 3.0 * 12.0;
-        (star, y - model.scroll / model.scale + h + crate::model::FOOTER / 2.0)
+        let star = x + (5.0 + 3.0 * 12.0) * (w / 92.0).min(1.0);
+        (star, y - model.scroll / model.scale + h + FRAME + FOOTER / 2.0)
     };
-    // The first click selects the photo.
+    // It does not have to be selected first.
     click(app, app.ui.get_photo_x() + at.0, app.ui.get_photo_y() + at.1)?;
-    ensure!(marks(app, 2).0 == 0 && app.model.borrow().index == 2, "the first click rated it");
-    click(app, app.ui.get_photo_x() + at.0, app.ui.get_photo_y() + at.1)?;
+    ensure!(app.model.borrow().index == 2, "clicking a star did not select the photo");
     ensure!(marks(app, 2).0 == 4, "clicking the fourth star gave {}", marks(app, 2).0);
     screenshot(app, folder, "33-marks")?;
 
@@ -1065,7 +1072,10 @@ fn choosing(app: &mut App, folder: &Path) -> Result<()> {
     app.ui.global::<ui::Filters>().invoke_toggle_columns();
     key(app, Key::Escape);
     settle(app)?;
-    ensure!(app.model.borrow().photos.len() == count, "Escape did not show everything again");
+    ensure!(app.model.borrow().photos.len() == shown, "Escape took the filter away");
+    app.ui.global::<ui::Filters>().invoke_clear();
+    settle(app)?;
+    ensure!(app.model.borrow().photos.len() == count, "clearing the filter left some out");
 
     // Typing goes to the search field, not to the shortcuts.
     let name = {
@@ -1323,7 +1333,9 @@ fn away(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<(
 
     command(app, Command::SmartPreviews)?;
     settle(app)?;
-    wait_until(app, "making a smart preview", |app| app.smart_ready())?;
+    let making = app.smart_waiting();
+    ensure!(making <= 1, "{making} smart previews were asked for, not one");
+    wait_until(app, "making a smart preview", |app| app.smart_waiting() == 0)?;
     // As when a drive is taken away.
     let elsewhere = file.with_extension("away");
     std::fs::rename(&file, &elsewhere)?;
@@ -1335,7 +1347,8 @@ fn away(app: &mut App, folder: &Path, copies: &[std::path::PathBuf]) -> Result<(
     screenshot(app, folder, "46-smart-preview")?;
     command(app, Command::Export)?;
     app.model.borrow_mut().export.folder = Some(folder.join("exports"));
-    app.ui.global::<ui::Exporting>().invoke_export(0);
+    app.model.borrow_mut().export_scope = ExportScope::ThisPhoto;
+    app.ui.global::<ui::Exporting>().invoke_export();
     app.act()?;
     wait_until(app, "exporting", |app| !app.is_exporting())?;
     screenshot(app, folder, "47-smart-exported")?;

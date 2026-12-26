@@ -463,15 +463,20 @@ impl Tools {
             Smart(PathBuf, ContentId),
         }
         let mut renderer = None;
+        // The two take turns, as a change to many photos can leave a lot to draw,
+        // and smart previews were asked for.
+        let mut has_drawn = false;
         loop {
             let job = self.shared.next(|w| {
-                if let Some(job) = w.drawings.pop() {
+                let smart_first = has_drawn && !w.smart.is_empty();
+                if let Some(job) = (!smart_first).then(|| w.drawings.pop()).flatten() {
                     w.drawing = Some((job.photo, job.look));
                     return Some(Job::Draw(Box::new(job)));
                 }
                 let (path, content) = w.smart.pop()?;
                 Some(Job::Smart(path, content))
             });
+            has_drawn = matches!(job, Job::Draw(_));
             match job {
                 Job::Draw(job) => {
                     let renderer = renderer

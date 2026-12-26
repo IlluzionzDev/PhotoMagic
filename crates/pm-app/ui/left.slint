@@ -2,7 +2,7 @@ import { ListView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    AdjustmentSlider, CommandButton, Field, MenuList, PanelTitle, Reach, SliderRow, Star, TextButton, ToolTab,
+    AdjustmentSlider, CommandButton, Field, PanelTitle, Reach, SliderRow, Star, TextButton, ToolTab,
 } from "controls.slint";
 import { SourceList } from "library.slint";
 import { ActionsPanel } from "workflow.slint";
@@ -45,8 +45,8 @@ export global Browse {
     callback apply(string);
     callback toggle-group(string);
     callback star(string);
-    // Update, rename, delete, or use as the default, by its place in the menu.
-    callback preset-menu(string, bool, int);
+    // Which one, whether it is the user's own, and where its menu should open.
+    callback preset-menu(string, bool, length, length);
     callback clear-default;
     in property <string> default-preset;
 
@@ -60,23 +60,10 @@ export global Browse {
 
 component Presets inherits Rectangle {
     out property <length> list-y: list.absolute-position.y;
-    private property <string> chosen;
-    private property <bool> chosen-is-own;
-    private property <length> menu-x;
-    private property <length> menu-y;
-
-    function open-menu(id: string, own: bool, x: length, y: length) {
-        root.chosen = id;
-        root.chosen-is-own = own;
-        root.menu-x = x;
-        root.menu-y = y;
-        menu.show();
-    }
-
     VerticalLayout {
         HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
+            padding-left: 8px;
+            padding-right: 8px;
             padding-bottom: 6px;
             Field {
                 icon: Icons.search;
@@ -89,10 +76,15 @@ component Presets inherits Rectangle {
             vertical-stretch: 1;
             for row in Browse.presets: Rectangle {
                 height: 24px;
-                background: row.current ? Theme.chosen
-                    : touch.has-hover || more.has-hover ? Theme.hover : transparent;
                 accessible-role: list-item;
                 accessible-label: row.name;
+                Rectangle {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    border-radius: Theme.corner;
+                    background: row.current ? Theme.chosen
+                        : touch.has-hover || more.has-hover ? Theme.hover : transparent;
+                }
                 touch := TouchArea {
                     clicked => {
                         if (row.is-group) { Browse.toggle-group(row.id); } else { Browse.apply(row.id); }
@@ -100,10 +92,9 @@ component Presets inherits Rectangle {
                     pointer-event(event) => {
                         if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down
                             && !row.is-group) {
-                            root.open-menu(
-                                row.id, row.own,
-                                self.absolute-position.x + self.mouse-x - root.absolute-position.x,
-                                self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                            Browse.preset-menu(
+                                row.id, row.own, self.absolute-position.x + self.mouse-x,
+                                self.absolute-position.y + self.mouse-y);
                         }
                     }
                     // Resting on a preset shows it on the photo.
@@ -119,13 +110,13 @@ component Presets inherits Rectangle {
                     }
                 }
                 if row.is-group: Icon {
-                    x: 11px;
+                    x: 13px;
                     path: row.open ? Icons.down : Icons.right;
                     size: 12px;
                     colour: Theme.quiet;
                 }
                 Text {
-                    x: row.is-group ? 28px : 34px;
+                    x: row.is-group ? 30px : 36px;
                     width: parent.width - self.x - (row.is-group ? 8px : 50px);
                     text: row.name;
                     overflow: elide;
@@ -142,7 +133,7 @@ component Presets inherits Rectangle {
                 if row.keys != "" && !touch.has-hover && !more.has-hover: Text {
                     x: parent.width - self.width - 14px;
                     text: row.keys;
-                    color: Theme.faint;
+                    color: Theme.hint;
                     font-size: Theme.small;
                 }
                 more := TouchArea {
@@ -151,9 +142,9 @@ component Presets inherits Rectangle {
                     height: 100%;
                     enabled: !row.is-group;
                     clicked => {
-                        root.open-menu(
-                            row.id, row.own, 40px,
-                            self.absolute-position.y + self.height - root.absolute-position.y);
+                        Browse.preset-menu(
+                            row.id, row.own, self.absolute-position.x,
+                            self.absolute-position.y + self.height);
                     }
                     if !row.is-group && (touch.has-hover || more.has-hover): Icon {
                         path: Icons.dots;
@@ -181,24 +172,13 @@ component Presets inherits Rectangle {
                 TextButton { text: "Stop"; compact: true; clicked => { Browse.clear-default(); } }
             }
         }
+        Rectangle { height: 1px; background: Theme.line; }
         HorizontalLayout {
-            padding: 6px;
+            padding: 8px;
             alignment: space-between;
             CommandButton { icon: Icons.plus; text: "New"; compact: true; command: "NewPreset"; }
             CommandButton { icon: Icons.grid; text: "Browse"; compact: true; command: "BrowsePresets"; }
             CommandButton { icon: Icons.import; text: "Import"; compact: true; command: "ImportPresets"; }
-        }
-    }
-    menu := PopupWindow {
-        x: min(root.menu-x, root.width - self.width - 4px);
-        y: min(root.menu-y, root.height - self.height - 4px);
-        width: 216px;
-        height: (root.chosen-is-own ? 4 : 1) * 26px + 8px;
-        MenuList {
-            items: root.chosen-is-own
-                ? ["Use for new photos", "Update to match this photo", "Rename or move…", "Delete"]
-                : ["Use for new photos"];
-            chosen(index) => { Browse.preset-menu(root.chosen, root.chosen-is-own, index); }
         }
     }
 }
@@ -226,7 +206,12 @@ component History inherits VerticalLayout {
     for name[index] in Browse.snapshots: Rectangle {
         height: 26px;
         private property <bool> hovered: touch.has-hover || tools.hovered || Keys.walking;
-        background: hovered ? Theme.hover : transparent;
+        if hovered: Rectangle {
+            x: 8px;
+            width: parent.width - 16px;
+            border-radius: Theme.corner;
+            background: Theme.hover;
+        }
         touch := TouchArea { clicked => { Browse.use-snapshot(index); } }
         Reach { used => { Browse.use-snapshot(index); } }
         if root.renaming != index: Text {
@@ -238,7 +223,7 @@ component History inherits VerticalLayout {
         }
         tools := HorizontalLayout {
             out property <bool> hovered: rename.hovered || remove.hovered;
-            x: parent.width - self.width - 6px;
+            x: parent.width - self.width - 9px;
             width: self.preferred-width;
             visible: parent.hovered && root.renaming != index;
             rename := TextButton { text: "Rename"; compact: true; clicked => { root.renaming = index; } }
@@ -268,7 +253,12 @@ component History inherits VerticalLayout {
         vertical-stretch: 1;
         for step[index] in Browse.steps: Rectangle {
             height: 24px;
-            background: step.current ? Theme.chosen : step-touch.has-hover ? Theme.hover : transparent;
+            Rectangle {
+                x: 8px;
+                width: parent.width - 16px;
+                border-radius: Theme.corner;
+                background: step.current ? Theme.chosen : step-touch.has-hover ? Theme.hover : transparent;
+            }
             accessible-role: list-item;
             accessible-label: step.label;
             Text {
@@ -300,8 +290,8 @@ export component LeftPanel inherits Rectangle {
             height: 57px;
             padding-left: 8px;
             padding-right: 8px;
-            padding-top: 6px;
-            padding-bottom: 7px;
+            padding-top: 8px;
+            padding-bottom: 5px;
             spacing: 2px;
             for tab[index] in [
                 { name: "Library", icon: Icons.folder, command: "FolderPanel" },

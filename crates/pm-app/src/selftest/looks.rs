@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn look(app: &mut App, folder: &Path, name: &str) -> Result<()> {
+pub fn look(app: &mut App, folder: &Path, name: &str) -> Result<()> {
     settle(app)?;
     let start = Instant::now();
     while app.blank_cells > 0 && start.elapsed() < Duration::from_secs(5) {
@@ -13,7 +13,24 @@ fn look(app: &mut App, folder: &Path, name: &str) -> Result<()> {
     screenshot(app, folder, name)
 }
 
-fn dialog(app: &mut App, folder: &Path, which: Command, name: &str) -> Result<()> {
+/// Selects these photos and goes to the first of them, as clicking on them does.
+pub fn choose(app: &mut App, photos: impl IntoIterator<Item = usize>) -> Result<()> {
+    let photos: std::collections::BTreeSet<usize> = photos.into_iter().collect();
+    let first = photos.first().copied().context("nothing to select")?;
+    app.model.borrow_mut().actions.push(crate::model::Action::Show(first));
+    app.act()?;
+    app.model.borrow_mut().selection = photos;
+    app.model.borrow_mut().dirty = true;
+    settle(app)
+}
+
+/// Waits until both photos that are being compared can be seen.
+pub fn both(app: &mut App) -> Result<()> {
+    wait_until(app, "both photos", |app| app.photo_ready() && app.neighbours_ready())?;
+    Ok(())
+}
+
+pub fn dialog(app: &mut App, folder: &Path, which: Command, name: &str) -> Result<()> {
     command(app, which)?;
     look(app, folder, name)?;
     key(app, Key::Escape);
@@ -26,9 +43,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().filter_columns = true;
     look(app, folder, "a2-grid-columns")?;
     app.model.borrow_mut().filter_columns = false;
-    app.model.borrow_mut().actions.push(crate::model::Action::Show(1));
-    app.act()?;
-    app.model.borrow_mut().selection = [1, 2, 3, 6, 7].into();
+    choose(app, [1, 2, 3, 6, 7])?;
     command(app, Command::ActionPanel)?;
     look(app, folder, "a3-grid-selected")?;
     dialog(app, folder, Command::RemoveNoise, "a4-noise")?;
@@ -71,7 +86,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     wait_until(app, "the photo", |app| app.photo_ready())?;
     look(app, folder, "c3-photo")?;
     command(app, Command::CompareTwo)?;
-    wait_until(app, "both photos", |app| app.photo_ready())?;
+    both(app)?;
     look(app, folder, "c4-compare")?;
     command(app, Command::Library)?;
     dialog(app, folder, Command::Import, "c5-import")?;
@@ -122,7 +137,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     app.model.borrow_mut().open_sections = [Section::Light, Section::WhiteBalance].into();
     look(app, folder, "e3-light-develop")?;
     command(app, Command::Library)?;
-    app.model.borrow_mut().selection = [1, 2, 3].into();
+    choose(app, [1, 2, 3])?;
     look(app, folder, "e4-light-grid")?;
     command(app, Command::Theme)?;
     println!("looks done");

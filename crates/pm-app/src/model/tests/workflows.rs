@@ -287,14 +287,16 @@ fn the_form_says_what_is_missing() {
     assert_eq!(m.dialog, Some(Dialog::Workflow));
     let problem = |m: &mut Model| {
         m.save_workflow(false);
-        m.workflow_form.problem.clone()
+        assert_eq!(m.dialog, Some(Dialog::Workflow), "it cannot be saved like this");
+        m.form_problem()
     };
     m.workflow_form.workflow = Workflow::default();
+    assert!(problem(&mut m).contains("step"));
+    m.workflow_form.workflow.steps = vec![Step::Straighten];
     assert!(problem(&mut m).contains("name"));
     m.workflow_form.workflow.name = "First look".into();
     assert!(problem(&mut m).contains("Another"));
-    m.workflow_form.workflow.name = " Evening ".into();
-    assert!(problem(&mut m).contains("step"));
+    m.workflow_form.workflow = Workflow { name: " Evening ".into(), ..Workflow::default() };
     let kind = |k| StepKind::ALL.iter().position(|other| *other == k).unwrap();
     m.add_step(kind(StepKind::Preset));
     m.add_step(kind(StepKind::AutoTone));
@@ -319,7 +321,7 @@ fn a_deleted_workflow_can_be_put_back() {
         m.workflows.workflows.iter().map(|w| w.name.clone()).collect()
     };
     let before = names(&m);
-    m.workflow_menu(1, 4);
+    m.remove_workflow(1);
     assert_eq!(names(&m).len(), before.len() - 1);
     let offer = m.actions.iter().find_map(|a| match a {
         Action::Say { offer: Some(Offer::PutBackWorkflow(at, flow)), .. } => {
@@ -331,8 +333,8 @@ fn a_deleted_workflow_can_be_put_back() {
     m.put_back_workflow(at, *flow);
     assert_eq!(names(&m), before);
     // A copy gets a name of its own, and goes right below.
-    m.workflow_menu(0, 2);
-    m.workflow_menu(0, 2);
+    m.copy_workflow(0);
+    m.copy_workflow(0);
     assert_eq!(names(&m)[..3], ["First look", "First look 3", "First look 2"]);
 }
 
@@ -377,7 +379,7 @@ fn black_and_white_makes_all_the_same() {
 #[test]
 fn a_form_for_a_known_workflow_changes_that_one() {
     let mut m = several();
-    m.workflow_menu(0, 0);
+    m.edit_workflow(Some(0));
     let WorkflowForm { at, workflow, .. } = m.workflow_form.clone();
     assert_eq!((at, workflow.name.as_str()), (Some(0), "First look"));
     m.workflow_form.workflow.name = "Start".into();
@@ -422,18 +424,20 @@ fn the_lens_is_fixed_where_that_was_turned_off() {
 #[test]
 fn searching_with_many_photos_selected_finds_actions_first() {
     let mut m = several();
-    let first = |m: &mut Model, typed: &str| {
+    let found = |m: &mut Model, typed: &str| {
         press(m, "Cmd+Shift+P");
         m.palette_search(typed);
-        let label = m.palette.found[0].label.clone();
+        let item = m.palette.found[0].clone();
         m.close_dialog();
-        label
+        (item.kind, item.label)
     };
-    assert_eq!(["noise", "denoise"].map(|t| first(&mut m, t)), ["Remove Noise"; 2]);
+    assert_eq!(found(&mut m, "denoise"), (ItemKind::Action, "Denoise".into()));
+    assert_eq!(found(&mut m, "noise"), (ItemKind::Action, "Denoise".into()));
+    let first = |m: &mut Model, typed: &str| found(m, typed).1;
     assert_eq!(["exposure", "texture"].map(|t| first(&mut m, t)), ["Exposure", "Texture"]);
-    assert_eq!(["auto", "night"].map(|t| first(&mut m, t)), ["Auto Tone", "Night and high ISO"]);
+    assert_eq!(["auto", "night"].map(|t| first(&mut m, t)), ["Auto tone", "Night and high ISO"]);
     // While editing one photo, the sliders are closer.
     go(&mut m, 0);
     m.show_screen(Screen::Develop);
-    assert_eq!(first(&mut m, "denoise"), "Denoise");
+    assert_eq!(first(&mut m, "contrast"), "Contrast");
 }

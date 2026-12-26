@@ -1,0 +1,394 @@
+//! Choosing photos, menus, and moving things around with the pointer.
+
+use super::*;
+use crate::model::menus::{Act, Line};
+use crate::model::workflows::Step;
+
+/// The library with nothing going on.
+fn grid() -> Model {
+    let mut m = model();
+    m.show_screen(Screen::Grid);
+    m.actions.clear();
+    m.library.writes.clear();
+    m
+}
+
+fn collection(m: &mut Model, name: &str) -> pm_catalog::CollectionId {
+    m.collect_selected = false;
+    m.save_collection(None, name, Kind::Manual(Default::default()));
+    let found = m.library.collections().find(|c| c.name == name).map(|c| c.id);
+    m.browse_source(Source::Folder("/photos".into()), None);
+    follow(m);
+    found.unwrap()
+}
+
+/// The middle of a photo in the grid, in interface units.
+fn middle(m: &Model, index: usize) -> [f32; 2] {
+    let [x, y, w, h] = m.grid_rows().rect(index);
+    [(x + w / 2.0) / m.scale, (y + h / 2.0 - m.scroll) / m.scale]
+}
+
+fn choose(m: &mut Model, text: &str) {
+    let menu = m.menu.as_ref().expect("a menu is open");
+    let at = menu.lines.iter().position(|l| l.text == text);
+    m.menu_choose(at.unwrap_or_else(|| panic!("{text} is not in the menu")));
+}
+
+#[test]
+fn a_survey_marks_only_the_photo_that_is_framed() {
+    let mut m = grid();
+    m.selection = [0, 1, 2].into();
+    m.show_screen(Screen::Survey);
+    press(&mut m, "P");
+    let picked: Vec<bool> =
+        (0..3).map(|i| m.library.photo(m.photos[i]).unwrap().flag == Flag::Picked).collect();
+    assert_eq!(picked, [true, false, false]);
+    // Edits still go to all of them.
+    assert_eq!(m.targets().len(), 3);
+}
+
+#[test]
+fn the_menu_is_about_the_photo_under_the_pointer() {
+    let mut m = grid();
+    m.selection = [0, 1].into();
+    let [x, y] = middle(&m, 3);
+    m.right_clicked(x, y, [x, y]);
+    assert_eq!(m.selection, [3].into(), "the photo under the pointer, not the selected ones");
+    assert!(m.menu.as_ref().unwrap().marks);
+    m.close_menu();
+    // Within the selection, the menu is for all of it.
+    m.selection = [2, 3].into();
+    m.right_clicked(x, y, [x, y]);
+    assert_eq!(m.selection, [2, 3].into());
+    let export = |l: &crate::model::menus::Line| l.text == "Export 2 photos…";
+    assert!(m.menu.as_ref().unwrap().lines.iter().any(export));
+}
+
+#[test]
+fn menus_can_be_used_from_the_keyboard() {
+    let mut m = grid();
+    m.open_zoom_menu([10.0, 10.0]);
+    press(&mut m, "Up");
+    let menu = m.menu.as_ref().unwrap();
+    assert_eq!(menu.chosen, Some(menu.lines.len() - 1), "up starts at the end");
+    press(&mut m, "Escape");
+    assert!(m.menu.is_none());
+    // Any other shortcut closes it and does what it always does.
+    m.open_zoom_menu([10.0, 10.0]);
+    press(&mut m, "3");
+    assert!(m.menu.is_none());
+    assert_eq!(rating(&m), 3);
+}
+
+#[test]
+fn photos_are_dropped_on_collections() {
+    let mut m = grid();
+    let best = collection(&mut m, "Best");
+    m.selection = [1, 2].into();
+    let ([x, y], [to_x, to_y]) = (middle(&m, 2), middle(&m, 4));
+    let source = Source::Collection(best);
+    // A click that shakes a little is still a click.
+    m.pressed(x, y);
+    m.dragged(x + 2.0, y);
+    assert_eq!(m.carrying(), None);
+    m.dragged(to_x, to_y);
+    assert_eq!(m.carrying().unwrap().0, "2 photos");
+    m.drop_photos(Some(&source));
+    m.let_go();
+    assert_eq!(m.carrying(), None);
+    assert!([1, 2].iter().all(|i| m.library.is_in(best, m.photos[*i])));
+    assert!(!m.library.is_in(best, m.photos[4]));
+    press(&mut m, "Cmd+Z");
+    assert!(!m.library.is_in(best, m.photos[1]));
+
+    // Elsewhere it does nothing. A photo outside the selection goes by itself.
+    m.pressed(to_x, to_y);
+    m.dragged(x, y);
+    m.drop_photos(None);
+    assert_eq!((m.carrying().unwrap().0.as_str(), &m.selection), ("1 photo", &[4].into()));
+    m.let_go();
+    assert!(!m.library.is_in(best, m.photos[4]));
+}
+
+#[test]
+fn a_collection_can_be_emptied() {
+    let mut m = grid();
+    let best = collection(&mut m, "Best");
+    m.selection = [0, 1, 2].into();
+    m.collect_into(best);
+    let count = |m: &Model| m.library.collection(best).unwrap().items().unwrap().len();
+    assert_eq!(count(&m), 3);
+    m.empty_collection(best);
+    assert_eq!((count(&m), m.photos.len()), (0, 5));
+    press(&mut m, "Cmd+Z");
+    assert_eq!(count(&m), 3);
+}
+
+#[test]
+fn each_panel_can_be_hidden_by_itself() {
+    let mut m = grid();
+    let shown = |m: &Model| (m.left_panel, m.right_panel);
+    assert_eq!(shown(&m), (true, true));
+    press(&mut m, "F8");
+    assert_eq!(shown(&m), (false, true));
+    press(&mut m, "Tab");
+    assert_eq!(shown(&m), (false, false));
+    press(&mut m, "Tab");
+    assert_eq!(shown(&m), (true, true));
+    press(&mut m, "F9");
+    assert_eq!(shown(&m), (true, false));
+}
+
+#[test]
+fn copying_again_takes_the_same_settings_without_asking() {
+    let mut m = model();
+    m.row_type(row(Slider::Exposure), "1");
+    press(&mut m, "Cmd+C");
+    assert_eq!(m.dialog, None);
+    go(&mut m, 1);
+    press(&mut m, "Cmd+V");
+    assert_eq!(m.settings().exposure, 1.0);
+    // Choosing what to copy is one key more.
+    press(&mut m, "Cmd+Shift+C");
+    assert!(matches!(m.dialog, Some(Dialog::Groups(_))));
+}
+
+#[test]
+fn rejected_photos_are_removed_even_if_a_filter_hides_them() {
+    let mut m = grid();
+    press(&mut m, "X");
+    m.change_filter(|f| f.flags = [Flag::Picked].into());
+    follow(&mut m);
+    assert!(m.photos.is_empty());
+    assert_eq!(m.rejected().len(), 1);
+    press(&mut m, "Cmd+Backspace");
+    assert_eq!(m.dialog, Some(Dialog::RemoveRejected));
+}
+
+#[test]
+fn the_export_dialog_starts_with_what_is_selected() {
+    let mut m = grid();
+    press(&mut m, "Cmd+Shift+E");
+    let names = |m: &Model| m.export_scopes().into_iter().map(|s| s.1).collect::<Vec<_>>();
+    assert_eq!((m.export_scope, names(&m)), (ExportScope::ThisPhoto, vec!["This photo".into()]));
+    assert_eq!(m.export_button(), "Export");
+    m.close_dialog();
+
+    m.selection = [0, 1, 2].into();
+    press(&mut m, "Cmd+Shift+E");
+    assert_eq!(m.export_scope, ExportScope::SelectedPhotos);
+    assert_eq!(names(&m), ["This photo", "3 selected"]);
+    assert_eq!(m.export_button(), "Export 3 photos");
+    m.exports.tick(0);
+    m.exports.tick(1);
+    assert_eq!(m.export_button(), "Export 6 files");
+    assert_eq!(m.export_kinds().len(), 2);
+    // Clicking a preset is about the form again.
+    m.choose_export_preset(0);
+    assert_eq!(m.export_button(), "Export 3 photos");
+}
+
+#[test]
+fn new_photos_can_be_ticked_apart_from_known_ones() {
+    let mut m = grid();
+    m.look_in("/card".into());
+    let photo =
+        |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i.is_multiple_of(2) };
+    m.import_found((0..5).map(photo).collect(), 0);
+    let ticked = |m: &Model| m.import.ticked.iter().copied().collect::<Vec<_>>();
+    assert_eq!((ticked(&m), m.import.ticks()), (vec![1, 3], Some(Ticks::New)));
+    m.tick(Ticks::All);
+    assert_eq!((ticked(&m).len(), m.import.ticks()), (5, Some(Ticks::All)));
+    m.import.ticked.remove(&2);
+    assert_eq!(m.import.ticks(), None);
+    m.tick(Ticks::None);
+    assert_eq!(ticked(&m).len(), 0);
+    m.tick(Ticks::New);
+    assert_eq!(ticked(&m), [1, 3]);
+}
+
+#[test]
+fn quick_develop_shows_what_the_photos_have_in_common() {
+    let mut m = model();
+    m.row_type(row(Slider::Exposure), "1");
+    m.show_screen(Screen::Grid);
+    let value = |m: &Model, name: &str| {
+        let at = QUICK_DEVELOP.iter().position(|(n, ..)| *n == name).unwrap();
+        m.quick_values()[at].clone()
+    };
+    assert_eq!(value(&m, "Exposure"), ("+1.00".into(), true));
+    assert_eq!(value(&m, "Contrast"), ("0".into(), false));
+    assert_eq!(value(&m, "Temperature"), ("As shot".into(), false));
+    m.selection = [0, 1].into();
+    assert_eq!(value(&m, "Exposure"), ("Mixed".into(), true));
+    assert_eq!(value(&m, "Contrast"), ("0".into(), false));
+    // What the steps change in the survey is all of them, too.
+    m.show_screen(Screen::Survey);
+    assert_eq!(value(&m, "Exposure"), ("Mixed".into(), true));
+    let exposure = QUICK_DEVELOP.iter().position(|(n, ..)| *n == "Exposure").unwrap();
+    m.selection = [0].into();
+    m.quick_develop(exposure, 1);
+    m.work_through(100);
+    assert_eq!(value(&m, "Exposure").0, "+1.33");
+}
+
+#[test]
+fn photos_are_filtered_by_their_state_from_one_menu() {
+    let mut m = grid();
+    let line = |m: &mut Model, name: &str| {
+        m.open_state_menu([0.0; 2]);
+        let menu = m.menu.clone().unwrap();
+        let at = menu.lines.iter().position(|l| l.text == name).unwrap();
+        let was = menu.lines[at].on;
+        m.menu_choose(at);
+        was
+    };
+    assert_eq!(m.state_shown(), "");
+    assert!(!line(&mut m, "Edited"));
+    assert_eq!((m.state_shown().as_str(), m.photos.len()), ("Edited", 0));
+    assert!(!line(&mut m, "Not edited"));
+    assert_eq!((m.state_shown().as_str(), m.photos.len()), ("Not edited", 5));
+    assert!(line(&mut m, "Not edited"), "a second time turns it off");
+    assert_eq!(m.state_shown(), "");
+    // Flaws are there to choose while they are being used, whatever is installed.
+    m.look_for_flaws(3);
+    assert!(line(&mut m, "Any flaw"));
+    m.look_for_flaws(1);
+    line(&mut m, "Edited");
+    assert_eq!(m.state_shown(), "Edited +1");
+}
+
+#[test]
+fn menus_for_the_selected_photos_list_presets_and_workflows() {
+    let mut m = grid();
+    m.selection = [0, 1].into();
+    m.open_preset_list([0.0; 2]);
+    let menu = m.menu.clone().unwrap();
+    // Without favourites, a few of them are a start.
+    let presets = menu.lines.iter().filter(|l| matches!(l.act, Some(Act::UsePreset(_))));
+    assert_eq!(presets.count(), 12);
+    assert_eq!(menu.lines.last().unwrap().text, "All presets…");
+    m.menu_choose(0);
+    m.work_through(100);
+    assert!((0..2).all(|i| m.is_edited(m.photos[i])));
+    m.open_workflow_list([0.0; 2]);
+    let menu = m.menu.clone().unwrap();
+    assert_eq!(menu.lines.last().unwrap().act, Some(Act::Run(Command::NewWorkflow)));
+    assert!(m.menu_keys(&menu.lines[0]).contains('1'), "{:?}", m.menu_keys(&menu.lines[0]));
+    // One shortcut is enough in a menu.
+    let paste = Line {
+        text: String::new(),
+        act: Some(Act::Run(Command::PasteSettings)),
+        usable: true,
+        on: false,
+    };
+    assert!(!m.menu_keys(&paste).contains("or"));
+}
+
+#[test]
+fn an_empty_place_says_how_photos_get_there() {
+    let mut m = grid();
+    let best = collection(&mut m, "Best of all");
+    m.browse_source(Source::Collection(best), None);
+    assert_eq!(m.nothing_here().0, "“Best of all” is empty");
+    assert!(m.nothing_here().1.starts_with("Drag photos"));
+    m.library.set_setting("target", best.0.to_string());
+    assert!(m.nothing_here().1.starts_with("Press B on a photo"));
+}
+
+#[test]
+fn white_balance_steps_start_from_what_the_photo_has() {
+    let mut m = model();
+    let light = WhiteBalance { kelvin: 5000.0, tint: 4.0 };
+    m.edit("White balance", "", |s| s.white_balance = Some(light));
+    let warmer = |by, tint| {
+        let deed = crate::model::workflows::Deed::WhiteBalance(by, tint);
+        deed.apply(&m.settings(), &Default::default(), None, None).white_balance.unwrap()
+    };
+    assert_eq!(warmer(4.0, 0.0), WhiteBalance { kelvin: 5200.0, tint: 4.0 });
+    assert_eq!(warmer(-10.0, 3.0), WhiteBalance { kelvin: 4500.0, tint: 7.0 });
+    // Without a light it needs the photo, and leaves it alone until then.
+    let deed = crate::model::workflows::Deed::WhiteBalance(4.0, 0.0);
+    let plain = Settings::default();
+    assert!(deed.looks());
+    assert_eq!(deed.apply(&plain, &Default::default(), None, None), plain);
+}
+
+#[test]
+fn folders_and_collections_are_found_by_name() {
+    let mut m = grid();
+    collection(&mut m, "Best of all");
+    press(&mut m, "Cmd+Shift+P");
+    m.palette_search("photos");
+    assert!(m.palette.found.iter().any(|i| i.hint == "Folder"));
+    m.palette_search("best of");
+    m.palette_choose(0);
+    follow(&mut m);
+    assert!(m.photos.is_empty(), "the collection has nothing in it yet");
+    press(&mut m, "Cmd+Shift+P");
+    m.palette_search("photos");
+    let at = m.palette.found.iter().position(|i| i.hint == "Folder").unwrap();
+    m.palette_choose(at);
+    follow(&mut m);
+    assert_eq!(listed(&m), "a b c d e");
+}
+
+#[test]
+fn a_menu_begins_the_next_mask() {
+    let mut m = model();
+    m.open_mask_menu([0.0, 0.0]);
+    let kinds = m.menu.as_ref().unwrap().lines.iter();
+    assert_eq!(kinds.filter(|l| matches!(l.act, Some(Act::Run(_)))).count(), 11);
+    choose(&mut m, "New linear gradient");
+    assert!(matches!(m.tool, Tool::Mask(_)));
+}
+
+#[test]
+fn filters_only_show_in_the_grid() {
+    let mut m = model();
+    m.filter_bar = true;
+    press(&mut m, "Cmd+F");
+    assert_eq!(m.screen, Screen::Grid);
+    assert!(m.wants_search);
+    m.change_filter(|f| f.stars = 1);
+    follow(&mut m);
+    assert_eq!(m.place_text(), "0 of 5 photos");
+    m.change_filter(|f| *f = Filter { flags: [Flag::None].into(), ..Filter::default() });
+    follow(&mut m);
+    assert_eq!(m.place_text(), "5 photos");
+    m.show_screen(Screen::Develop);
+    assert_eq!(m.place_text(), "1 of 5, filtered");
+}
+
+#[test]
+fn a_workflow_can_collect_and_export_in_two_ways() {
+    let mut m = grid();
+    let best = collection(&mut m, "Best");
+    m.export.folder = Some("/out".into());
+    let exports: Vec<String> = m.exports.presets.iter().map(|p| p.name.clone()).collect();
+    let steps = vec![
+        Step::Collect { id: best, name: "Best".into() },
+        Step::Export(exports[0].clone()),
+        Step::Export(exports[1].clone()),
+    ];
+    let flow = |name: &str, steps| crate::model::workflows::Workflow {
+        name: name.into(),
+        steps,
+        only_unedited: false,
+    };
+    m.workflows.workflows = vec![flow("Share", steps)];
+    m.selection = [0, 1].into();
+    m.run_workflow(0);
+    let runs = m.actions.iter().filter_map(|a| match a {
+        Action::Run(run) => Some(run.exports.len()),
+        _ => None,
+    });
+    assert_eq!(runs.collect::<Vec<_>>(), [2]);
+    assert!(m.library.is_in(best, m.photos[0]) && m.library.is_in(best, m.photos[1]));
+
+    // A collection that is gone says so, and nothing happens.
+    m.actions.clear();
+    m.remove_collection(best);
+    m.run_workflow(0);
+    assert!(matches!(&m.actions[..], [.., Action::Warn(why)] if why.contains("Best")));
+}

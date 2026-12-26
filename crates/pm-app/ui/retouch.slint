@@ -45,6 +45,8 @@ export global Retouch {
     callback delete-mask(int);
     callback duplicate-mask;
     callback reset-mask;
+    // Asks what kind of mask to begin, at this place in the window.
+    callback new-mask(length, length);
     // A shape, and how it joins the mask.
     callback join-shape(int, int);
     callback choose-part(int);
@@ -121,7 +123,7 @@ component Sign inherits Rectangle {
     callback clicked;
     width: 18px;
     height: 18px;
-    border-radius: 3px;
+    border-radius: Theme.small-corner;
     background: root.enabled && touch.has-hover ? Theme.strong : transparent;
     accessible-role: button;
     accessible-label: root.how == 0 ? "Added" : root.how == 1 ? "Subtracted" : "Intersected";
@@ -148,7 +150,7 @@ component RowButton inherits Rectangle {
     out property <bool> hovered: touch.has-hover;
     width: label.preferred-width + 12px;
     height: 20px;
-    border-radius: 3px;
+    border-radius: Theme.small-corner;
     background: touch.has-hover ? Theme.strong : transparent;
     accessible-role: button;
     accessible-label: root.text;
@@ -168,16 +170,21 @@ component MaskList inherits VerticalLayout {
         private property <bool> selected: index == Retouch.mask;
         Rectangle {
             height: 30px;
-            background: selected ? Theme.chosen : touch.has-hover || remove.hovered ? Theme.hover : transparent;
             accessible-role: list-item;
             accessible-label: mask.name;
+            Rectangle {
+                x: 8px;
+                width: parent.width - 16px;
+                border-radius: Theme.corner;
+                background: selected ? Theme.chosen : touch.has-hover || remove.hovered ? Theme.hover : transparent;
+            }
             touch := TouchArea {
                 clicked => { Retouch.choose-mask(index); }
                 double-clicked => { root.renaming = index; }
             }
             Reach { used => { Retouch.choose-mask(index); } }
             Eye {
-                x: 8px;
+                x: 10px;
                 on: mask.on;
                 name: mask.name;
                 clicked => { Retouch.toggle-mask(index); }
@@ -196,7 +203,7 @@ component MaskList inherits VerticalLayout {
                 font-size: Theme.small;
             }
             remove := TextButton {
-                x: parent.width - self.width - 8px;
+                x: parent.width - self.width - 11px;
                 visible: root.renaming != index && (touch.has-hover || self.hovered || Keys.walking);
                 icon: Icons.trash;
                 name: "Delete";
@@ -223,20 +230,25 @@ component MaskList inherits VerticalLayout {
             padding-bottom: 6px;
             for part[at] in Retouch.parts: Rectangle {
                 height: 26px;
-                background: at == Retouch.part ? Theme.hover : transparent;
                 accessible-role: list-item;
                 accessible-label: part.label;
+                Rectangle {
+                    x: 30px;
+                    width: parent.width - 38px;
+                    border-radius: Theme.corner;
+                    background: at == Retouch.part ? Theme.hover : transparent;
+                }
                 over := TouchArea { clicked => { Retouch.choose-part(at); } }
                 Reach { used => { Retouch.choose-part(at); } }
                 Sign {
-                    x: 32px;
+                    x: 34px;
                     how: part.how;
                     enabled: at > 0;
                     clicked => { Retouch.turn-part(at); }
                 }
                 Text {
-                    x: 56px;
-                    width: parent.width - 170px;
+                    x: 58px;
+                    width: parent.width - 172px;
                     text: part.label;
                     overflow: elide;
                     color: at == Retouch.part ? Theme.bright : Theme.text;
@@ -249,7 +261,7 @@ component MaskList inherits VerticalLayout {
                     clicked => { Retouch.invert-part(at); }
                 }
                 drop := TextButton {
-                    x: parent.width - self.width - 8px;
+                    x: parent.width - self.width - 11px;
                     visible: over.has-hover || self.hovered || invert.hovered || Keys.walking;
                     icon: Icons.trash;
                     name: "Delete";
@@ -259,8 +271,8 @@ component MaskList inherits VerticalLayout {
                 }
             }
             HorizontalLayout {
-                padding-left: 32px;
-                padding-right: 14px;
+                padding-left: 30px;
+                padding-right: 8px;
                 padding-top: 4px;
                 spacing: 4px;
                 for way[how] in ["Add", "Subtract", "Intersect"]: Choice {
@@ -268,9 +280,10 @@ component MaskList inherits VerticalLayout {
                     min-width: 70px;
                     preferred-width: 70px;
                     height: 24px;
-                    model: ["Brush", "Linear", "Radial", "Luminance", "Colour", "Subject", "Background", "Sky", "People", "Object", "Depth"];
+                    model: ["Brush", "Linear gradient", "Radial gradient", "Light range", "Colour range", "Subject", "Background", "Sky", "People", "Object", "Depth range"];
                     current: -1;
                     otherwise: way;
+                    list-width: 140px;
                     chosen(kind) => { Retouch.join-shape(kind, how); }
                 }
             }
@@ -300,8 +313,8 @@ component NewMask inherits Rectangle {
         colour: root.active ? Theme.accent : touch.has-hover ? Theme.bright : Theme.quiet;
     }
     Text {
-        x: 27px;
-        width: parent.width - 29px;
+        x: 25px;
+        width: parent.width - 26px;
         text: root.text;
         font-size: Theme.small;
         overflow: elide;
@@ -312,37 +325,53 @@ component NewMask inherits Rectangle {
 }
 
 component NewMasks inherits HorizontalLayout {
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: 8px;
+    padding-right: 8px;
     padding-bottom: 4px;
     spacing: 4px;
 }
 
 export component MaskPanel inherits VerticalLayout {
+    private property <bool> any: Retouch.masks.length > 0;
     alignment: start;
-    PanelTitle { text: "Find in the photo"; }
-    NewMasks {
+    // All kinds are here to begin with. Later the masks need the room.
+    if root.any: Rectangle {
+        height: 38px;
+        PanelTitle { text: "Masks"; y: 4px; }
+        more := TextButton {
+            x: parent.width - self.width - 8px;
+            icon: Icons.plus;
+            arrow: Icons.down;
+            text: "New mask";
+            compact: true;
+            active: true;
+            clicked => {
+                Retouch.new-mask(more.absolute-position.x, more.absolute-position.y + more.height + 4px);
+            }
+        }
+    }
+    if !root.any: PanelTitle { text: "Find in the photo"; }
+    if !root.any: NewMasks {
         NewMask { text: "Subject"; icon: Icons.subject; command: "SubjectMask"; }
         NewMask { text: "Sky"; icon: Icons.sky; command: "SkyMask"; }
         NewMask { text: "People"; icon: Icons.people; command: "PeopleMask"; }
     }
-    NewMasks {
-        NewMask { text: "Backdrop"; icon: Icons.background; command: "BackgroundMask"; }
+    if !root.any: NewMasks {
+        NewMask { text: "Background"; icon: Icons.background; command: "BackgroundMask"; }
         NewMask { text: "Object"; icon: Icons.target; active: Retouch.making == 9; command: "ObjectMask"; }
         NewMask { text: "Depth"; icon: Icons.blur; command: "DepthMask"; }
     }
-    PanelTitle { text: "Draw or pick"; }
-    NewMasks {
+    if !root.any: PanelTitle { text: "Draw or pick"; }
+    if !root.any: NewMasks {
         NewMask { text: "Brush"; icon: Icons.brush; active: Retouch.making == 0; command: "BrushMask"; }
         NewMask { text: "Linear"; icon: Icons.linear; active: Retouch.making == 1; command: "LinearMask"; }
         NewMask { text: "Radial"; icon: Icons.radial; active: Retouch.making == 2; command: "RadialMask"; }
     }
-    NewMasks {
+    if !root.any: NewMasks {
         NewMask { text: "Light"; icon: Icons.light; active: Retouch.making == 3; command: "LuminanceMask"; }
         NewMask { text: "Colour"; icon: Icons.picker; active: Retouch.making == 4; command: "ColourMask"; }
         Rectangle { horizontal-stretch: 1; preferred-width: 40px; min-width: 40px; }
     }
-    if Retouch.masks.length > 0: PanelTitle { text: "Masks"; }
     if Retouch.finding != "": Hint { text: Retouch.finding + "…"; }
     if Retouch.hint != "" && Retouch.finding == "": Hint { text: Retouch.hint; }
     MaskList { }
@@ -366,7 +395,7 @@ export component MaskPanel inherits VerticalLayout {
         }
     }
     if Retouch.picks: HorizontalLayout {
-        padding-left: 14px;
+        padding-left: 8px;
         padding-right: 14px;
         padding-top: 4px;
         padding-bottom: 4px;
@@ -375,7 +404,7 @@ export component MaskPanel inherits VerticalLayout {
         for sample[at] in Retouch.samples: Rectangle {
             width: 24px;
             height: 24px;
-            border-radius: 4px;
+            border-radius: Theme.small-corner;
             border-width: 1px;
             border-color: Theme.edge;
             background: sample;
@@ -436,7 +465,6 @@ export component MaskPanel inherits VerticalLayout {
 
 export component HealPanel inherits VerticalLayout {
     alignment: start;
-    padding-top: 4px;
     Tabs {
         names: ["Heal", "Clone", "Remove", "Red eye"];
         current: Retouch.kind;

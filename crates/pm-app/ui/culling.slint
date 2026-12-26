@@ -41,7 +41,8 @@ export global Culling {
 component Count inherits Text {
     in property <int> count;
     width: 44px;
-    text: count == 0 ? "none" : count;
+    // Nobody can tell before looking at the photos.
+    text: count > 0 ? count : Culling.unseen != "" ? "–" : "none";
     color: count == 0 ? Theme.quiet : Theme.bright;
     horizontal-alignment: right;
     vertical-alignment: center;
@@ -131,6 +132,7 @@ export component CullingDialog inherits Sheet {
                 text: Culling.group-count == 0 ? "Stack similar shots"
                     : Culling.group-count == 1 ? "Make 1 stack of similar shots"
                     : "Make " + Culling.group-count + " stacks of similar shots";
+                active: true;
                 enabled: Culling.group-count > 0;
                 clicked => { Culling.stack(); }
             }

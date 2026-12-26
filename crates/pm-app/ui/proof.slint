@@ -38,18 +38,18 @@ component ForExport inherits TextButton {
 export component ProofBar inherits Rectangle {
     // In a small window it takes two rows.
     property <bool> narrow: self.width < (Proofing.has-intent ? 810px : 580px);
-    out property <length> needed: narrow ? 66px : 36px;
+    out property <length> needed: narrow ? 72px : 40px;
     background: Theme.panel;
     clip: true;
     // With a width of their own, the rows cannot push the panels aside.
     HorizontalLayout {
         y: 0px;
         width: root.width;
-        height: 36px;
-        padding-left: 14px;
+        height: 40px;
+        padding-left: root.narrow ? 8px : 14px;
         padding-right: 8px;
-        padding-top: 5px;
-        padding-bottom: 5px;
+        padding-top: 6px;
+        padding-bottom: 6px;
         spacing: 12px;
         if !root.narrow: Text {
             text: "Soft proof";
@@ -76,7 +76,7 @@ export component ProofBar inherits Rectangle {
         TextButton { text: "Done"; active: true; clicked => { Proofing.close(); } }
     }
     if root.narrow: HorizontalLayout {
-        y: 34px;
+        y: 38px;
         width: root.width;
         height: 28px;
         padding-left: 14px;
@@ -85,4 +85,5 @@ export component ProofBar inherits Rectangle {
         Rectangle { horizontal-stretch: 1; }
         ForExport { }
     }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 }
