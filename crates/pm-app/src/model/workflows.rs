@@ -229,6 +229,22 @@ impl Step {
         }
     }
 
+    /// Whether every photo has to be looked at for it. Nobody wants to wait for that
+    /// with photos that are rejected.
+    fn takes_time(&self) -> bool {
+        matches!(
+            self,
+            Self::AutoTone
+                | Self::MatchLight
+                | Self::Straighten
+                | Self::Denoise(_)
+                | Self::LiftSubject(_)
+                | Self::DeepenSky(_)
+                | Self::SoftenBackground(_)
+                | Self::Export(_)
+        )
+    }
+
     /// Whether it goes into the notes about a photo, and not into its settings.
     fn marks(&self) -> bool {
         matches!(
@@ -341,7 +357,9 @@ impl Deed {
             }
             (Self::Mask(mask), _) => {
                 match new.masks.iter_mut().find(|m| m.name == mask.name) {
-                    Some(old) => *old = (**mask).clone(),
+                    // One that somebody has worked on since is theirs, and stays.
+                    Some(old) if old.adjust == mask.adjust => old.amount = mask.amount,
+                    Some(_) => {}
                     None => new.masks.push((**mask).clone()),
                 }
                 new = new.sanitised();
@@ -393,8 +411,30 @@ pub struct Run {
     pub seals: Vec<Step>,
     /// The stars, flags and labels that the photos had at the start.
     pub found: Arc<HashMap<PhotoId, (u8, Flag, Label)>>,
-    /// How many of the selected photos it leaves alone.
-    pub spared: usize,
+    pub spared: Spared,
+    /// What was asked for, to do it once more if it goes wrong.
+    pub wish: Wish,
+}
+
+/// How many of the photos were left alone, and why.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spared {
+    pub rejected: usize,
+    pub edited: usize,
+}
+
+impl Spared {
+    /// What to add about them to a message.
+    pub fn text(self) -> String {
+        match (self.rejected, self.edited) {
+            (0, 0) => String::new(),
+            (rejected, 0) => format!(", {rejected} rejected left out"),
+            (0, edited) => format!(", {edited} left alone as they were edited already"),
+            (rejected, edited) => {
+                format!(", {rejected} rejected and {edited} already edited left out")
+            }
+        }
+    }
 }
 
 impl Run {
@@ -452,13 +492,14 @@ impl Default for WorkflowList {
                 flow("First look", true, &[Step::AutoTone, Step::Straighten]),
                 flow(
                     "Night and high ISO",
-                    false,
+                    true,
                     &[Step::AutoTone, Step::Denoise(Noise::default())],
                 ),
+                // Comes after everything else, so it leaves the light as it is.
                 flow(
                     "Portrait finish",
                     false,
-                    &[Step::AutoTone, Step::LiftSubject(100.0), Step::SoftenBackground(100.0)],
+                    &[Step::LiftSubject(100.0), Step::SoftenBackground(100.0)],
                 ),
                 flow(
                     "Ready to share",
@@ -509,6 +550,8 @@ pub struct WorkflowForm {
     /// The one that is being changed, or a new one.
     pub at: Option<usize>,
     pub workflow: Workflow,
+    /// What it was like when the form was opened.
+    pub was: Workflow,
     /// Goes up when the name has to be filled in.
     pub round: u64,
 }
@@ -522,7 +565,7 @@ pub enum Last {
 }
 
 /// What somebody wants to be done to photos.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wish {
     pub name: String,
     pub steps: Vec<Step>,
@@ -532,18 +575,33 @@ pub struct Wish {
     pub skip_rejected: bool,
     /// These photos, instead of those that are selected.
     pub photos: Option<Vec<PhotoId>>,
+    /// The one whose light the others are to have, if it is not the one on screen.
+    pub reference: Option<PhotoId>,
 }
 
 impl Wish {
     fn of(step: Step) -> Self {
         Self {
             name: step.kind().label().into(),
-            steps: vec![step],
             prepare: true,
             only_unedited: false,
-            skip_rejected: false,
+            skip_rejected: step.takes_time(),
             photos: None,
+            reference: None,
+            steps: vec![step],
         }
+    }
+
+    /// The same without what has been done to the photos themselves.
+    pub fn only_files(mut self) -> Self {
+        let is_export = |s: &Step| s.kind() == StepKind::Export;
+        let last = self.steps.iter().rposition(is_export).unwrap_or(0);
+        let mut at = 0;
+        self.steps.retain(|step| {
+            at += 1;
+            is_export(step) || (at > last && step.marks())
+        });
+        self
     }
 
     fn of_workflow(flow: Workflow, photos: Option<Vec<PhotoId>>) -> Self {
@@ -554,6 +612,7 @@ impl Wish {
             only_unedited: flow.only_unedited,
             skip_rejected: flow.skip_rejected,
             photos,
+            reference: None,
         }
     }
 }
@@ -592,18 +651,22 @@ impl Model {
         // The one on screen gives the light, unless nothing else is selected.
         let matches = wish.steps.contains(&Step::MatchLight);
         let current = self.current().filter(|id| photos.contains(id));
-        let reference = current.or(photos.first().copied()).filter(|_| matches);
-        if matches && photos.len() < 2 {
+        let reference = wish.reference.or(current).or(photos.first().copied());
+        let reference = reference.filter(|_| matches);
+        if matches && photos.len() < 2 && wish.reference.is_none() {
             return self.say(
                 "Select several photos in the library. They become as bright as the current one.",
             );
         }
         let asked = photos.len();
+        let mut spared = Spared::default();
         if wish.skip_rejected {
             photos = self.without_rejected(photos);
+            spared.rejected = asked - photos.len();
         }
         if wish.only_unedited {
             photos.retain(|id| !self.is_edited(*id));
+            spared.edited = asked - spared.rejected - photos.len();
             if photos.is_empty() {
                 let name = &wish.name;
                 return self.say(match asked {
@@ -616,7 +679,6 @@ impl Model {
             Ok(ready) => ready,
             Err(problem) => return self.actions.push(Action::Warn(problem)),
         };
-        let spared = asked - photos.len();
         // What comes after the exports says that they are done.
         let last = wish.steps.iter().rposition(|s| s.kind() == StepKind::Export);
         let (before, after) = wish.steps.split_at(last.unwrap_or(wish.steps.len()));
@@ -626,7 +688,8 @@ impl Model {
         if let ([Deed::MatchLight], [], Some(id)) = (&deeds[..], &marks[..], reference) {
             photos.retain(|p| *p != id);
         }
-        self.last_action = Some(Last::Steps(Wish { photos: None, ..wish.clone() }));
+        let again = Wish { photos: None, reference: None, ..wish.clone() };
+        self.last_action = Some(Last::Steps(again.clone()));
         let kind = match &wish.steps[..] {
             [only] => Some(only.kind()),
             _ => None,
@@ -644,6 +707,7 @@ impl Model {
             seals,
             found: Arc::default(),
             spared,
+            wish: again,
         };
         if !run.exports.is_empty() {
             // Where to is asked before anything is done.
@@ -669,7 +733,7 @@ impl Model {
             if let Some(step) = self.take_notes(&run.name, &run.marks, &run.photos) {
                 self.log.add(Done::Library(step));
                 if run.exports.is_empty() {
-                    let text = done_text(&run.name, run.photos.len()) + &spared_text(run.spared);
+                    let text = done_text(&run.name, run.photos.len()) + &run.spared.text();
                     self.offer_undo(text);
                 }
             }
@@ -730,7 +794,7 @@ impl Model {
         self.work_through(40);
         // In Develop everyone can see it.
         if run.photos.len() > 1 || self.screen != Screen::Develop {
-            let text = done_text(&run.name, run.photos.len()) + &spared_text(run.spared);
+            let text = done_text(&run.name, run.photos.len()) + &run.spared.text();
             let offer = Some(Offer::UndoBatch(run.batch));
             self.actions.push(Action::Say { text, offer });
         }
@@ -957,11 +1021,6 @@ pub fn done_text(name: &str, count: usize) -> String {
     }
 }
 
-/// What to add to that about photos that were left alone.
-pub fn spared_text(count: usize) -> String {
-    if count > 0 { format!(", {count} left alone") } else { String::new() }
-}
-
 // Rejected photos, which hardly anyone wants to spend an hour on.
 impl Model {
     /// How many of these are rejected. None if all of them are, as they are clearly
@@ -972,7 +1031,7 @@ impl Model {
         Some(photos.iter().filter(is_rejected).count()).filter(|n| *n < photos.len()).unwrap_or(0)
     }
 
-    fn without_rejected(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
+    pub(super) fn without_rejected(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
         if self.rejected_among(&photos) > 0 {
             photos.retain(|id| self.library.photo(*id).is_some_and(|p| p.flag != Flag::Rejected));
         }
@@ -1083,6 +1142,56 @@ impl Model {
         self.carry_out(Wish::of_workflow(flow, None));
     }
 
+    /// Does something once more to the photos that it went wrong for.
+    pub fn try_again(&mut self, again: super::Again) {
+        let super::Again { wish, mut photos, mut unready } = again;
+        let is_live = |id: &PhotoId| self.library.photo(*id).is_some_and(|p| !p.removed);
+        photos.retain(is_live);
+        unready.retain(is_live);
+        if photos.is_empty() && unready.is_empty() {
+            return self.say("These photos are not in the library any more");
+        }
+        if !unready.is_empty() {
+            // Their settings are as they should be.
+            let kind = Some(wish.steps.iter().map(Step::kind).next().unwrap_or(StepKind::Denoise));
+            let run = Run {
+                name: wish.name.clone(),
+                kind: kind.filter(|_| wish.steps.len() == 1),
+                deeds: Vec::new(),
+                photos: unready,
+                reference: None,
+                prepare: true,
+                batch: 0,
+                exports: Vec::new(),
+                marks: Vec::new(),
+                seals: Vec::new(),
+                found: Arc::default(),
+                spared: Spared::default(),
+                wish: wish.clone(),
+            };
+            self.actions.push(Action::Run(Box::new(run)));
+        }
+        if !photos.is_empty() {
+            // Chosen one by one by now, so none of them are left out.
+            let photos = Some(photos);
+            self.carry_out(Wish { photos, only_unedited: false, skip_rejected: false, ..wish });
+        }
+    }
+
+    /// Whether a workflow makes files that nobody has said a folder for yet.
+    pub fn wants_folder(&self, name: &str) -> bool {
+        let flow = self.workflows.workflows.iter().find(|w| w.name == name);
+        let mut steps = flow.into_iter().flat_map(|f| &f.steps);
+        let is_open = |step: &Step| match step {
+            Step::Export(name) => {
+                let preset = self.exports.presets.iter().find(|p| p.name == *name);
+                preset.is_some_and(|p| p.options.folder.is_none())
+            }
+            _ => false,
+        };
+        self.export.folder.is_none() && steps.any(is_open)
+    }
+
     /// Runs the workflow that was chosen for an import, if it is still there.
     pub fn run_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
         let flow = self.workflows.workflows.iter().find(|w| w.name == name).cloned();
@@ -1094,12 +1203,20 @@ impl Model {
     pub fn edit_workflow(&mut self, at: Option<usize>) {
         self.finish_drag();
         let known = at.and_then(|at| self.workflows.workflows.get(at)).cloned();
-        self.workflow_form = WorkflowForm {
+        let workflow = known.clone().unwrap_or_default();
+        self.open_form(WorkflowForm {
             at: at.filter(|_| known.is_some()),
-            workflow: known.unwrap_or_default(),
-            round: self.workflow_form.round + 1,
-        };
+            was: workflow.clone(),
+            workflow,
+            round: 0,
+        });
+    }
+
+    /// Opens the form with something in it.
+    pub fn open_form(&mut self, form: WorkflowForm) {
+        self.workflow_form = WorkflowForm { round: self.workflow_form.round + 1, ..form };
         self.dialog = Some(Dialog::Workflow);
+        self.dirty = true;
     }
 
     pub(super) fn copy_workflow(&mut self, at: usize) {
@@ -1341,23 +1458,23 @@ impl Model {
         }
     }
 
-    /// Keeps the workflow in the form, and runs it if that was asked for.
     /// Why the workflow cannot be saved yet, or nothing.
     pub fn form_problem(&self) -> String {
         let form = &self.workflow_form;
         let (name, steps) = (form.workflow.name.trim(), &form.workflow.steps);
         let others = self.workflows.workflows.iter().enumerate();
         let taken = others.filter(|(i, _)| Some(*i) != form.at).any(|(_, f)| f.name == name);
-        let mut wrong = steps.iter().map(|s| self.step_options(s).problem);
-        match wrong.find(|p| !p.is_empty()) {
+        let mut wrong = steps.iter().map(|s| self.step_options(s).problem).enumerate();
+        match wrong.find(|(_, problem)| !problem.is_empty()) {
             _ if steps.is_empty() => "Add at least one step.".into(),
-            Some(problem) => problem,
+            Some((at, problem)) => format!("Step {}: {problem}", at + 1),
             None if name.is_empty() => "Give the workflow a name.".into(),
             None if taken => "Another workflow has this name.".into(),
             None => String::new(),
         }
     }
 
+    /// Keeps the workflow in the form, and runs it if that was asked for.
     pub fn save_workflow(&mut self, run: bool) {
         if !self.form_problem().is_empty() {
             return;

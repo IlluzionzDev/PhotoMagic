@@ -2,7 +2,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap,
+    CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap, More,
     PanelTitle, ProgressLine, Reach, Sheet, SheetTitle, Switch, TextButton, Touch,
 } from "controls.slint";
 
@@ -48,6 +48,9 @@ export global Flow {
     // Several are selected, but only the one on screen would change.
     in property <bool> can-widen;
     in property <bool> is-wide;
+    in property <int> selected;
+    // Settings have been copied.
+    in property <bool> can-paste;
     // The last action, to do again.
     in property <string> last;
     in property <[WorkflowRow]> workflows;
@@ -86,6 +89,7 @@ export global Flow {
     in property <string> noise-note;
     in property <bool> noise-can-start;
     in property <string> noise-button;
+    in property <string> noise-clear;
     callback set-noise-by-iso(bool);
     callback set-noise-amount(float);
     callback set-noise-from(int);
@@ -201,7 +205,7 @@ export component ActionsPanel inherits Rectangle {
                         x: 10px;
                         y: 30px;
                         width: parent.width - 20px;
-                        text: "All selected photos";
+                        text: "Edit all " + Flow.selected + " selected";
                         tip: Commands.tip("AutoSync", Commands.version);
                         on: Flow.is-wide;
                         toggled => { Commands.run("AutoSync"); }
@@ -219,7 +223,7 @@ export component ActionsPanel inherits Rectangle {
             }
             TileRow {
                 Tile { text: "Copy…"; icon: Icons.copy; command: "CopySettings"; enabled: root.any; }
-                Tile { text: "Paste"; icon: Icons.paste; command: "PasteSettings"; enabled: root.any; }
+                Tile { text: "Paste"; icon: Icons.paste; command: "PasteSettings"; enabled: root.any && Flow.can-paste; }
             }
             PanelTitle { text: "Smart"; }
             TileRow {
@@ -360,7 +364,12 @@ export component SelectionBar inherits Rectangle {
         CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto"; command: "AutoTone"; }
         CommandButton { icon: root.wide ? Icons.noise : ""; text: "Denoise"; command: "RemoveNoise"; }
         if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match"; command: "MatchLight"; }
-        if !root.tiny: CommandButton { icon: root.wide ? Icons.paste : ""; text: "Paste"; command: "PasteSettings"; }
+        if !root.tiny: CommandButton {
+            icon: root.wide ? Icons.paste : "";
+            text: "Paste";
+            enabled: Flow.can-paste;
+            command: "PasteSettings";
+        }
         if root.narrow: TextButton {
             text: "More";
             arrow: Icons.up;
@@ -576,7 +585,7 @@ export component NoiseDialog inherits Sheet {
         HorizontalLayout {
             spacing: 6px;
             DialogButton {
-                text: "Remove denoise";
+                text: Flow.noise-clear;
                 active: true;
                 tip: "Sets it back to 0 for these photos";
                 clicked => { Flow.clear-noise(); }
@@ -600,6 +609,8 @@ component StepLine inherits Rectangle {
     private property <bool> hovered: over.has-hover || up.hovered || down.hovered || drop.hovered || Keys.tabbing;
     height: 44px;
     border-radius: Theme.corner;
+    border-width: root.step.problem == "" ? 0px : 1px;
+    border-color: Theme.problem;
     background: Theme.hover;
     over := TouchArea { }
     Text { x: 10px; width: 14px; text: root.index + 1; color: Theme.faint; font-size: Theme.small; horizontal-alignment: center; }
@@ -690,21 +701,40 @@ export component WorkflowDialog inherits Sheet {
                     focus-at-start: true;
                     edited(text) => { Flow.type-name(text); }
                 }
-                ScrollView {
+                list := Rectangle {
                     vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 6px;
-                        if Flow.steps.length == 0: Rectangle {
-                            height: 90px;
-                            border-radius: Theme.corner;
-                            border-width: 1px;
-                            border-color: Theme.edge;
-                            Text { text: "Choose the first step on the right."; color: Theme.quiet; }
+                    // The bar for scrolling has a place of its own, once it is there.
+                    private property <bool> long: Flow.steps.length * 50px > self.height;
+                    // A step that has just been added is shown.
+                    private property <int> count: Flow.steps.length;
+                    private property <int> before: Flow.steps.length;
+                    init => { self.before = self.count; }
+                    changed count => {
+                        if (self.count == self.before + 1) {
+                            steps.content-y = min(0px, steps.height - self.count * 50px);
                         }
-                        for step[index] in Flow.steps: StepLine { step: step; index: index; count: Flow.steps.length; }
+                        self.before = self.count;
                     }
+                    steps := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, Flow.steps.length * 50px);
+                        VerticalLayout {
+                            alignment: start;
+                            padding-right: list.long ? 12px : 0px;
+                            spacing: 6px;
+                            if Flow.steps.length == 0: Rectangle {
+                                height: 90px;
+                                border-radius: Theme.corner;
+                                border-width: 1px;
+                                border-color: Theme.edge;
+                                Text { text: "Choose the first step on the right."; color: Theme.quiet; }
+                            }
+                            for step[index] in Flow.steps: StepLine { step: step; index: index; count: Flow.steps.length; }
+                        }
+                    }
+                    More { there: steps.content-height + steps.content-y > steps.height + 6px; }
                 }
                 VerticalLayout {
                     spacing: 6px;
@@ -724,24 +754,29 @@ export component WorkflowDialog inherits Sheet {
             VerticalLayout {
                 width: 178px;
                 PanelTitle { text: "Add a step"; }
-                ScrollView {
+                Rectangle {
                     vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    VerticalLayout {
-                        alignment: start;
-                        for kind[index] in Flow.kinds: Rectangle {
-                            height: 27px;
-                            border-radius: Theme.corner;
-                            background: over.has-hover ? Theme.chosen : transparent;
-                            accessible-role: button;
-                            accessible-label: "Add " + kind.name;
-                            accessible-action-default => { Flow.add-step(index); }
-                            Icon { x: 12px; path: kind.icon; size: 15px; colour: over.has-hover ? Theme.bright : Theme.quiet; }
-                            Text { x: 36px; text: kind.name; color: over.has-hover ? Theme.bright : Theme.text; }
-                            over := TouchArea { clicked => { Flow.add-step(index); } }
-                            Reach { in-dialog: true; used => { Flow.add-step(index); } }
+                    kinds := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            alignment: start;
+                            for kind[index] in Flow.kinds: Rectangle {
+                                height: 27px;
+                                border-radius: Theme.corner;
+                                background: over.has-hover ? Theme.chosen : transparent;
+                                accessible-role: button;
+                                accessible-label: "Add " + kind.name;
+                                accessible-action-default => { Flow.add-step(index); }
+                                Icon { x: 12px; path: kind.icon; size: 15px; colour: over.has-hover ? Theme.bright : Theme.quiet; }
+                                Text { x: 36px; text: kind.name; color: over.has-hover ? Theme.bright : Theme.text; }
+                                over := TouchArea { clicked => { Flow.add-step(index); } }
+                                Reach { in-dialog: true; used => { Flow.add-step(index); } }
+                            }
                         }
                     }
+                    More { there: kinds.content-height + kinds.content-y > kinds.height + 6px; }
                 }
             }
         }

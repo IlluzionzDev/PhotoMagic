@@ -1,7 +1,7 @@
 //! Bulk edits and workflows on real photos: what they do, that everything else goes
 //! on in the meantime, and that one press takes them back.
 
-use pm_catalog::Label;
+use pm_catalog::{Flag, Label};
 use pm_edit::UprightMode;
 use pm_engine::Develop;
 
@@ -58,9 +58,19 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::Library)?;
     ensure!(app.model.borrow().photos.len() >= 60, "this needs more photos");
     ensure!(edited(app) == 0, "some photos are edited already");
+    {
+        // Rejected ones would be left out.
+        let mut model = app.model.borrow_mut();
+        let photos = model.photos.clone();
+        model.library.step("flags", |library| {
+            library.change_all(&photos, |photo| photo.flag = Flag::None);
+        });
+    }
+    settle(app)?;
     tones(app)?;
     matching(app)?;
     pausing(app)?;
+    cut_short(app)?;
     alongside(app)?;
     flow(app, folder)?;
     noise(app, folder)
@@ -168,6 +178,40 @@ fn pausing(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Quitting in the middle of something, and going on with it the next time.
+fn cut_short(app: &mut App) -> Result<()> {
+    select(app, 0..50)?;
+    command(app, Command::AutoTone)?;
+    wait_until(app, "the first few photos", |app| edited(app) >= 4)?;
+    let left = app.left_over().iter().map(crate::model::Again::count).sum::<usize>();
+    ensure!((1..50).contains(&left), "{left} of 50 photos would be left");
+    app.keep_left_over();
+    let id = jobs(app).into_iter().find(|j| j.can_stop).context("it is not listed")?.id;
+    app.ui.global::<ui::Flow>().invoke_stop(id);
+    app.act()?;
+    settle(app)?;
+    let before = edited(app);
+
+    app.offer_left_over();
+    settle(app)?;
+    let status = app.ui.get_status();
+    let wanted = format!("Cut short last time: Auto tone, {left} photos left");
+    ensure!(status == wanted.as_str(), "the message is “{status}”");
+    let row = jobs(app).into_iter().find(|j| j.offer == "Go on").context("no way to go on")?;
+    app.ui.global::<ui::Flow>().invoke_take_offer(row.id);
+    app.act()?;
+    let time = finish(app, "the rest")?;
+    ensure!(edited(app) == 50, "{} of 50 photos were changed in all", edited(app));
+    ensure!(app.left_over().is_empty(), "it would be offered once more");
+    println!("cut short: {before} photos before quitting, the rest in {:.1} s", time.as_secs_f64());
+    command(app, Command::Undo)?;
+    command(app, Command::Undo)?;
+    settle(app)?;
+    ensure!(edited(app) == 0, "{} photos are still edited", edited(app));
+    app.keep_left_over();
+    Ok(())
+}
+
 /// Editing one photo by hand while all are changed.
 fn alongside(app: &mut App) -> Result<()> {
     const LAST: usize = 23;
@@ -207,10 +251,12 @@ fn alongside(app: &mut App) -> Result<()> {
     ensure!(now.contrast == contrast, "what was done by hand was overwritten");
     ensure!(edited(app) > LAST - 2, "only {} photos were changed", edited(app));
     command(app, Command::Library)?;
-    // Both the batch and the contrast.
-    command(app, Command::Undo)?;
-    command(app, Command::Undo)?;
-    ensure!(edited(app) == 0, "undoing twice left {} photos", edited(app));
+    // What was done last is taken back first: this photo's part of the batch, which
+    // came after the contrast, then the contrast, and then the batch for all others.
+    for _ in 0..3 {
+        command(app, Command::Undo)?;
+    }
+    ensure!(edited(app) == 0, "undoing all of it left {} photos", edited(app));
     Ok(())
 }
 

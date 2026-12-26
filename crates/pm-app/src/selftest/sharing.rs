@@ -110,6 +110,8 @@ fn exports(app: &mut App, folder: &Path) -> Result<()> {
     {
         let mut model = app.model.borrow_mut();
         model.selection = [0, 3, 4, 5].into();
+        // Some of them were rejected further up.
+        model.skip_rejected = false;
         model.export.folder = Some(out.clone());
         let clean = Settings { denoise: 50.0, ..Settings::default() };
         let patch = Patch::copy(&clean, &[Group::Noise]);

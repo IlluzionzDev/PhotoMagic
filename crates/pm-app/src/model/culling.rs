@@ -8,7 +8,7 @@ use pm_catalog::{FileId, Flag, Looked, PhotoId};
 use serde::{Deserialize, Serialize};
 
 use super::ai::Then;
-use super::{Action, Dialog, ExportScope, Model, Screen};
+use super::{Action, Dialog, ExportScope, Model};
 
 /// How much two photos have to look alike: loosely, normally or strictly.
 pub const ALIKE: [f32; 3] = [0.75, 0.85, 0.93];
@@ -232,23 +232,11 @@ impl Model {
     pub fn select_found(&mut self) {
         let chosen = std::mem::take(&mut self.cull_form.found.chosen);
         self.close_dialog();
-        self.show_screen(Screen::Grid);
-        self.refresh();
-        let places: std::collections::BTreeSet<usize> = {
-            let wanted: std::collections::HashSet<_> = chosen.iter().collect();
-            let shown = self.photos.iter().enumerate();
-            shown.filter(|(_, id)| wanted.contains(id)).map(|(i, _)| i).collect()
-        };
-        let Some(first) = places.first().copied() else {
-            return self.say("None of these photos are on show right now");
-        };
-        self.selection = places;
-        self.actions.push(Action::Show(first));
-        self.dirty = true;
-        self.say(match self.selection.len() {
-            1 => "1 photo is selected. X rejects it".to_owned(),
-            n => format!("{n} photos are selected. X rejects them"),
-        });
+        match self.select_photos(&chosen) {
+            0 => {}
+            1 => self.say("1 photo is selected. X rejects it"),
+            n => self.say(format!("{n} photos are selected. X rejects them")),
+        }
     }
 
     pub fn stack_found(&mut self) {

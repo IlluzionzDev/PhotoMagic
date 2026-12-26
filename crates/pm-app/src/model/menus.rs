@@ -39,6 +39,8 @@ pub enum Act {
     MoveWorkflow(usize, bool),
     RemoveWorkflow(usize),
     UsePreset(String),
+    /// A memory card, or any folder.
+    ImportFrom(Option<PathBuf>),
     /// Shows only photos with or without edits, or all of them again.
     Edited(Option<bool>),
     /// Shows only photos with something wrong, as in `look_for_flaws`.
@@ -295,6 +297,20 @@ impl Model {
         self.menu = Some(menu);
     }
 
+    /// Where to import from. Each card goes by the name of its disk.
+    pub fn open_card_menu(&mut self, cards: Vec<PathBuf>, at: [f32; 2]) {
+        let mut menu = Menu::new(at);
+        for card in cards {
+            let name = crate::folders::name(card.parent().unwrap_or(&card));
+            let on = self.import.plan.from.as_ref() == Some(&card);
+            menu.add(name, Act::ImportFrom(Some(card))).on = on;
+        }
+        menu.rule();
+        menu.add("Another folder…", Act::ImportFrom(None));
+        self.menu = Some(menu);
+        self.dirty = true;
+    }
+
     /// Presets for the selected photos: the favourites, or a few to begin with.
     pub fn open_preset_list(&mut self, at: [f32; 2]) {
         const MOST: usize = 12;
@@ -368,21 +384,28 @@ impl Model {
     pub fn open_mask_menu(&mut self, at: [f32; 2]) {
         use Command as C;
         let mut menu = Menu::new(at);
+        // Named like the buttons that are there without any masks.
         let found = [
-            C::SubjectMask,
-            C::SkyMask,
-            C::PeopleMask,
-            C::BackgroundMask,
-            C::ObjectMask,
-            C::DepthMask,
+            (C::SubjectMask, "Subject"),
+            (C::SkyMask, "Sky"),
+            (C::PeopleMask, "People"),
+            (C::BackgroundMask, "Background"),
+            (C::ObjectMask, "Object"),
+            (C::DepthMask, "Depth"),
         ];
-        let drawn = [C::BrushMask, C::LinearMask, C::RadialMask, C::LuminanceMask, C::ColourMask];
-        for command in found {
-            menu.command(command, true);
+        let drawn = [
+            (C::BrushMask, "Brush"),
+            (C::LinearMask, "Linear gradient"),
+            (C::RadialMask, "Radial gradient"),
+            (C::LuminanceMask, "Light range"),
+            (C::ColourMask, "Colour range"),
+        ];
+        for (command, name) in found {
+            menu.add(name, Act::Run(command));
         }
         menu.rule();
-        for command in drawn {
-            menu.command(command, true);
+        for (command, name) in drawn {
+            menu.add(name, Act::Run(command));
         }
         self.menu = Some(menu);
         self.dirty = true;
@@ -467,6 +490,10 @@ impl Model {
             Act::MoveWorkflow(at, up) => self.move_workflow(at, up),
             Act::RemoveWorkflow(at) => self.remove_workflow(at),
             Act::UsePreset(id) => self.apply_preset(&id),
+            Act::ImportFrom(Some(folder)) => self.look_in(folder),
+            Act::ImportFrom(None) => {
+                self.actions.push(Action::ChooseImportFolder(super::ImportFolder::From));
+            }
             Act::Edited(edited) => self.change_filter(|f| f.edited = edited),
             Act::Flaws(which) => self.look_for_flaws(which),
         }

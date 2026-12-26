@@ -18,7 +18,7 @@ use super::{App, Message};
 use crate::crash;
 use crate::flow::{Picture, State, Task, count, time_left};
 use crate::model::{
-    Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind, spared_text,
+    Again, Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind, Wish,
 };
 
 /// Photos whose settings are worked out at the same time. Reading a file and
@@ -44,7 +44,8 @@ struct Job {
     run: Arc<Run>,
     began: Instant,
     to_edit: VecDeque<PhotoId>,
-    editing: usize,
+    /// Those that are being looked at.
+    editing: Vec<PhotoId>,
     edited: usize,
     /// How bright the photo is that the others are to match.
     light: Option<f32>,
@@ -52,12 +53,18 @@ struct Job {
     gathers: bool,
     to_prepare: VecDeque<PhotoId>,
     preparing: Option<f32>,
+    /// The photo that a model is at.
+    helped: Option<PhotoId>,
     prepared: usize,
+    /// Those of them that it went well for.
+    ready: usize,
     /// Seconds that one photo takes, once that is known.
     pace: [Option<f32>; 2],
     failures: Vec<String>,
     /// These are not as they should be, so no files are made of them.
     failed: HashSet<PhotoId>,
+    /// These are, but a model could not do its part.
+    unready: Vec<PhotoId>,
     paused: bool,
     stop: Arc<AtomicBool>,
     export: Option<Arc<ExportBatch>>,
@@ -66,14 +73,14 @@ struct Job {
 impl Job {
     fn is_over(&self) -> bool {
         self.to_edit.is_empty()
-            && self.editing == 0
+            && self.editing.is_empty()
             && !self.gathers
             && self.to_prepare.is_empty()
             && self.preparing.is_none()
     }
 
     fn is_going(&self) -> bool {
-        self.editing > 0 || self.preparing.is_some()
+        !self.editing.is_empty() || self.preparing.is_some()
     }
 
     fn waits_for_light(&self) -> bool {
@@ -84,7 +91,7 @@ impl Job {
     /// a model takes for one photo.
     fn work(&self, usual: f32) -> (f32, f32) {
         let [edit, prepare] = [self.pace[0].unwrap_or(0.4), self.pace[1].unwrap_or(usual)];
-        let edits_left = (self.to_edit.len() + self.editing) as f32;
+        let edits_left = (self.to_edit.len() + self.editing.len()) as f32;
         // Any of those may need a model as well.
         let more = if self.run.prepare && self.export.is_none() && self.needs_models() {
             edits_left
@@ -98,6 +105,27 @@ impl Job {
             self.edited as f32 * edit + (self.prepared as f32 + at) * prepare,
             edits_left * edit + prepares_left * prepare,
         )
+    }
+
+    /// What would be lost if it ended here.
+    fn left(&self) -> Vec<Again> {
+        let run = &self.run;
+        let wish = Wish { reference: run.reference, ..run.wish.clone() };
+        let to_edit: Vec<PhotoId> = self.editing.iter().chain(&self.to_edit).copied().collect();
+        let mut left = Vec::new();
+        if self.export.is_some() {
+            // Those that are done with still wait for their files.
+            let is_done = |id: &PhotoId| !to_edit.contains(id) && !self.failed.contains(id);
+            let done: Vec<PhotoId> = run.photos.iter().copied().filter(is_done).collect();
+            left.push(Again { wish: wish.clone().only_files(), photos: done, unready: Vec::new() });
+        }
+        let unready = match self.gathers {
+            true => run.photos.clone(),
+            false => self.helped.iter().chain(&self.to_prepare).copied().collect(),
+        };
+        left.push(Again { wish, photos: to_edit, unready });
+        left.retain(|again| again.count() > 0);
+        left
     }
 
     fn needs_models(&self) -> bool {
@@ -230,13 +258,73 @@ fn took(began: Instant) -> String {
     }
 }
 
+/// Where work is noted that was cut short.
+const LEFT: &str = "unfinished.json";
+
+// Going on with it the next time.
+impl App {
+    /// What the background is still at, and what nobody has gone on with yet.
+    pub fn left_over(&self) -> Vec<Again> {
+        let going = self.jobs.all.iter().flat_map(Job::left);
+        let waiting = self.jobs.ended.iter().filter_map(|e| match &e.offer {
+            Some(Offer::GoOn(left)) => Some(left.clone()),
+            _ => None,
+        });
+        going.chain(waiting.flatten()).collect()
+    }
+
+    pub fn keep_left_over(&self) {
+        let (path, left) = (self.data.join(LEFT), self.left_over());
+        if left.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else if let Ok(text) = serde_json::to_vec(&left) {
+            let _ = pm_catalog::write_whole(&path, &text);
+        }
+    }
+
+    /// Offers to go on with what was cut short last time. It does not start by itself,
+    /// as whoever quit may have had enough of it.
+    pub fn offer_left_over(&mut self) {
+        let path = self.data.join(LEFT);
+        let Ok(text) = std::fs::read(&path) else { return };
+        let left: Vec<Again> = serde_json::from_slice(&text).unwrap_or_default();
+        if left.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let about = |a: &Again| format!("{}, {} left", a.wish.name, count(a.count(), "photo"));
+        let about = left.iter().map(about).collect::<Vec<_>>().join("; ");
+        let (name, offer) = ("Cut short last time".to_owned(), Offer::GoOn(left));
+        let text = format!("{name}: {about}");
+        self.ended(JOBS, Picture::Workflow, name, about, false, Some(offer.clone()));
+        self.offer(text, offer);
+    }
+
+    pub(super) fn go_on(&mut self, left: Vec<Again>) {
+        for ended in &mut self.jobs.ended {
+            if matches!(ended.offer, Some(Offer::GoOn(_))) {
+                ended.offer = None;
+            }
+        }
+        for again in left {
+            self.model.borrow_mut().try_again(again);
+        }
+    }
+}
+
 impl App {
     /// Starts something that the model has found the photos for.
     pub(super) fn start_run(&mut self, mut run: Run) {
         let mut export = None;
         if !run.exports.is_empty() {
             // Nothing has been done so far, in case the user thinks better of it.
-            let Some(batch) = self.plan_export(&run.photos, run.exports.clone()) else { return };
+            let Some(batch) = self.plan_export(&run.photos, run.exports.clone()) else {
+                // After an import nobody may have been there to see why.
+                let text = format!("“{}” was not run, as its export was cancelled", run.name);
+                let photos = run.photos.clone();
+                let again = Again { wish: run.wish, photos, unready: Vec::new() };
+                return self.offer(text, Offer::TryAgain(Box::new(again)));
+            };
             export = Some(batch);
             run = self.model.borrow_mut().begin(run);
         }
@@ -264,16 +352,19 @@ impl App {
             run: Arc::new(run),
             began: Instant::now(),
             to_edit,
-            editing: 0,
+            editing: Vec::new(),
             edited: 0,
             light: None,
             gathers,
             to_prepare: VecDeque::new(),
             preparing: None,
+            helped: None,
             prepared: 0,
+            ready: 0,
             pace: [None; 2],
             failures: Vec::new(),
             failed: HashSet::new(),
+            unready: Vec::new(),
             paused: false,
             stop: Arc::default(),
             export,
@@ -337,11 +428,11 @@ impl App {
                     }
                 }
             }
-            let going: usize = self.jobs.all.iter().map(|j| j.editing).sum();
+            let going: usize = self.jobs.all.iter().map(|j| j.editing.len()).sum();
             for _ in going..AT_ONCE {
                 let ready = |j: &&mut Job| {
                     // One photo has to be looked at before all the others.
-                    let first = !j.waits_for_light() || j.editing == 0;
+                    let first = !j.waits_for_light() || j.editing.is_empty();
                     !j.paused && first && !j.to_edit.is_empty()
                 };
                 let Some(job) = self.jobs.all.iter_mut().find(ready) else { break };
@@ -363,7 +454,7 @@ impl App {
                     job.edited += usize::from(edits);
                     continue;
                 };
-                job.editing += 1;
+                job.editing.push(id);
                 let shot = model.documents.get(&id).map(|d| d.shot.clone()).unwrap_or_default();
                 let light = job.light;
                 let task = Look { photo: id, path, content, base, shot, light, measures, edits };
@@ -408,9 +499,11 @@ impl App {
         let Some(id) = job.to_prepare.pop_front() else { return };
         let settings = model.settings_for(id);
         let (Some(settings), Some((path, content))) = (settings, source(&model, id)) else {
+            job.failures.push(format!("{}: its file cannot be read", model.name_of(id)));
+            job.unready.push(id);
             return job.prepared += 1;
         };
-        job.preparing = Some(0.0);
+        (job.preparing, job.helped) = (Some(0.0), Some(id));
         self.jobs.is_preparing = true;
         let (number, stop, wait) = (job.id, job.stop.clone(), self.jobs.wait.clone());
         let (develop, smart) = (self.develop.clone(), self.smart.clone());
@@ -454,7 +547,7 @@ impl App {
         match event {
             JobEvent::Share(share) => job.preparing = Some(share),
             JobEvent::Edited { photo, base, seconds, result } => {
-                job.editing -= 1;
+                job.editing.retain(|id| *id != photo);
                 average(&mut job.pace[0], seconds / AT_ONCE as f32);
                 let mut model = self.model.borrow_mut();
                 match result {
@@ -486,16 +579,21 @@ impl App {
                 }
             }
             JobEvent::Prepared { photo, seconds, cleaned, result } => {
-                job.preparing = None;
+                (job.preparing, job.helped) = (None, None);
                 job.prepared += 1;
                 let mut model = self.model.borrow_mut();
                 match result {
-                    Ok(()) if cleaned => {
-                        average(&mut job.pace[1], seconds);
-                        model.noise_took(seconds);
+                    Ok(()) => {
+                        job.ready += 1;
+                        if cleaned {
+                            average(&mut job.pace[1], seconds);
+                            model.noise_took(seconds);
+                        }
                     }
-                    Ok(()) => {}
-                    Err(e) => job.failures.push(format!("{}: {e:#}", model.name_of(photo))),
+                    Err(e) => {
+                        job.failures.push(format!("{}: {e:#}", model.name_of(photo)));
+                        job.unready.push(photo);
+                    }
                 }
             }
         }
@@ -527,8 +625,8 @@ impl App {
                 0 => "Stopped before anything was changed".into(),
                 n => format!("Stopped. {} changed", count(n, "photo")),
             };
-        } else if job.prepared > failed {
-            about = format!("{} ready{took}", count(job.prepared - failed, "photo"));
+        } else if job.ready > 0 {
+            about = format!("{} ready{took}", count(job.ready, "photo"));
         } else if changed > 0 {
             about += &took;
         }
@@ -537,7 +635,7 @@ impl App {
             let left_out = if export.is_some() { " and not exported" } else { "" };
             about += &format!(", {failed} failed{left_out}");
         }
-        about += &spared_text(run.spared);
+        about += &run.spared.text();
         let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
         let offer = match failed {
             0 => undo.clone(),
@@ -545,7 +643,16 @@ impl App {
                 let title = format!("{}: {} went wrong", run.name, count(failed, "photo"));
                 let lines = job.failures.clone();
                 let undo = (changed > 0).then_some(run.batch);
-                Some(Offer::Report(Report { title, lines, undo }))
+                let failed: Vec<PhotoId> =
+                    run.photos.iter().copied().filter(|id| job.failed.contains(id)).collect();
+                let photos = failed.iter().chain(&job.unready).copied().collect();
+                let again = Again {
+                    wish: Wish { reference: run.reference, ..run.wish.clone() },
+                    photos: failed,
+                    unready: job.unready.clone(),
+                };
+                let again = Some(Box::new(again));
+                Some(Offer::Report(Report { title, lines, undo, photos, again }))
             }
         };
         let picture = run.kind.map_or(Picture::Workflow, Picture::Step);
@@ -653,7 +760,7 @@ impl App {
         let mut tasks: Vec<Task> = self.other_tasks();
         for job in &self.jobs.all {
             let (done, left) = job.work(usual);
-            let edits_left = job.to_edit.len() + job.editing;
+            let edits_left = job.to_edit.len() + job.editing.len();
             let what = if edits_left > 0 {
                 format!("{} of {} photos", job.edited, job.edited + edits_left)
             } else if job.gathers {

@@ -1,5 +1,5 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Keys, Theme } from "theme.slint";
+import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import { ExportDialog } from "export.slint";
 import { LightroomDialog } from "lightroom.slint";
@@ -89,6 +89,11 @@ export global Dialogs {
     // Whether what went well can still be taken back.
     in property <bool> report-undoes;
     callback undo-report;
+    // It is about photos in the library, and can be tried once more.
+    in property <bool> report-selects;
+    callback select-reported;
+    in property <bool> report-retries;
+    callback try-again;
 
     in property <string> problem;
     // Whether there is a place on the internet to report it.
@@ -132,6 +137,7 @@ export global Dialogs {
     in property <int> rejected-count;
     // The folder or collection they are in.
     in property <string> rejected-place;
+    in property <string> rejected-about;
     // Whether the files go as well.
     callback remove-rejected(bool);
 
@@ -207,7 +213,7 @@ component Palette inherits Sheet {
                 Icon {
                     x: 12px;
                     path: item.icon;
-                    colour: chosen ? Theme.accent : Theme.quiet;
+                    colour: chosen ? Theme.bright : Theme.quiet;
                 }
                 Text {
                     x: 40px;
@@ -447,7 +453,7 @@ component Rename inherits Sheet {
 component Report inherits Sheet {
     width: 480px;
     // As long as the list, within reason. A line may need two rows.
-    height: clamp(130px + Dialogs.report.length * 40px, 190px, 420px);
+    height: clamp(122px + Dialogs.report.length * 40px, 162px, 420px);
     VerticalLayout {
         padding: 18px;
         spacing: 10px;
@@ -468,7 +474,17 @@ component Report inherits Sheet {
                 active: true;
                 clicked => { Dialogs.undo-report(); }
             }
+            if Dialogs.report-selects: TextButton {
+                text: Dialogs.report.length == 1 ? "Select it" : "Select these";
+                active: true;
+                clicked => { Dialogs.select-reported(); }
+            }
             Rectangle { }
+            if Dialogs.report-retries: TextButton {
+                text: "Try again";
+                active: true;
+                clicked => { Dialogs.try-again(); }
+            }
             DoneButton { }
         }
     }
@@ -731,7 +747,7 @@ component Rejected inherits Sheet {
                 : "Remove the " + Dialogs.rejected-count + " rejected photos in “" + Dialogs.rejected-place + "”?";
         }
         Text {
-            text: "Removing them from the library leaves their files alone and can be undone. Moving the files to the bin cannot be undone here.";
+            text: Dialogs.rejected-about;
             color: Theme.text;
             wrap: word-wrap;
         }
@@ -807,6 +823,17 @@ component Settings inherits Sheet {
                 model: Dialogs.interface-sizes;
                 current: Dialogs.interface-size;
                 chosen(index) => { Dialogs.set-interface-size(index); }
+            }
+        }
+        Hairline { }
+        Setting {
+            name: "Surroundings";
+            about: "Dark suits a dim room. Light is closer to how a print is seen.";
+            Choice {
+                width: 110px;
+                model: ["Dark", "Light"];
+                current: Theme.light ? 1 : 0;
+                chosen(index) => { if ((index == 1) != Theme.light) { Commands.run("Theme"); } }
             }
         }
         Hairline { }

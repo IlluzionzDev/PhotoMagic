@@ -40,6 +40,16 @@ impl Applied {
     }
 }
 
+/// A preset that went to several photos at once. Its amount can be changed as well,
+/// until something else is done.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Given {
+    id: String,
+    photos: Vec<PhotoId>,
+    batch: u64,
+    pub amount: f32,
+}
+
 /// Something to do to a photo, now or as soon as its edit has been read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -50,7 +60,8 @@ pub enum Change {
         /// change to it.
         before: Option<Arc<Settings>>,
     },
-    Preset(Box<Preset>),
+    /// With its amount in percent.
+    Preset(Box<Preset>, f32),
     /// By so many steps, for Quick Develop.
     Nudge(Slider, f32),
     Reset,
@@ -66,7 +77,7 @@ impl Change {
     fn name(&self) -> String {
         match self {
             Self::Patch { label, .. } | Self::Deeds { label, .. } => label.clone(),
-            Self::Preset(preset) => preset.name.clone(),
+            Self::Preset(preset, _) => preset.name.clone(),
             Self::Nudge(slider, _) => super::Row::Slider(*slider).full_name(),
             Self::Reset => "Reset".into(),
             Self::Turn(_) => "Rotate".into(),
@@ -108,6 +119,11 @@ pub struct Choice {
 
 const FAVOURITES: &str = "Favourites";
 
+/// What is carried over unless somebody chooses otherwise.
+pub(super) fn usual_groups() -> Vec<Group> {
+    Group::ALL.into_iter().filter(|g| g.suits_other_photos()).collect()
+}
+
 // Presets.
 impl Model {
     fn iso(&self) -> Option<u32> {
@@ -143,7 +159,7 @@ impl Model {
         self.browse = None;
         let targets = self.targets();
         if targets.len() != 1 {
-            return self.change_many(&targets, &Change::Preset(Box::new(preset)));
+            return self.give_preset(id, targets, 100.0);
         }
         if !self.can_edit() {
             return;
@@ -159,6 +175,36 @@ impl Model {
         self.applied = Some(applied);
     }
 
+    fn give_preset(&mut self, id: &str, photos: Vec<PhotoId>, amount: f32) {
+        let Some(preset) = self.presets.find(id).map(|e| e.preset.clone()) else { return };
+        self.change_many(&photos, &Change::Preset(Box::new(preset), amount));
+        self.given = Some(Given { id: id.into(), photos, batch: self.batches, amount });
+    }
+
+    /// The preset that went to all selected photos, if that was the last thing done.
+    pub(super) fn given(&self) -> Option<&Given> {
+        let given = self.given.as_ref()?;
+        let last = self.log.done.last();
+        let is_last = matches!(last, Some(Done::Together(b)) if b.number == given.batch);
+        (is_last && self.targets() == given.photos).then_some(given)
+    }
+
+    /// Does it over with the amount that the slider has been left at.
+    pub(super) fn give_again(&mut self) {
+        let Some(Given { id, photos, batch, amount }) = self.given().cloned() else { return };
+        self.finish_pending();
+        if let Some(done) = self.log.take(batch) {
+            self.retrace_done(done, false, false);
+            self.log.undone.pop();
+        }
+        self.give_preset(&id, photos, amount);
+    }
+
+    /// The preset that the slider for the amount belongs to.
+    pub fn preset_in_use(&self) -> Option<String> {
+        self.applied().map(Applied::id).or_else(|| self.given().map(|s| s.id.clone()))
+    }
+
     /// The last preset, as long as nothing else has changed since.
     pub fn applied(&self) -> Option<&Applied> {
         let now = &self.open_document()?.history.now;
@@ -166,6 +212,12 @@ impl Model {
     }
 
     pub(super) fn set_preset_amount(&mut self, amount: f32) {
+        if self.given().is_some() {
+            // The photos follow once the slider is let go.
+            self.given.iter_mut().for_each(|s| s.amount = amount);
+            self.dirty = true;
+            return;
+        }
         let iso = self.iso();
         let Some(applied) = self.applied().cloned() else { return };
         let result = applied.preset.apply(&applied.base, amount / 100.0, iso);
@@ -215,7 +267,7 @@ impl Model {
         let suits = |name: &str, group: &str| {
             crate::commands::match_words(&format!("{name} {group}"), &self.preset_search).is_some()
         };
-        let current = self.applied().map(Applied::id);
+        let current = self.preset_in_use();
         let favourites = self.presets.favourites();
         let starred: Vec<String> = favourites.iter().map(|e| e.id()).collect();
         let mut rows: Vec<PresetRow> = Vec::new();
@@ -370,6 +422,14 @@ fn with_profile(settings: Settings, name: &str) -> Settings {
     Settings { profile, ..settings }
 }
 
+/// Such as "light, curve and grain".
+fn listed(names: &[String]) -> String {
+    match names {
+        [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+        _ => names.concat(),
+    }
+}
+
 // Copy, paste and sync.
 impl Model {
     fn others(&self) -> Vec<PhotoId> {
@@ -379,6 +439,16 @@ impl Model {
     pub fn copy(&mut self, groups: &[Group]) {
         let settings = self.settings();
         self.copied = Some(Patch::copy(&settings, groups));
+        // Whoever chose only a few of them some time ago may not think of that now.
+        if usual_groups().iter().any(|g| !groups.contains(g)) {
+            let mut names: Vec<_> = groups.iter().map(|g| g.label().to_lowercase()).collect();
+            if names.len() > 3 {
+                let more = names.len() - 2;
+                names.truncate(2);
+                names.push(format!("{more} more"));
+            }
+            return self.say(format!("Copied only {}", listed(&names)));
+        }
         // These rarely suit another photo, so nobody should paste them unawares.
         let special = [
             (Group::Masks, "masks", !settings.masks.is_empty()),
@@ -386,11 +456,10 @@ impl Model {
             (Group::Crop, "the crop", settings.crop.is_some() || settings.turns != 0),
         ];
         let special = special.into_iter().filter(|(g, _, there)| *there && groups.contains(g));
-        let special: Vec<_> = special.map(|(_, name, _)| name).collect();
-        self.say(match &special[..] {
-            [] => "Settings copied".into(),
-            [only] => format!("Settings copied, with {only}"),
-            [first @ .., last] => format!("Settings copied, with {} and {last}", first.join(", ")),
+        let special: Vec<String> = special.map(|(_, name, _)| name.into()).collect();
+        self.say(match special.is_empty() {
+            true => "Settings copied".into(),
+            false => format!("Settings copied, with {}", listed(&special)),
         });
     }
 
@@ -400,7 +469,7 @@ impl Model {
         self.copy(&groups);
     }
 
-    pub(super) fn has_copied(&self) -> bool {
+    pub fn has_copied(&self) -> bool {
         self.copied.is_some()
     }
 
@@ -481,9 +550,12 @@ impl Model {
             Change::Patch { label, patch, before } => {
                 (label.clone(), patch.carry(&now, before.as_deref()))
             }
-            Change::Preset(preset) => {
-                let label = format!("Preset: {}", preset.name);
-                (label, preset.apply(&now, 1.0, document.shot.iso))
+            Change::Preset(preset, amount) => {
+                let mut label = format!("Preset: {}", preset.name);
+                if *amount != 100.0 {
+                    label += &format!(", {amount:.0}%");
+                }
+                (label, preset.apply(&now, amount / 100.0, document.shot.iso))
             }
             Change::Nudge(slider, by) => {
                 let mut new = now;
@@ -636,7 +708,8 @@ impl Model {
         }
         self.finish_drag();
         self.chosen_groups = match purpose {
-            Purpose::Copy | Purpose::Sync => self.copy_groups.clone(),
+            Purpose::Copy => self.copy_groups.clone(),
+            Purpose::Sync => self.sync_groups.clone(),
             Purpose::NewPreset => {
                 let changed = Patch(self.changed_settings(&self.settings())).groups();
                 changed.into_iter().filter(|g| *g != Group::Crop).collect()
@@ -693,8 +766,10 @@ impl Model {
                 self.actions.push(Action::SavePreset { group: folder.trim().to_owned(), preset });
             }
         }
-        if purpose != Purpose::NewPreset {
-            self.copy_groups = groups;
+        match purpose {
+            Purpose::Copy => self.copy_groups = groups,
+            Purpose::Sync => self.sync_groups = groups,
+            Purpose::NewPreset => {}
         }
         self.dialog = None;
     }

@@ -364,7 +364,10 @@ impl Model {
             Row::PointSaturation => point().map(|p| p.saturation_shift),
             Row::PointLuminance => point().map(|p| p.luminance_shift),
             Row::PointRange => point().map(|p| p.range),
-            Row::PresetAmount => self.applied().map(|a| a.amount),
+            Row::PresetAmount => {
+                let one = self.applied().map(|a| a.amount);
+                one.or_else(|| self.given().map(|s| s.amount))
+            }
             Row::BrushSize => Some(self.brush.size),
             Row::BrushFeather => Some(self.brush.feather),
             Row::BrushFlow => Some(self.brush.flow),
@@ -494,6 +497,9 @@ impl Model {
 
     /// Finishes a change to a row, naming it and its new value in the history.
     pub(super) fn commit_row(&mut self, row: Row, merge: bool) {
+        if row == Row::PresetAmount && self.given().is_some() {
+            return self.give_again();
+        }
         let detail = self.value(row).map(|v| row.text(v)).unwrap_or_default();
         if let (Row::PresetAmount, Some(applied)) = (row, self.applied()) {
             let label = applied.label();

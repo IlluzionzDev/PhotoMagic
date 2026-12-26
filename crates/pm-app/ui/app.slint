@@ -220,7 +220,7 @@ component EmptyState inherits VerticalLayout {
             icon: Icons.folder;
             text: "Choose…";
             primary: true;
-            clicked => { Importing.choose-folder(0); }
+            clicked => { Importing.choose-folder(0, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
         if Stage.empty == 3 && Filters.elsewhere > 0: TextButton {
             text: "Look in all photos";
@@ -377,7 +377,7 @@ component ScreenButton inherits Rectangle {
     accessible-label: root.text;
     accessible-item-selected: root.active;
     accessible-action-default => { Commands.run(root.command); }
-    Icon { x: 10px; path: root.icon; size: 15px; colour: root.active ? Theme.accent : root.ink; }
+    Icon { x: 10px; path: root.icon; size: 15px; colour: root.ink; }
     label := Text { x: 31px; text: root.text; color: root.ink; }
     touch := Touch {
         tip: Commands.tip(root.command, Commands.version);

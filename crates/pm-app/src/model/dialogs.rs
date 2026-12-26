@@ -416,11 +416,31 @@ impl Model {
         self.actions.push(super::Action::ShortcutsChanged);
     }
 
-    /// Tells about several things at once, unless something else is open.
-    pub fn report(&mut self, report: super::Report) {
-        if self.dialog.is_none() {
+    /// Tells about several things at once. Not if something else is open, as nobody
+    /// wants to lose what they are typing.
+    pub fn report(&mut self, report: super::Report) -> bool {
+        let is_free = self.dialog.is_none();
+        if is_free {
             self.dialog = Some(Dialog::Report(report));
             self.dirty = true;
+        }
+        is_free
+    }
+
+    /// Selects the photos that the report is about.
+    pub fn select_reported(&mut self) {
+        if let Some(Dialog::Report(super::Report { photos, .. })) = self.dialog.clone() {
+            self.close_dialog();
+            self.select_photos(&photos);
+        }
+    }
+
+    /// Does the same to those that it went wrong for.
+    pub fn try_reported_again(&mut self) {
+        if let Some(Dialog::Report(super::Report { again: Some(again), .. })) = self.dialog.clone()
+        {
+            self.close_dialog();
+            self.try_again(*again);
         }
     }
 
@@ -475,6 +495,13 @@ impl Model {
     }
 
     pub fn close_dialog(&mut self) {
+        let form = &self.workflow_form;
+        if self.dialog == Some(Dialog::Workflow) && form.workflow != form.was {
+            // A key or a click beside it is all it takes, so nothing is lost by it.
+            let offer = Some(super::Offer::GoOnWithWorkflow(Box::new(form.clone())));
+            let text = "The workflow was not saved".into();
+            self.actions.push(super::Action::Say { text, offer });
+        }
         self.dialog = None;
         self.shortcuts = ShortcutEditor::default();
         self.forget_wish();

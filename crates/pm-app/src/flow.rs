@@ -7,7 +7,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, SharedString};
 
 use crate::commands::Command;
-use crate::model::{Action, Model, Noise, Offer, Screen, StepKind};
+use crate::model::{Action, Model, Noise, Offer, Screen, StepKind, ToBin};
 use crate::panels::{model_of, names, set_list};
 use crate::ui;
 
@@ -74,6 +74,9 @@ pub fn offer_text(offer: &Offer) -> &'static str {
         Offer::Report(..) => "Details…",
         Offer::ShowProblem(_) => "Show report…",
         Offer::OpenPage(_) => "Show it…",
+        Offer::GoOnWithWorkflow(_) => "Go on with it…",
+        Offer::TryAgain(_) => "Try again",
+        Offer::GoOn(_) => "Go on",
         _ => "Undo",
     }
 }
@@ -223,7 +226,9 @@ pub fn show(ui: &ui::App, model: &Model) {
     flow.set_count(count as i32);
     flow.set_can_widen(model.screen == Screen::Develop && model.selection.len() > 1);
     flow.set_is_wide(model.auto_sync);
+    flow.set_selected(model.selection.len() as i32);
     flow.set_last(model.last_name().into());
+    flow.set_can_paste(model.has_copied());
     flow.set_has_bar(model.has_selection_bar());
     let list = &model.workflows.workflows;
     let rows = list.iter().enumerate().map(|(i, w)| ui::WorkflowRow {
@@ -254,7 +259,34 @@ pub fn show_noise(ui: &ui::App, model: &Model) {
         0 => "Denoise".into(),
         n => format!("Denoise {}", count(n, "photo")).into(),
     });
+    flow.set_noise_clear(match model.targets().len() {
+        0 | 1 => "Remove denoise".into(),
+        n => format!("Remove from all {n}").into(),
+    });
     flow.set_noise_note(noise_note(model).into());
+}
+
+/// What happens to the files of rejected photos.
+pub fn bin_text(bin: &ToBin) -> String {
+    let mut text = "Removing them from the library leaves their files alone and can be undone. \
+                    Moving the files to the bin cannot be undone here."
+        .to_owned();
+    match bin.copies.len() {
+        0 => {}
+        1 => {
+            text += " One of them is a virtual copy of a photo that stays, so its file stays too.";
+        }
+        n => {
+            text +=
+                &format!(" {n} are virtual copies of photos that stay, so those files stay too.")
+        }
+    }
+    match bin.beside.values().map(Vec::len).sum() {
+        0 => {}
+        1 => text += " The JPEG beside a RAW file goes with it.",
+        n => text += &format!(" The {n} JPEGs beside RAW files go with them."),
+    }
+    text
 }
 
 /// What to tick, if any photos are rejected.

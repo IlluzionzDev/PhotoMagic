@@ -13,7 +13,7 @@ use slint::platform::Key;
 use winit::window::Fullscreen;
 
 use super::App;
-use crate::model::{Action, Dialog, Model, Offer, Tool};
+use crate::model::{Action, Dialog, ImportFolder, Model, Offer, Tool};
 use crate::{folders, ui};
 
 /// Files that hold presets or profiles.
@@ -39,6 +39,7 @@ impl App {
                 }
             }
             self.flush(true);
+            self.model.borrow_mut().note_selection();
             let actions = std::mem::take(&mut self.model.borrow_mut().actions);
             if actions.is_empty() {
                 return Ok(());
@@ -113,6 +114,10 @@ impl App {
             }
             Action::FindCard => self.find_card(),
             Action::ChooseImportFolder(which) => self.choose_import_folder(which),
+            Action::ChooseImportFrom(at) => match folders::memory_cards() {
+                cards if cards.is_empty() => self.choose_import_folder(ImportFolder::From),
+                cards => self.model.borrow_mut().open_card_menu(cards, at),
+            },
             Action::LookIn(folder) => {
                 self.look_in(folder);
                 self.describe();
@@ -290,7 +295,10 @@ impl App {
             Offer::PutBackWorkflow(at, flow) => {
                 self.model.borrow_mut().put_back_workflow(at, *flow);
             }
-            Offer::Report(report) => self.model.borrow_mut().report(report),
+            Offer::GoOnWithWorkflow(form) => self.model.borrow_mut().open_form(*form),
+            Offer::GoOn(left) => self.go_on(left),
+            Offer::TryAgain(again) => self.model.borrow_mut().try_again(*again),
+            Offer::Report(report) => _ = self.model.borrow_mut().report(report),
             Offer::PutBackSnapshot(photo, at, snapshot) => {
                 self.model.borrow_mut().put_back_snapshot(photo, at, *snapshot);
             }

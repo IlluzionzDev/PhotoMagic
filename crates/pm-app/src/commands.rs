@@ -83,9 +83,10 @@ commands! {
     PasteSettings "Edit" "Paste Settings" ["Cmd+V", "Cmd+Shift+V"];
     PastePrevious "Edit" "Paste Settings from Previous Photo" ["Cmd+Alt+V"];
     Sync "Edit" "Sync Settings to Selected Photos…" ["Cmd+Shift+S"];
-    AutoSync "Edit" "Auto Sync" ["Cmd+Alt+Shift+A"];
+    AutoSync "Edit" "Edit All Selected (Auto Sync)" ["Cmd+Alt+Shift+A"];
     SelectAll "Edit" "Select All Photos" ["Cmd+A"];
     SelectNone "Edit" "Select Only This Photo" ["Cmd+D"];
+    SelectPrevious "Edit" "Select the Same Photos Again" ["Cmd+Shift+A"];
     Find "Edit" "Find Photos…" ["Cmd+F"];
     Filters "Edit" "Filters On or Off" ["Cmd+L"];
     Palette "Edit" "Find a Command…" ["Cmd+Shift+P"];
@@ -159,7 +160,7 @@ commands! {
     SubjectMask "Retouch" "Mask the Subject" ["Shift+S"] Develop;
     BackgroundMask "Retouch" "Mask the Background" ["Shift+B"] Develop;
     SkyMask "Retouch" "Mask the Sky" ["Shift+K"] Develop;
-    PeopleMask "Retouch" "Mask People" ["Shift+P"] Develop;
+    PeopleMask "Retouch" "Mask People" ["Alt+Shift+P"] Develop;
     ObjectMask "Retouch" "Mask an Object" ["Shift+C"] Develop;
     DepthMask "Retouch" "New Depth Range" ["Shift+D"] Develop;
     InvertMask "Retouch" "Invert Mask" ["'"] Develop;
@@ -652,5 +653,17 @@ mod tests {
         assert_eq!(best("exp"), Some(Command::Export));
         assert_eq!(best("white pick"), Some(Command::PickWhite));
         assert_eq!(best("nothing like it"), None);
+    }
+
+    #[test]
+    fn shift_with_a_key_that_marks_photos_means_nothing_else() {
+        // Together they go on to the next photo.
+        let keymap = Keymap::default();
+        for command in Command::ALL.iter().filter(|c| c.is_culling()) {
+            for keys in keymap.keys(*command) {
+                let shifted = Shortcut { shift: true, ..keys.clone() };
+                assert_eq!(keymap.find(&shifted, Place::Anywhere), None, "{shifted} is taken");
+            }
+        }
     }
 }

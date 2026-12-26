@@ -214,7 +214,7 @@ fn new_photos_can_be_ticked_apart_from_known_ones() {
     m.look_in("/card".into());
     let photo =
         |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i.is_multiple_of(2) };
-    m.import_found((0..5).map(photo).collect(), 0);
+    m.import_found((0..5).map(photo).collect(), 0, 0);
     let ticked = |m: &Model| m.import.ticked.iter().copied().collect::<Vec<_>>();
     assert_eq!((ticked(&m), m.import.ticks()), (vec![1, 3], Some(Ticks::New)));
     m.tick(Ticks::All);
@@ -359,7 +359,7 @@ fn a_menu_begins_the_next_mask() {
     m.open_mask_menu([0.0, 0.0]);
     let kinds = m.menu.as_ref().unwrap().lines.iter();
     assert_eq!(kinds.filter(|l| matches!(l.act, Some(Act::Run(_)))).count(), 11);
-    choose(&mut m, "New linear gradient");
+    choose(&mut m, "Linear gradient");
     assert!(matches!(m.tool, Tool::Mask(_)));
 }
 
@@ -488,4 +488,95 @@ fn a_selection_grows_from_its_middle_at_either_end() {
     assert_eq!(m.selection, [1, 2, 3, 4].into());
     press(&mut m, "Left");
     assert_eq!(m.selection, [0, 1, 2, 3, 4].into());
+}
+
+#[test]
+fn a_rejected_copy_does_not_take_the_original_with_it() {
+    let mut m = grid();
+    m.selection = [1].into();
+    m.index = 1;
+    let original = m.photos[1];
+    m.virtual_copy();
+    follow(&mut m);
+    let copy = m.targets()[0];
+    assert_ne!(copy, original);
+    m.library.change_all(&[copy, m.photos[0]], |p| p.flag = Flag::Rejected);
+    let rejected = m.rejected();
+    let bin = m.files_to_bin(&rejected);
+    assert_eq!((bin.files.len(), &bin.copies[..]), (1, &[copy][..]));
+    // Nothing else needs the file any more.
+    m.library.change(original, |p| p.flag = Flag::Rejected);
+    let bin = m.files_to_bin(&m.rejected());
+    assert_eq!((bin.files.len(), bin.copies.len()), (2, 0));
+}
+
+#[test]
+fn a_lost_selection_comes_back() {
+    let mut m = grid();
+    press(&mut m, "Cmd+Shift+A");
+    assert_eq!(m.selection, [m.index].into(), "there was none");
+    m.selection = [1, 2, 4].into();
+    m.index = 2;
+    m.note_selection();
+    press(&mut m, "Cmd+D");
+    m.note_selection();
+    assert_eq!(m.selection, [2].into());
+    press(&mut m, "Cmd+Shift+A");
+    assert_eq!((m.selection.clone(), m.index), ([1, 2, 4].into(), 2));
+}
+
+#[test]
+fn leaving_the_library_is_about_one_photo_among_several_being_compared() {
+    let mut m = grid();
+    m.selection = [1, 2, 4].into();
+    m.index = 2;
+    m.show_screen(Screen::Survey);
+    let photo = m.photos[2];
+    m.remove_photos();
+    assert!(m.library.photo(photo).unwrap().removed);
+    assert_eq!(m.library.live().count(), 4);
+}
+
+#[test]
+fn a_preset_on_many_photos_can_be_made_weaker() {
+    let preset = Preset::new(
+        "Bright",
+        Patch::difference(&Settings::default(), &changed(|s| s.exposure = 1.0)),
+    );
+    let mut m = grid();
+    m.presets = library(&preset);
+    let id = m.presets.entries().iter().find(|e| e.preset.name == "Bright").unwrap().id();
+    m.selection = [0, 1, 2].into();
+    m.apply_preset(&id);
+    m.work_through(100);
+    assert_eq!(m.preset_in_use(), Some(id.clone()));
+    let row = Row::PresetAmount.id();
+    m.row_type(row, "50");
+    m.work_through(100);
+    assert_eq!([0, 1, 2, 3].map(|i| of(&m, i).exposure), [0.5, 0.5, 0.5, 0.0]);
+    // All of it is still one thing to undo.
+    press(&mut m, "Cmd+Z");
+    assert!(edited(&m).is_empty());
+    assert_eq!(m.preset_in_use(), None);
+}
+
+#[test]
+fn copying_less_than_usual_says_so_and_sync_has_a_choice_of_its_own() {
+    let mut m = grid();
+    let said = |m: &mut Model| {
+        let actions = std::mem::take(&mut m.actions);
+        let mut texts = actions.into_iter().filter_map(|a| match a {
+            Action::Say { text, .. } => Some(text),
+            _ => None,
+        });
+        texts.next_back().unwrap_or_default()
+    };
+    press(&mut m, "Cmd+C");
+    assert_eq!(said(&mut m), "Settings copied");
+    m.copy_groups = vec![Group::WhiteBalance, Group::Light];
+    press(&mut m, "Cmd+C");
+    assert_eq!(said(&mut m), "Copied only white balance and light");
+    m.selection = [0, 1].into();
+    m.ask_groups(Purpose::Sync);
+    assert!(m.chosen_groups.contains(&Group::Curve), "what is synced is another matter");
 }

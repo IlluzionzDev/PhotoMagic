@@ -492,6 +492,7 @@ impl App {
         }
         let _ = self.act();
         self.describe();
+        self.offer_left_over();
         // Not during a self-test, which measures.
         if self.self_test.is_none() {
             if path.is_none() {
@@ -610,7 +611,8 @@ impl App {
             }
         }
         if self.is_working() {
-            let text = "What is done already is kept. Quit anyway?";
+            let text = "What is done already is kept, and you can go on with the rest the next time. \
+                        Quit anyway?";
             if !ask("Photos are still being edited", text.into()) {
                 return false;
             }
@@ -636,6 +638,7 @@ impl App {
 
     /// Finishes and saves everything. Safe to call more than once.
     pub fn close(&mut self) {
+        self.keep_left_over();
         self.finish_changes();
         self.save_session();
         if self.sidecars_due.is_some() {

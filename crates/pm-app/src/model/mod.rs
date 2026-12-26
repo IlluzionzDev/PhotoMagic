@@ -59,12 +59,12 @@ pub use import::{Candidate, ImportFolder, ImportScreen, Ticks};
 use input::Carry;
 pub use input::Held;
 use library::{Done, Log};
-pub use library::{MOST_SURVEYED, Screen, keyword_paths};
+pub use library::{MOST_SURVEYED, Screen, ToBin, keyword_paths};
 pub use lightroom::TakeOver;
 pub use masks::{Brush, MaskTool, ShapeKind};
 pub use menus::Menu;
 pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
-use presets::{Applied, Preview};
+use presets::{Applied, Given, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose};
 use rows::{Channel, Grabbed};
 pub use rows::{LIGHTS, Row, RowState};
@@ -74,7 +74,7 @@ pub use spots::{HealTool, Healing};
 pub use view::{Compare, ProofView};
 use workflows::Last;
 pub use workflows::{
-    Deed, Noise, Run, Step, StepKind, Workflow, WorkflowForm, WorkflowList, spared_text,
+    Deed, Noise, Run, Spared, Step, StepKind, Wish, Workflow, WorkflowForm, WorkflowList,
 };
 
 /// Things that need the window, the disk or the GPU.
@@ -95,6 +95,8 @@ pub enum Action {
     /// Look for a memory card to import from.
     FindCard,
     ChooseImportFolder(ImportFolder),
+    /// The memory cards that are there, or else a folder. Where a menu would open.
+    ChooseImportFrom([f32; 2]),
     /// Find the photos in a folder that could be imported.
     LookIn(PathBuf),
     StartImport(Box<ImportPlan>),
@@ -203,11 +205,30 @@ pub struct Report {
     pub lines: Vec<String>,
     /// The batch that went well for other photos.
     pub undo: Option<u64>,
+    /// The photos that it is about, to look at them.
+    pub photos: Vec<PhotoId>,
+    pub again: Option<Box<Again>>,
 }
 
 impl Report {
     pub fn new(title: impl Into<String>, lines: Vec<String>) -> Self {
-        Self { title: title.into(), lines, undo: None }
+        Self { title: title.into(), lines, ..Self::default() }
+    }
+}
+
+/// What it takes to try something once more.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    pub wish: Wish,
+    /// Those that nothing was done to.
+    pub photos: Vec<PhotoId>,
+    /// Those that only wait for a model.
+    pub unready: Vec<PhotoId>,
+}
+
+impl Again {
+    pub fn count(&self) -> usize {
+        self.photos.len() + self.unready.len()
     }
 }
 
@@ -219,6 +240,11 @@ pub enum Offer {
     /// Take back a batch by its number.
     UndoBatch(u64),
     PutBackWorkflow(usize, Box<Workflow>),
+    /// Open the form again as it was.
+    GoOnWithWorkflow(Box<WorkflowForm>),
+    TryAgain(Box<Again>),
+    /// Go on with what was cut short when the app was closed.
+    GoOn(Vec<Again>),
     /// Tell what went wrong.
     Report(Report),
     PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
@@ -437,9 +463,15 @@ pub struct Model {
     pub closed_groups: BTreeSet<String>,
     pub preview: Option<Preview>,
     applied: Option<Applied>,
+    given: Option<Given>,
+    /// The last time that several photos were selected: their places, and which they
+    /// are.
+    many: (BTreeSet<usize>, Vec<PhotoId>),
     pub browse: Option<Browse>,
     copied: Option<Patch>,
     pub copy_groups: Vec<Group>,
+    /// The same for Sync, which is often about less.
+    pub sync_groups: Vec<Group>,
     pub auto_sync: bool,
     /// Changes to many photos, done a few at a time.
     pending: VecDeque<(PhotoId, u64, Change)>,
@@ -629,9 +661,12 @@ impl Model {
             closed_groups: BTreeSet::new(),
             preview: None,
             applied: None,
+            given: None,
+            many: Default::default(),
             browse: None,
             copied: None,
-            copy_groups: Group::ALL.into_iter().filter(|g| g.suits_other_photos()).collect(),
+            copy_groups: presets::usual_groups(),
+            sync_groups: presets::usual_groups(),
             auto_sync: false,
             pending: VecDeque::new(),
             batches: 0,

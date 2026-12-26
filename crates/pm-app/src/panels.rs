@@ -59,6 +59,21 @@ pub struct Panels {
     pub cache_bytes: u64,
 }
 
+fn shape_icon(icons: &ui::Icons<'_>, shape: &Shape) -> SharedString {
+    match shape {
+        Shape::Brush { .. } => icons.get_brush(),
+        Shape::Linear { .. } => icons.get_linear(),
+        Shape::Radial { .. } => icons.get_radial(),
+        Shape::Luminance { .. } => icons.get_light(),
+        Shape::Colour { .. } => icons.get_picker(),
+        Shape::Subject => icons.get_subject(),
+        Shape::Sky => icons.get_sky(),
+        Shape::People { .. } => icons.get_people(),
+        Shape::Object { .. } => icons.get_target(),
+        Shape::Depth { .. } => icons.get_blur(),
+    }
+}
+
 /// Sets a list only if it is different, as setting it redraws it.
 pub fn set_list<T: Clone + PartialEq + 'static>(
     old: ModelRc<T>,
@@ -375,8 +390,10 @@ impl Panels {
             update(&self.masks, masks.collect());
             let selected = model.selected_mask();
             retouch.set_mask(selected.map_or(-1, |_| tool.mask as i32));
+            let icons = ui.global::<ui::Icons>();
             let parts = selected.iter().flat_map(|m| &m.parts).map(|p| ui::PartRow {
                 label: p.shape.label().into(),
+                icon: shape_icon(&icons, &p.shape),
                 how: WAYS.iter().position(|w| *w == p.how).unwrap_or_default() as i32,
                 inverted: p.inverted,
             });
@@ -532,11 +549,11 @@ impl Panels {
                 if browse.get_search_text() != model.preset_search.as_str() {
                     browse.set_search_text(model.preset_search.as_str().into());
                 }
-                let applied = model.applied();
+                let in_use = model.preset_in_use();
                 let from = Some((
                     model.preset_search.clone(),
                     model.closed_groups.iter().cloned().collect(),
-                    applied.map(|a| a.id()),
+                    in_use.clone(),
                     self.library,
                 ));
                 if self.presets_from != from {
@@ -559,8 +576,8 @@ impl Panels {
                 }
                 let usual = model.presets.default_for(&model.camera());
                 browse.set_default_preset(usual.map_or("", |e| &e.preset.name).into());
-                browse.set_has_amount(applied.is_some());
-                if applied.is_some() {
+                browse.set_has_amount(in_use.is_some());
+                if in_use.is_some() {
                     let state = model.row_state(Row::PresetAmount);
                     browse.set_amount(self.slider(Row::PresetAmount, state));
                 }
@@ -705,6 +722,8 @@ impl Panels {
                 if opened {
                     let (title, lines) = report_text(report);
                     dialogs.set_report_undoes(false);
+                    dialogs.set_report_selects(false);
+                    dialogs.set_report_retries(false);
                     dialogs.set_report_title(title.into());
                     dialogs.set_report(model_of(lines.into_iter().map(SharedString::from)));
                 }
@@ -898,6 +917,8 @@ pub fn connect(
 
     on!(Dialogs.on_close keep, |m| m.close_dialog());
     on!(Dialogs.on_undo_report release, |m| m.undo_reported());
+    on!(Dialogs.on_select_reported release, |m| m.select_reported());
+    on!(Dialogs.on_try_again release, |m| m.try_reported_again());
     on!(Dialogs.on_search_items keep, |m, text| m.palette_search(&text));
     on!(Dialogs.on_choose_item keep, |m, i| m.palette_choose(i as usize));
     on!(Dialogs.on_search_shortcuts keep, |m, text| m.shortcuts.search = text.into());

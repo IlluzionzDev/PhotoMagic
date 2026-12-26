@@ -7,6 +7,7 @@ import {
 } from "controls.slint";
 import { Details, DetailsPanel, ImportPanel } from "library.slint";
 import { HealPanel, MaskPanel, Retouch } from "retouch.slint";
+import { Flow } from "workflow.slint";
 
 export struct SectionRow {
     title: string,
@@ -550,26 +551,29 @@ export component RightPanel inherits Rectangle {
             }
             CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; active: true; command: "Sync"; }
         }
+        // The bar over the photos has the rest.
         if root.mode == 1 && Details.count > 1: HorizontalLayout {
+            padding: 8px;
             padding-left: 14px;
-            padding-right: 8px;
-            padding-top: 6px;
-            spacing: 10px;
+            spacing: 2px;
             Text {
                 horizontal-stretch: 1;
-                text: "Changes go to all " + Details.count;
+                text: "Edits all " + Details.count;
                 color: Theme.quiet;
                 vertical-alignment: center;
+                overflow: elide;
             }
-            CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; active: true; command: "Sync"; }
+            CommandButton { text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
+            CommandButton { text: "Sync…"; compact: true; enabled: root.usable; command: "Sync"; }
+            CommandButton { text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
         }
         // Always in the same place, so that it is found without looking.
-        if root.edits && !Adjust.cropping: HorizontalLayout {
+        if root.edits && !Adjust.cropping && !(root.mode == 1 && Details.count > 1): HorizontalLayout {
             padding: 8px;
             alignment: space-between;
             CommandButton { icon: Icons.wand; text: "Auto"; compact: true; enabled: root.usable; command: "AutoTone"; }
             CommandButton { icon: Icons.copy; text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
-            CommandButton { icon: Icons.paste; text: "Paste"; compact: true; enabled: root.usable; command: "PasteSettings"; }
+            CommandButton { icon: Icons.paste; text: "Paste"; compact: true; enabled: root.usable && Flow.can-paste; command: "PasteSettings"; }
             CommandButton { icon: Icons.reset; text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
         }
         if root.edits && Adjust.cropping: HorizontalLayout {

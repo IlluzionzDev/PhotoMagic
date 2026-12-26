@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pm_catalog::{
-    ContentId, Edit, FolderId, Handling, ImportEvent, ImportJob, ImportPlan, Notes, PhotoId,
+    ContentId, Edit, FolderId, Found, Handling, ImportEvent, ImportJob, ImportPlan, Notes, PhotoId,
     Reader, Source, Write, find_photos, size_and_time, time,
 };
 
 use super::jobs::IMPORTS;
 use super::{App, Message};
 use crate::flow::Picture;
-use crate::model::{Action, Candidate, Dialog, ImportFolder, Offer, Report};
+use crate::model::{Action, Candidate, ImportFolder, Offer, Report, ToBin};
 use crate::sidecars::{Batch, Written};
 use crate::{bin, folders};
 
@@ -47,6 +47,7 @@ pub(super) struct SearchDone {
     round: i64,
     found: Vec<Candidate>,
     others: usize,
+    paired: usize,
     problem: Option<String>,
 }
 
@@ -90,7 +91,8 @@ impl App {
         let (send, folder) = (self.send.clone(), folder.to_owned());
         std::thread::spawn(move || {
             let read = find_photos(&folder, &|| false).ok();
-            let (photos, others) = read.map_or((None, 0), |(p, o)| (Some(p), o));
+            let others = read.as_ref().map_or(0, |found| found.others);
+            let photos = read.map(|found| found.photos);
             let stamp = |p: &PathBuf| size_and_time(p).unwrap_or_default();
             let stamps = photos.iter().flatten().map(stamp).collect();
             let read = FolderRead { folder, photos, stamps, others, opened };
@@ -265,18 +267,18 @@ impl App {
         std::thread::spawn(move || {
             let stop = || current.load(std::sync::atomic::Ordering::Relaxed) != round;
             let done = match find_photos(&folder, &stop) {
-                Ok((paths, others)) => {
+                Ok(Found { photos, others, paired }) => {
                     let candidate = |path: PathBuf| {
                         let is_known = |id| known.contains(&id);
                         let known = !stop() && ContentId::of(&path).is_ok_and(is_known);
                         Candidate { path, known }
                     };
-                    let found = paths.into_iter().map(candidate).collect();
-                    SearchDone { round, found, others, problem: None }
+                    let found = photos.into_iter().map(candidate).collect();
+                    SearchDone { round, found, others, paired, problem: None }
                 }
                 Err(e) => {
                     let problem = Some(format!("{e:#}"));
-                    SearchDone { round, found: Vec::new(), others: 0, problem }
+                    SearchDone { round, found: Vec::new(), others: 0, paired: 0, problem }
                 }
             };
             send(Message::SearchDone(Box::new(done)));
@@ -288,7 +290,7 @@ impl App {
         if model.import.round != done.round {
             return;
         }
-        model.import_found(done.found, done.others);
+        model.import_found(done.found, done.others, done.paired);
         drop(model);
         if let Some(problem) = done.problem {
             self.say(problem, true);
@@ -297,6 +299,12 @@ impl App {
     }
 
     pub(super) fn begin_import(&mut self, mut plan: ImportPlan) {
+        // Better now than when it is done, as nobody may be there any more by then.
+        let wants_folder =
+            plan.workflow.as_ref().is_some_and(|name| self.model.borrow().wants_folder(name));
+        if wants_folder {
+            self.choose_export_folder();
+        }
         plan.id = self.new_import();
         self.save_session();
         self.start_import(plan);
@@ -447,11 +455,10 @@ impl App {
                 0 => text += ", but not everything came along",
                 n => text += &format!(", {n} failed"),
             }
-            self.status = None;
             let report = Report::new(text.clone(), lines);
             let offer = Some(Offer::Report(report.clone()));
-            self.ended(IMPORTS, Picture::Import, "Import".into(), text, failed > 0, offer);
-            self.model.borrow_mut().dialog = Some(Dialog::Report(report));
+            self.ended(IMPORTS, Picture::Import, "Import".into(), text.clone(), failed > 0, offer);
+            self.tell(text, report);
         }
         self.describe();
     }
@@ -647,27 +654,24 @@ impl App {
 
     // Deleting files.
 
-    /// Moves files to the bin, along with their sidecars. Every version of a
-    /// photo goes, as they share the file.
+    /// Moves files to the bin, along with their sidecars and the JPEGs that a camera
+    /// saved beside them. A photo whose file is still needed only leaves the library.
     pub(super) fn delete_files(&mut self, targets: &[PhotoId]) {
-        let mut files: Vec<_> = {
-            let model = self.model.borrow();
-            targets.iter().filter_map(|id| Some(model.library.photo(*id)?.file)).collect()
-        };
-        files.sort_unstable();
-        files.dedup();
-        let (mut gone, mut problem) = (0, None);
+        let ToBin { files, copies, beside } = self.model.borrow().files_to_bin(targets);
+        let (mut gone, mut lines, mut left) = (0, Vec::new(), Vec::new());
         for file in files {
             let Some(path) = self.model.borrow().library.file_path(file) else { continue };
             // A file that is gone already only has to leave the library.
             if path.exists()
                 && let Err(e) = bin::throw_away(&path)
             {
-                problem = Some(format!("{}: {e:#}", folders::name(&path)));
+                lines.push(format!("{}: {e:#}", folders::name(&path)));
+                left.extend(self.model.borrow().library.versions(file).first());
                 continue;
             }
-            for sidecar in pm_catalog::xmp::sidecars(&path) {
-                let _ = bin::throw_away(&sidecar);
+            let jpegs = beside.get(&path).cloned().unwrap_or_default();
+            for other in pm_catalog::xmp::sidecars(&path).into_iter().chain(jpegs) {
+                let _ = bin::throw_away(&other);
             }
             gone += 1;
             let mut model = self.model.borrow_mut();
@@ -675,10 +679,34 @@ impl App {
             model.library.change_all(&versions, |p| p.removed = true);
             model.library.set_missing([file], true);
         }
-        self.model.borrow_mut().relist();
-        match problem {
-            Some(problem) => self.say(format!("Not moved to the bin: {problem}"), true),
-            None => self.say(format!("{} moved to the bin", photos(gone)), false),
+        let mut text = format!("{} moved to the bin", photos(gone));
+        {
+            let mut model = self.model.borrow_mut();
+            model.relist();
+            if !copies.is_empty() {
+                model.remove_copies(&copies);
+                let away = match copies.len() {
+                    1 => "1 virtual copy removed. Its file stays".to_owned(),
+                    n => format!("{n} virtual copies removed. Their files stay"),
+                };
+                text = if gone == 0 { away } else { format!("{text}, {}", away) };
+            }
+        }
+        if lines.is_empty() {
+            return self.say(text, false);
+        }
+        text += &format!(", {} could not be", lines.len());
+        self.tell(text.clone(), Report { photos: left, ..Report::new(text, lines) });
+    }
+
+    /// Says what went wrong, with all of it one click away.
+    fn tell(&mut self, text: String, report: Report) {
+        self.say(text, true);
+        if let Some(status) = &mut self.status {
+            status.offer = Some(Offer::Report(report.clone()));
+        }
+        if report.lines.len() > 1 && self.model.borrow_mut().report(report) {
+            self.status = None;
         }
     }
 

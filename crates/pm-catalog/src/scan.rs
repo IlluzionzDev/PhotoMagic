@@ -1,6 +1,6 @@
 //! Finding photos on disk and reading what they say about themselves.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -49,9 +49,28 @@ pub fn is_photo(path: &Path) -> bool {
     is_raw(path) || (is_finished(path) && !is_hidden(path))
 }
 
+/// The same for all files that a camera made of one photo.
+fn stem(path: &Path) -> String {
+    path.with_extension("").to_string_lossy().to_lowercase()
+}
+
+/// The JPEGs that lie beside RAW files under the same name, for each of those that
+/// has any.
+pub fn beside_raw(files: &[PathBuf]) -> HashMap<PathBuf, Vec<PathBuf>> {
+    let raw: Vec<&PathBuf> = files.iter().filter(|f| is_raw(f)).collect();
+    let folders: BTreeSet<&Path> = raw.iter().filter_map(|f| f.parent()).collect();
+    let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for entry in folders.into_iter().filter_map(|f| std::fs::read_dir(f).ok()).flatten().flatten() {
+        let path = entry.path();
+        if has_extension(&path, &PAIRED) && !is_hidden(&path) {
+            found.entry(stem(&path)).or_default().push(path);
+        }
+    }
+    raw.into_iter().filter_map(|f| Some((f.clone(), found.get(&stem(f))?.clone()))).collect()
+}
+
 /// Leaves out the pictures that a camera saved along with its RAW files.
 pub(crate) fn without_pairs<T>(photos: &mut Vec<T>, path: impl Fn(&T) -> PathBuf) {
-    let stem = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
     let raw: HashSet<String> =
         photos.iter().map(&path).filter(|p| is_raw(p)).map(|p| stem(&p)).collect();
     photos.retain(|photo| {
@@ -72,9 +91,19 @@ pub fn list_folders(folder: &Path) -> Vec<PathBuf> {
     folders
 }
 
-/// Photos in a folder and in all the folders inside it, in order. Also counts
-/// the pictures and videos that cannot be used. Stops early if told to.
-pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<PathBuf>, usize)> {
+/// What there is in a folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub photos: Vec<PathBuf>,
+    /// Pictures and videos that cannot be used.
+    pub others: usize,
+    /// JPEGs that a camera saved beside its RAW files. Those are the same photos.
+    pub paired: usize,
+}
+
+/// Photos in a folder and in all the folders inside it, in order. Stops early if
+/// told to.
+pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<Found> {
     let (mut photos, mut others) = (Vec::new(), 0);
     let mut waiting = vec![folder.to_owned()];
     let mut first = true;
@@ -105,9 +134,10 @@ pub fn find_photos(folder: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<PathBu
             }
         }
     }
+    let all = photos.len();
     without_pairs(&mut photos, PathBuf::clone);
     photos.sort();
-    Ok((photos, others))
+    Ok(Found { others, paired: all - photos.len(), photos })
 }
 
 /// How large a file is, and when it was last written, in seconds.
@@ -189,13 +219,19 @@ mod tests {
         ] {
             scratch.file(file, b"x");
         }
-        let (photos, others) = find_photos(&scratch.0, &|| false).unwrap();
-        let names: Vec<_> =
-            photos.iter().map(|p| p.strip_prefix(&scratch.0).unwrap().to_str().unwrap()).collect();
+        let found = find_photos(&scratch.0, &|| false).unwrap();
+        let names: Vec<_> = found
+            .photos
+            .iter()
+            .map(|p| p.strip_prefix(&scratch.0).unwrap().to_str().unwrap())
+            .collect();
         assert_eq!(
-            (names, others),
-            (vec!["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw", "b/scan.jpg"], 1)
+            (names, found.others, found.paired),
+            (vec!["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw", "b/scan.jpg"], 1, 1)
         );
+        let beside = beside_raw(&[scratch.0.join("1.cr3"), scratch.0.join("2.CR3")]);
+        assert_eq!(beside[&scratch.0.join("1.cr3")], [scratch.0.join("1.JPG")]);
+        assert_eq!(beside.len(), 1);
         assert_eq!(list_folders(&scratch.0), [scratch.0.join("b")]);
         let check = check_folder(&scratch.0).files.unwrap();
         assert_eq!(check.len(), 2);

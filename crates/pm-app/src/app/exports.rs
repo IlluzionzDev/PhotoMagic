@@ -22,7 +22,7 @@ use super::{App, Message, Status};
 use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
-use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report, Run};
+use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report, Run, Spared};
 
 /// How the current batch of exports is going. Counted in files, of which there
 /// can be several from each photo.
@@ -31,6 +31,9 @@ pub(super) struct Exports {
     pub total: usize,
     pub done: usize,
     failures: Vec<String>,
+    /// The photos that they are about.
+    failed: Vec<PhotoId>,
+    spared: Spared,
     skipped: usize,
     several: bool,
     /// Made from smart previews.
@@ -170,7 +173,7 @@ impl App {
                 return;
             }
         }
-        let (photos, mut batch) = {
+        let (photos, mut batch, rejected) = {
             let model = self.model.borrow();
             if let Err(problem) = model.export_example() {
                 drop(model);
@@ -178,12 +181,14 @@ impl App {
             }
             let photos = model.photos_to_export(scope);
             let batch = model.export_batch(&photos, model.export_outputs());
-            (photos, batch)
+            let rejected = model.photos_of(scope).len() - photos.len();
+            (photos, batch, rejected)
         };
         if photos.is_empty() || !self.ask_about_existing(&mut batch) {
             return;
         }
         self.start_batch();
+        self.exports.spared.rejected += rejected;
         {
             let mut model = self.model.borrow_mut();
             model.close_dialog();
@@ -218,6 +223,8 @@ impl App {
         run: &Arc<Run>,
     ) {
         self.start_batch();
+        self.exports.spared.rejected += run.spared.rejected;
+        self.exports.spared.edited += run.spared.edited;
         if !run.seals.is_empty() {
             let left = photos.iter().map(|id| (*id, batch.outputs.len())).collect();
             self.exports.sealing.push(Sealing { run: run.clone(), batch: batch.clone(), left });
@@ -334,6 +341,9 @@ impl App {
             }
             Err(e) => {
                 self.exports.failures.push(format!("{}: {e:#}", folders::name(&outcome.source)));
+                if self.exports.failed.last() != Some(&photo) {
+                    self.exports.failed.push(photo);
+                }
             }
         }
         self.finish_exports();
@@ -388,10 +398,11 @@ impl App {
         let Exports { done, failures, skipped, reduced, .. } = &self.exports;
         let (done, skipped, reduced) = (*done, *skipped, *reduced);
         let made = done - failures.len() - skipped;
-        let there = match skipped {
+        let mut there = match skipped {
             0 => String::new(),
             n => format!(", {n} skipped as they were there already"),
         };
+        there += &self.exports.spared.text();
         let offer = (made > 0).then_some(Offer::ShowExported);
         // With several files from each photo, those are what was counted.
         let what = if self.exports.several { files } else { photos };
@@ -400,7 +411,8 @@ impl App {
             let about = format!("{} exported, {failed} failed{there}", what(made));
             let text = format!("{about}. {first}");
             let title = format!("{failed} of {} could not be exported", files(done));
-            let report = Report::new(title, failures.clone());
+            let photos = self.exports.failed.clone();
+            let report = Report { photos, ..Report::new(title, failures.clone()) };
             let details = Some(Offer::Report(report.clone()));
             self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, details);
             self.status = Some(Status { text, is_problem: true, until: None, offer });

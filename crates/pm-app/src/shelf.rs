@@ -12,6 +12,7 @@ use pm_catalog::{
 };
 use slint::{ComponentHandle, Model as _, SharedString, VecModel};
 
+use crate::flow::{bin_text, count};
 use crate::model::{
     Action, Dialog, Field, INTERFACE_SIZES, ImportFolder, Model, Offer, QUICK_DEVELOP, RowKind,
     Screen, SourceRow, Tag, Ticks,
@@ -327,6 +328,14 @@ impl Shelf {
         if import.others > 0 {
             summary += &format!(" {} other files cannot be used.", import.others);
         }
+        if import.paired > 0 {
+            let stay = match plan.handling {
+                Handling::Move => " and stay where they are",
+                _ => "",
+            };
+            let jpegs = count(import.paired, "JPEG");
+            summary += &format!(" {jpegs} beside RAW files are left out{stay}.");
+        }
         importing.set_summary(summary.trim().into());
         importing.set_problem(model.import_problem().into());
         importing.set_handling(match plan.handling {
@@ -454,8 +463,10 @@ impl Shelf {
             }
             Some(Dialog::RemoveRejected) => {
                 if opened {
-                    dialogs.set_rejected_count(model.rejected().len() as i32);
+                    let rejected = model.rejected();
+                    dialogs.set_rejected_count(rejected.len() as i32);
                     dialogs.set_rejected_place(model.source_name().into());
+                    dialogs.set_rejected_about(bin_text(&model.files_to_bin(&rejected)).into());
                 }
                 dialogs.set_current(ui::Dialog::Rejected);
             }
@@ -466,6 +477,8 @@ impl Shelf {
                 }
                 let undo = report.undo.map(Offer::UndoBatch);
                 dialogs.set_report_undoes(undo.is_some_and(|o| model.still_offers(&o)));
+                dialogs.set_report_selects(!report.photos.is_empty());
+                dialogs.set_report_retries(report.again.is_some());
                 dialogs.set_current(ui::Dialog::Report);
             }
             Some(Dialog::Problem(text)) => {
@@ -670,12 +683,12 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
     });
     on!(Details.on_written keep, |m, s| m.finish_draft());
 
-    on!(Importing.on_choose_folder release, |m, s, which| {
-        m.actions.push(Action::ChooseImportFolder(match which {
-            0 => ImportFolder::From,
-            1 => ImportFolder::Into,
-            _ => ImportFolder::Backup,
-        }));
+    on!(Importing.on_choose_folder release, |m, s, which, x, y| {
+        m.actions.push(match which {
+            0 => Action::ChooseImportFrom([x, y]),
+            1 => Action::ChooseImportFolder(ImportFolder::Into),
+            _ => Action::ChooseImportFolder(ImportFolder::Backup),
+        });
     });
     on!(Importing.on_clear_backup release, |m, s| m.import.plan.backup = None);
     on!(Importing.on_set_handling release, |m, s, i| {

@@ -542,6 +542,7 @@ fn a_wish_for_given_photos_is_not_kept_for_next_time() {
         only_unedited: false,
         skip_rejected: false,
         photos: Some(only),
+        reference: None,
     });
     m.work_through(100);
     assert_eq!(edited(&m), [4]);
@@ -616,7 +617,7 @@ fn rejected_photos_are_left_out_of_long_jobs_unless_nothing_else_is_selected() {
         Action::Say { text, .. } => Some(text.as_str()),
         _ => None,
     });
-    assert_eq!(said, Some("Grey: 3 photos, 2 left alone"));
+    assert_eq!(said, Some("Grey: 3 photos, 2 rejected left out"));
     // Whoever selects only rejected photos means them.
     m.selection = [3, 4].into();
     m.index = 3;
@@ -635,4 +636,87 @@ fn a_small_window_has_everything_in_one_menu() {
         (names[1], names[3], names.last().copied()),
         ("Match light to this photo", "First look", Some("All presets…"))
     );
+}
+
+#[test]
+fn a_workflow_that_was_not_saved_can_be_gone_on_with() {
+    let mut m = several();
+    press(&mut m, "Alt+W");
+    m.close_dialog();
+    assert!(m.actions.is_empty(), "nothing was lost");
+    press(&mut m, "Alt+W");
+    m.workflow_form.workflow.name = "Evening".into();
+    m.workflow_form.workflow.steps = vec![Step::Straighten];
+    press(&mut m, "Escape");
+    assert_eq!(m.dialog, None);
+    let form = m.actions.iter().find_map(|a| match a {
+        Action::Say { offer: Some(Offer::GoOnWithWorkflow(form)), .. } => Some(form.clone()),
+        _ => None,
+    });
+    press(&mut m, "Alt+W");
+    m.close_dialog();
+    m.open_form(*form.expect("a way back"));
+    assert_eq!(m.dialog, Some(Dialog::Workflow));
+    assert_eq!(m.workflow_form.workflow.name, "Evening");
+    m.actions.clear();
+    m.save_workflow(false);
+    let says = m.actions.iter().any(|a| matches!(a, Action::Say { .. }));
+    assert!(!says && m.workflows.workflows.last().unwrap().name == "Evening");
+}
+
+#[test]
+fn a_mask_that_was_worked_on_by_hand_stays() {
+    let mut m = several();
+    press(&mut m, "Alt+S");
+    m.work_through(100);
+    assert_eq!(of(&m, 0).masks[0].amount, 100.0);
+    go(&mut m, 1);
+    m.edit("Mask", "", |s| s.masks[0].adjust.exposure = 1.0);
+    m.show_screen(Screen::Grid);
+    press(&mut m, "Cmd+A");
+    m.act_on_photos(Step::LiftSubject(140.0));
+    m.work_through(100);
+    let masks = |i: usize| of(&m, i).masks.iter().map(|m| m.amount).collect::<Vec<_>>();
+    assert_eq!((masks(0), masks(1)), (vec![140.0], vec![100.0]));
+    assert_eq!(of(&m, 1).masks[0].adjust.exposure, 1.0);
+}
+
+#[test]
+fn what_went_wrong_is_tried_again_only_where_it_did() {
+    let mut m = several();
+    press(&mut m, "Cmd+U");
+    let run = runs(&mut m).remove(0);
+    let (failed, unready) = (m.photos[1], m.photos[3]);
+    // By then something else is selected.
+    m.selection = [4].into();
+    m.index = 4;
+    let again = Again { wish: run.wish.clone(), photos: vec![failed], unready: vec![unready] };
+    let text = serde_json::to_vec(&again).unwrap();
+    assert_eq!(serde_json::from_slice::<Again>(&text).unwrap(), again, "it can be kept");
+    let report = Report { again: Some(Box::new(again)), ..Report::new("Oh", vec![]) };
+    assert!(m.report(report.clone()));
+    assert!(!m.report(report), "there is one already");
+    m.try_reported_again();
+    assert_eq!(m.dialog, None);
+    let runs = runs(&mut m);
+    let what: Vec<_> = runs.iter().map(|r| (r.deeds.len(), r.photos.clone())).collect();
+    assert_eq!(what, [(0, vec![unready]), (1, vec![failed])]);
+    assert!(runs[0].prepare);
+
+    m.report(Report { photos: vec![failed, unready], ..Report::new("Oh", vec![]) });
+    m.select_reported();
+    assert_eq!(m.selection, [1, 3].into());
+}
+
+#[test]
+fn what_is_left_of_a_workflow_that_exports_is_only_the_files() {
+    let steps = [
+        Step::AutoTone,
+        Step::Stars(3),
+        Step::Export("Web".into()),
+        Step::BlackAndWhite,
+        Step::Label(Label::Green),
+    ];
+    let wish = Wish { steps: steps.to_vec(), ..Wish::default() };
+    assert_eq!(wish.only_files().steps, [steps[2].clone(), steps[4].clone()]);
 }

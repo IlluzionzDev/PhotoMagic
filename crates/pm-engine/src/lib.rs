@@ -29,7 +29,7 @@ pub use develop::{Develop, needs_detail};
 pub use fill::{FILL_SIDE, Fill, Removal};
 pub use found::{Map, Small};
 pub use gpu::Gpu;
-pub use grid::{Mark, ThumbnailGrid, Tile};
+pub use grid::{Mark, ThumbnailGrid, Tile, mark_unit};
 pub use histogram::{Histogram, HistogramReader};
 pub use memory::{memory_in_use_mb, release_freed_memory};
 pub use output::{Output, Proof, ProofLook};

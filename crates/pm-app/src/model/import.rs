@@ -26,6 +26,8 @@ pub struct ImportScreen {
     pub found: Vec<Candidate>,
     /// Pictures and videos that cannot be used.
     pub others: usize,
+    /// JPEGs beside RAW files, which are the same photos.
+    pub paired: usize,
     pub ticked: BTreeSet<usize>,
     pub scroll: f32,
     /// Goes up with every search, to tell its pictures from earlier ones.
@@ -76,6 +78,7 @@ impl ImportScreen {
 /// What to ask a folder for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportFolder {
+    /// Any folder, even if there are memory cards.
     From,
     Into,
     Backup,
@@ -98,7 +101,8 @@ impl Model {
         self.show_screen(Screen::Import);
         let import = &mut self.import;
         import.round += 1;
-        (import.looking, import.others, import.scroll) = (true, 0, 0.0);
+        (import.looking, import.scroll) = (true, 0.0);
+        (import.others, import.paired) = (0, 0);
         (import.at, import.large) = (None, false);
         import.found.clear();
         import.ticked.clear();
@@ -108,9 +112,10 @@ impl Model {
     }
 
     /// The search has ended. Everything new starts out ticked.
-    pub fn import_found(&mut self, found: Vec<Candidate>, others: usize) {
+    pub fn import_found(&mut self, found: Vec<Candidate>, others: usize, paired: usize) {
         let import = &mut self.import;
-        (import.looking, import.others) = (false, others);
+        import.looking = false;
+        (import.others, import.paired) = (others, paired);
         import.found = found;
         import.ticked = import.those(Ticks::New);
         self.rearrange();

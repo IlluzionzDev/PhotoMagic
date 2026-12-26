@@ -650,7 +650,7 @@ fn copying_from_a_card_sorts_photos_by_date() {
     assert!(files.iter().all(|f| f.exists()) && unfinished(&scratch.0).is_empty());
     // Nothing twice, and nothing left half done.
     assert_eq!(import(plan.clone(), &scratch.0, &mut library).1, 4);
-    let (found, _) = find_photos(&scratch.0.join("Photos"), &|| false).unwrap();
+    let found = find_photos(&scratch.0.join("Photos"), &|| false).unwrap().photos;
     assert_eq!(found.len(), 4);
     // Unless asked for, and then without replacing anything that differs.
     let other = Sample { seed: 77, ..Default::default() }.dng();
@@ -691,7 +691,7 @@ fn originals_are_deleted_only_once_their_copies_are_safe() {
     let (added, _, problems) = import(left[0].clone(), &scratch.0, &mut library);
     assert_eq!((added, problems.len()), (4, 1));
     assert_eq!(files.iter().filter(|f| f.exists()).count(), 1, "only the damaged one stays");
-    let (found, _) = find_photos(&scratch.0.join("Photos"), &|| false).unwrap();
+    let found = find_photos(&scratch.0.join("Photos"), &|| false).unwrap().photos;
     assert_eq!(found.len(), 4);
     assert!(unfinished(&scratch.0).is_empty());
 

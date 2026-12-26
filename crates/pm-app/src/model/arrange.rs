@@ -101,9 +101,15 @@ impl Model {
         });
     }
 
+    /// Whether there is room for stars and flags below the pictures in the grid.
+    pub fn has_captions(&self) -> bool {
+        self.thumb_marks && self.screen != Screen::Import
+    }
+
     fn spacing(&self) -> Spacing {
         let gap = if self.thumb_marks { 2.0 * FRAME + 2.0 } else { 2.0 * THIN_FRAME };
-        let caption = if self.thumb_marks { FOOTER } else { 0.0 };
+        // Photos to import have no marks yet.
+        let caption = if self.has_captions() { FOOTER } else { 0.0 };
         Spacing { height: self.thumb_size / 1.5, gap, caption }.scaled(self.scale)
     }
 

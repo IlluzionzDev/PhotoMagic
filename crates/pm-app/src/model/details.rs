@@ -394,6 +394,8 @@ impl Model {
             differs: bool,
             changed: bool,
         }
+        // The steps work all the same.
+        let nothing = vec![("–".to_owned(), false); QUICK_DEVELOP.len()];
         let mut shown: Vec<Shown> = Vec::new();
         let mut starts = HashMap::new();
         for id in self.quick_photos() {
@@ -407,7 +409,7 @@ impl Model {
                     (start, start)
                 }
                 // It has not been read yet, or it cannot be.
-                None => return vec![Default::default(); QUICK_DEVELOP.len()],
+                None => return nothing,
             };
             let is_first = shown.is_empty();
             for (i, (_, slider, _)) in QUICK_DEVELOP.iter().enumerate() {
@@ -423,7 +425,7 @@ impl Model {
             }
         }
         if shown.is_empty() {
-            return vec![Default::default(); QUICK_DEVELOP.len()];
+            return nothing;
         }
         let text = |((_, slider, _), shown): (&(_, Slider, _), &Shown)| match shown.value {
             _ if shown.differs => ("Mixed".into(), shown.changed),

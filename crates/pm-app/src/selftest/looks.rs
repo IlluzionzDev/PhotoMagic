@@ -51,8 +51,11 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     {
         let mut model = app.model.borrow_mut();
         (0..7).step_by(2).for_each(|kind| model.add_step(kind));
-        [8, 11, 15].into_iter().for_each(|kind| model.add_step(kind));
+        [8, 11].into_iter().for_each(|kind| model.add_step(kind));
     }
+    settle(app)?;
+    // The last one has to come into view.
+    app.model.borrow_mut().add_step(15);
     look(app, folder, "a5-workflow")?;
     key(app, Key::Escape);
     dialog(app, folder, Command::Palette, "a6-palette")?;

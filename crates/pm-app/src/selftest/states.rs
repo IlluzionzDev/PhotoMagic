@@ -52,7 +52,9 @@ fn trust(app: &mut App, folder: &Path) -> Result<()> {
     };
     let lines = vec!["IMG_0001.CR3: the file is damaged".to_owned()];
     let title = "Black and white: 1 photo went wrong".to_owned();
-    app.model.borrow_mut().report(Report { title, lines, undo: Some(batch) });
+    let photos = vec![app.model.borrow().photos[2]];
+    let report = Report { undo: Some(batch), photos, ..Report::new(title, lines) };
+    app.model.borrow_mut().report(report);
     look(app, folder, "v02-report")?;
     app.ui.global::<ui::Dialogs>().invoke_undo_report();
     settle(app)?;
@@ -96,6 +98,17 @@ fn trust(app: &mut App, folder: &Path) -> Result<()> {
     choose(app, 0..4)?;
     dialog(app, folder, Command::Export, "v05-export-kinds")?;
     app.model.borrow_mut().exports.ticked.clear();
+    command(app, Command::Export)?;
+    settle(app)?;
+    let size = app.ui.window().size().to_logical(app.ui.window().scale_factor());
+    let position = at(size.width / 2.0 + 100.0, size.height / 2.0);
+    app.ui_window.send(UiEvent::PointerMoved { position });
+    app.ui_window.send(UiEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -2000.0 });
+    look(app, folder, "v08-export-end")?;
+    let scrolled = app.ui.global::<ui::Exporting>().get_scrolled();
+    ensure!(scrolled < -100.0, "the export form only scrolled to {scrolled}");
+    key(app, Key::Escape);
+    settle(app)?;
     dialog(app, folder, Command::NewCollection, "v06-new-collection")
 }
 

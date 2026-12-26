@@ -1162,7 +1162,7 @@ fn only_ticked_photos_are_imported() {
     m.look_in("/card".into());
     assert_eq!(m.screen, Screen::Import);
     let found = |name: &str, known| Candidate { path: format!("/card/{name}.cr3").into(), known };
-    m.import_found(vec![found("x", false), found("a", true), found("y", false)], 2);
+    m.import_found(vec![found("x", false), found("a", true), found("y", false)], 2, 0);
     assert_eq!(m.import.ticked, [0, 2].into(), "what is there already is not ticked");
     m.import.plan.handling = Handling::Copy;
     assert!(!m.import_problem().is_empty(), "there is nowhere to copy them to");
@@ -1184,7 +1184,7 @@ fn photos_to_import_can_be_looked_at_and_ticked_with_the_keyboard() {
     let mut m = model();
     m.look_in("/card".into());
     let found = |i: usize| Candidate { path: format!("/card/{i}.cr3").into(), known: i == 3 };
-    m.import_found((0..40).map(found).collect(), 0);
+    m.import_found((0..40).map(found).collect(), 0, 0);
     press(&mut m, "Right");
     assert_eq!(m.import.at, Some(0), "the first key shows where it starts from");
     press(&mut m, "Right");
@@ -1631,7 +1631,7 @@ fn masks_that_models_find_need_no_drawing() {
     assert_eq!((first(&m, 1).shape, first(&m, 1).inverted), (Shape::Subject, true));
 
     // People, whole or in parts.
-    press(&mut m, "Shift+P");
+    press(&mut m, "Alt+Shift+P");
     assert_eq!(m.body_parts(), Some(&[][..]));
     m.toggle_body(Some(pm_edit::Body::Hair));
     m.toggle_body(Some(pm_edit::Body::Face));

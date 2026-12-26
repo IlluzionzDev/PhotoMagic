@@ -889,6 +889,22 @@ export component Sheet inherits Rectangle {
     @children
 }
 
+// At the end of something that scrolls, as long as there is more below. Lies over it, and
+// is equally large.
+export component More inherits Rectangle {
+    in property <bool> there;
+    in property <color> ground: Theme.raised;
+    Rectangle {
+        x: 0px;
+        y: parent.height - self.height;
+        width: parent.width - 10px;
+        height: 26px;
+        background: @linear-gradient(180deg, root.ground.with-alpha(0) 0%, root.ground 100%);
+        opacity: root.there ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+}
+
 // The top of a dialog, with a way out.
 export component SheetTitle inherits HorizontalLayout {
     in property <string> text;

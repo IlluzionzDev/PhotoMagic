@@ -310,7 +310,7 @@ impl Model {
         let id = self.photos.get(index);
         let Some(photo) = id.and_then(|id| self.library.photo(*id)) else { return false };
         let (rating, flag) = (photo.rating, photo.flag);
-        let unit = self.scale * (width / (92.0 * self.scale)).clamp(0.55, 1.0);
+        let unit = pm_engine::mark_unit(width, height, self.scale);
         let star = ((x - left - 5.0 * unit) / (12.0 * unit)).round();
         let from_right = left + width - x;
         let middle = if photo.label == Label::None { 5.0 } else { 24.0 } * unit;
@@ -808,11 +808,13 @@ impl Model {
             C::AutoSync => {
                 self.auto_sync = !self.auto_sync;
                 self.dirty = true;
-                self.say(match (self.auto_sync, self.selection.len() > 1) {
-                    (false, _) => "Auto Sync is off",
-                    (true, true) => "Auto Sync is on: changes go to every selected photo",
-                    (true, false) => {
-                        "Auto Sync is on. Select several photos in the library to use it"
+                self.say(match (self.auto_sync, self.selection.len()) {
+                    (false, _) => "Changes go only to the photo on screen".into(),
+                    (true, 2..) => {
+                        format!("Changes go to all {} selected photos", self.selection.len())
+                    }
+                    (true, _) => {
+                        "Changes go to all selected photos, as soon as there are several".into()
                     }
                 });
             }
@@ -824,6 +826,7 @@ impl Model {
                 self.selection = [self.index].into();
                 self.dirty = true;
             }
+            C::SelectPrevious => self.select_previous(),
             C::Palette => self.open_palette(),
             C::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
 

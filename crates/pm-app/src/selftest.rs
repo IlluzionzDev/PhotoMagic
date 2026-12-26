@@ -989,7 +989,7 @@ fn culling(app: &mut App, folder: &Path) -> Result<()> {
         let model = app.model.borrow();
         let [x, y, w, h] = model.grid_rows().rect(2).map(|v| v / model.scale);
         // The fourth star, in the middle of the strip below the picture.
-        let star = x + (5.0 + 3.0 * 12.0) * (w / 92.0).min(1.0);
+        let star = x + (5.0 + 3.0 * 12.0) * pm_engine::mark_unit(w, h, 1.0);
         (star, y - model.scroll / model.scale + h + FRAME + FOOTER / 2.0)
     };
     // It does not have to be selected first.
@@ -1179,7 +1179,7 @@ fn importing(app: &mut App, folder: &Path) -> Result<()> {
     let time = start.elapsed().as_secs_f64();
     let here = app.model.borrow().photos.len();
     ensure!(here == found.min(3), "{here} photos arrived");
-    let copies = pm_catalog::find_photos(&into, &|| false)?.0;
+    let copies = pm_catalog::find_photos(&into, &|| false)?.photos;
     ensure!(copies.len() == here, "{} files were copied", copies.len());
     println!("import: {here} photos copied, checked and listed in {time:.1} s");
     wait_until(app, "loading them", |app| app.blank_cells == 0)?;

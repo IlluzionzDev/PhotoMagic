@@ -6,7 +6,7 @@ use pm_engine::{Gpu, Histogram, Mark, ThumbnailGrid, Tile};
 
 use super::App;
 use crate::loader::{DrawJob, ThumbJob, Thumbnail};
-use crate::model::{FOOTER, FRAME, Model, STRIP, Screen, THIN_FRAME};
+use crate::model::{Compare, FOOTER, FRAME, Model, STRIP, Screen, THIN_FRAME};
 
 /// The sides of the squares that pictures in the survey are kept in: usually, and
 /// when only a few share a large screen. Cameras put pictures of that size into their
@@ -96,7 +96,8 @@ fn mark_of(model: &Model, index: usize) -> Mark {
         label: photo.label as u8,
         copy: photo.copy > 0,
         missing: file.missing,
-        faded: photo.flag == Flag::Rejected,
+        // The one at hand has to be seen as it is.
+        faded: photo.flag == Flag::Rejected && index != model.index,
         soft,
         closed_eyes,
         hovered: model.hover == Some(index),
@@ -183,7 +184,7 @@ impl App {
                     key,
                     rect: [x, y - scroll, w, h],
                     frame: if marks { FRAME } else { THIN_FRAME } * model.scale,
-                    footer: if marks { FOOTER * model.scale } else { 0.0 },
+                    footer: if model.has_captions() { FOOTER * model.scale } else { 0.0 },
                     mark,
                 }
             })
@@ -282,14 +283,20 @@ impl App {
         }
         let side = self.thumbs.grid.as_ref().map_or(0, ThumbnailGrid::side);
         self.request(model, side, &near);
+        let best = match model.compare {
+            Compare::Reference(id) if model.screen == Screen::Compare => Some(id),
+            _ => None,
+        };
         let tiles: Vec<Tile> = rects
             .into_iter()
-            .map(|(i, rect)| Tile {
-                key: model.photos[i].0,
-                rect,
-                frame: THIN_FRAME * model.scale,
-                footer: 0.0,
-                mark: mark_of(model, i),
+            .map(|(i, rect)| {
+                let mut mark = mark_of(model, i);
+                // The other one of the two that are compared.
+                if best == Some(model.photos[i]) {
+                    (mark.selected, mark.faded) = (true, false);
+                }
+                let frame = THIN_FRAME * model.scale;
+                Tile { key: model.photos[i].0, rect, frame, footer: 0.0, mark }
             })
             .collect();
         let size = |t: &wgpu::Texture| (t.width(), t.height());

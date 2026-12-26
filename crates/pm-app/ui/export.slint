@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import {
     DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogLevel, DialogTabs as Tabs,
-    DialogTick as Tick, Reach, Sheet, SheetTitle,
+    DialogTick as Tick, More, Reach, Sheet, SheetTitle,
 } from "controls.slint";
 
 // Everything in the form that is typed, ticked or chosen.
@@ -44,6 +44,8 @@ export struct ExportPresetRow { name: string, ticked: bool, chosen: bool }
 export struct ExportKind { name: string, about: string, folder: string }
 
 export global Exporting {
+    // How far the form is scrolled.
+    in-out property <length> scrolled;
     in-out property <ExportForm> form;
     // Something in the form has changed.
     callback changed;
@@ -518,11 +520,21 @@ export component ExportDialog inherits Sheet {
                         toggled => { Exporting.toggle-skips(); }
                     }
                 }
-                ScrollView {
+                Rectangle {
                     vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    if Exporting.ticked == 0: Form { width: parent.content-width; }
-                    if Exporting.ticked != 0: Kinds { width: parent.content-width; }
+                    scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        content-width: self.visible-width;
+                        changed content-y => { Exporting.scrolled = self.content-y; }
+                        // Only what is always there counts for how far it scrolls.
+                        VerticalLayout {
+                            alignment: start;
+                            if Exporting.ticked == 0: Form { }
+                            if Exporting.ticked != 0: Kinds { }
+                        }
+                    }
+                    More { there: scroll.content-height + scroll.content-y > scroll.height + 6px; }
                 }
             }
         }

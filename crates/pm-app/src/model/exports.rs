@@ -150,7 +150,7 @@ impl Model {
     /// The same without the rejected ones, unless the dialog says otherwise.
     pub fn photos_to_export(&self, scope: ExportScope) -> Vec<PhotoId> {
         match scope {
-            ExportScope::Targets => self.targets(),
+            ExportScope::Targets => self.without_rejected(self.targets()),
             _ => self.wanted(self.photos_of(scope)),
         }
     }

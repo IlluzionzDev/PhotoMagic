@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use pm_catalog::{
-    Collection, CollectionId, Flag, KeywordId, Kind, Label, Listing, PhotoId, QUICK, Query, Source,
-    Step, look_of,
+    Collection, CollectionId, FileId, Flag, KeywordId, Kind, Label, Listing, PhotoId, QUICK, Query,
+    Source, Step, look_of,
 };
 use pm_edit::{History, Settings};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,16 @@ impl Screen {
     pub fn is_library(self) -> bool {
         matches!(self, Self::Grid | Self::Loupe | Self::Compare | Self::Survey)
     }
+}
+
+/// What goes to the bin along with some photos, and what stays.
+#[derive(Debug, Default, PartialEq)]
+pub struct ToBin {
+    pub files: Vec<FileId>,
+    /// Photos that only leave the library, as their file is still needed.
+    pub copies: Vec<PhotoId>,
+    /// JPEGs that go along, by the path of their RAW.
+    pub beside: HashMap<PathBuf, Vec<PathBuf>>,
 }
 
 /// Something that was done and can be taken back.
@@ -158,8 +168,8 @@ impl Model {
         }
     }
 
-    /// The photos that stars, flags and labels go to. Among several that are being
-    /// compared it is one, as the point is to tell them apart.
+    /// The photos that stars, flags and labels go to, or that leave the library. Among
+    /// several that are being compared it is one, as the point is to tell them apart.
     pub fn marked(&self) -> Vec<PhotoId> {
         match self.screen {
             Screen::Survey => self.current().into_iter().collect(),
@@ -531,7 +541,7 @@ impl Model {
     /// Adds the photos to a collection, or takes them out if all of them are in
     /// it already.
     pub fn toggle_collected(&mut self, collection: CollectionId) {
-        let targets = self.targets();
+        let targets = self.marked();
         let Some(name) = self.library.collection(collection).map(|c| c.name.clone()) else {
             return;
         };
@@ -643,7 +653,7 @@ impl Model {
     /// Takes photos out of the collection being shown, or else out of the
     /// library. The files stay where they are.
     pub fn remove_photos(&mut self) {
-        let targets = self.targets();
+        let targets = self.marked();
         if targets.is_empty() {
             return;
         }
@@ -680,6 +690,11 @@ impl Model {
         }
     }
 
+    /// Takes out virtual copies whose file is still needed.
+    pub fn remove_copies(&mut self, copies: &[PhotoId]) {
+        self.step("Remove virtual copies", |l| l.change_all(copies, |p| p.removed = true));
+    }
+
     /// Takes out the rejected photos, perhaps with their files.
     pub fn remove_rejected(&mut self, files: bool) {
         self.dialog = None;
@@ -692,6 +707,92 @@ impl Model {
             let photos = if count == 1 { "1 photo".into() } else { format!("{count} photos") };
             self.offer_undo(format!("{photos} removed from the library"));
         }
+    }
+
+    /// Shows some photos in the grid and selects them, in the whole library if not all
+    /// of them are on show here. Returns how many that are.
+    pub fn select_photos(&mut self, photos: &[PhotoId]) -> usize {
+        self.show_screen(Screen::Grid);
+        self.refresh();
+        let wanted: HashSet<_> = photos.iter().collect();
+        let places = |m: &Self| -> BTreeSet<usize> {
+            let shown = m.photos.iter().enumerate();
+            shown.filter(|(_, id)| wanted.contains(id)).map(|(i, _)| i).collect()
+        };
+        let mut found = places(self);
+        if found.len() < wanted.len() {
+            self.query.filter = Default::default();
+            self.browse_source(Source::All, None);
+            found = places(self);
+        }
+        let Some(first) = found.first().copied() else {
+            self.say("These photos are not in the library any more");
+            return 0;
+        };
+        self.selection = found;
+        self.actions.push(Action::Show(first));
+        self.dirty = true;
+        self.selection.len()
+    }
+
+    /// Keeps in mind which photos are selected, if there are several. One click is
+    /// enough to lose a selection that took minutes.
+    pub fn note_selection(&mut self) {
+        if self.selection.len() > 1 && self.selection != self.many.0 {
+            self.many = (self.selection.clone(), self.selected());
+        }
+    }
+
+    pub(super) fn select_previous(&mut self) {
+        let before: HashSet<PhotoId> = self.many.1.iter().copied().collect();
+        if before.is_empty() {
+            return self.say("No other photos were selected before");
+        }
+        let shown = self.photos.iter().enumerate();
+        let places: BTreeSet<usize> =
+            shown.filter(|(_, id)| before.contains(id)).map(|(i, _)| i).collect();
+        let Some(first) = places.first().copied() else {
+            return self.say("None of the photos that were selected before are on show here");
+        };
+        let missing = before.len() - places.len();
+        if !places.contains(&self.index) {
+            self.actions.push(Action::Show(first));
+        }
+        self.selection = places;
+        self.dirty = true;
+        let selected = count(self.selection.len(), "photo");
+        self.say(match missing {
+            0 => format!("{selected} selected again"),
+            n => format!("{selected} selected again, {n} more are not on show here"),
+        });
+    }
+
+    /// What goes to the bin with these photos. A file that another photo is made from
+    /// stays, such as when only a virtual copy is rejected.
+    pub fn files_to_bin(&self, photos: &[PhotoId]) -> ToBin {
+        let all: HashSet<PhotoId> = photos.iter().copied().collect();
+        let is_live = |id: &PhotoId| self.library.photo(*id).is_some_and(|p| !p.removed);
+        let mut bin = ToBin::default();
+        let mut seen = HashSet::new();
+        for id in photos {
+            let Some(file) = self.library.photo(*id).map(|p| p.file) else { continue };
+            let versions = self.library.versions(file);
+            if versions.iter().any(|v| is_live(v) && !all.contains(v)) {
+                bin.copies.push(*id);
+            } else if seen.insert(file) {
+                bin.files.push(file);
+            }
+        }
+        // What a camera saved along with a RAW goes with it, or else it would turn up
+        // as a new photo. What was exported from here stays.
+        let paths: Vec<_> = bin.files.iter().filter_map(|f| self.library.file_path(*f)).collect();
+        for (raw, mut beside) in pm_catalog::beside_raw(&paths) {
+            beside.retain(|path| !self.library.is_export(path) && self.library.at(path).is_none());
+            if !beside.is_empty() {
+                bin.beside.insert(raw, beside);
+            }
+        }
+        bin
     }
 
     /// Photos marked as rejected in the folder or collection being shown, also
@@ -791,7 +892,7 @@ impl Model {
         }
     }
 
-    pub(super) fn offer_undo(&mut self, text: String) {
+    pub fn offer_undo(&mut self, text: String) {
         let offer = Some(super::Offer::UndoLast(self.log.changes));
         self.actions.push(Action::Say { text, offer });
     }

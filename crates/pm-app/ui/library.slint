@@ -119,7 +119,7 @@ export component SourceList inherits Rectangle {
                 x: 25px + row.depth * 12px;
                 path: row.icon;
                 size: 14px;
-                colour: row.missing ? Theme.faint : row.current ? Theme.accent : Theme.quiet;
+                colour: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.quiet;
             }
             if !entry.heading: HorizontalLayout {
                 x: 46px + row.depth * 12px;
@@ -258,6 +258,8 @@ export component Stars inherits HorizontalLayout {
     in property <int> count;
     // Says what each of them does, and its key.
     in property <bool> explains;
+    // The photos do not all have the same.
+    in property <bool> mixed;
     callback chosen(int);
     alignment: start;
     horizontal-stretch: 0;
@@ -267,7 +269,12 @@ export component Stars inherits HorizontalLayout {
         height: 22px;
         accessible-role: button;
         accessible-label: (i + 1) + " stars";
-        Icon {
+        if root.mixed && !touch.has-hover: Rectangle {
+            width: 7px;
+            height: 1.5px;
+            background: Theme.quiet;
+        }
+        if !root.mixed || touch.has-hover: Icon {
             path: Icons.star;
             size: 14px;
             thickness: 1.1px;
@@ -287,7 +294,12 @@ export component MarkRow inherits HorizontalLayout {
     spacing: 10px;
     VerticalLayout {
         alignment: center;
-        Stars { explains: true; count: max(0, Details.stars); chosen(n) => { Details.set-stars(n); } }
+        Stars {
+            explains: true;
+            count: max(0, Details.stars);
+            mixed: Details.any && Details.stars < 0;
+            chosen(n) => { Details.set-stars(n); }
+        }
     }
     VerticalLayout {
         alignment: center;
@@ -411,12 +423,10 @@ export component FilterBar inherits Rectangle {
                     active: Filters.has-columns;
                     clicked => { Filters.toggle-columns(); }
                 }
-                TextButton {
-                    icon: Icons.cross;
+                if !Filters.empty: TextButton {
+                    text: "Clear";
                     name: "Clear the filter";
-                    tip: "Clear the filter";
                     compact: true;
-                    enabled: !Filters.empty;
                     clicked => { Filters.clear(); }
                 }
             }
@@ -741,7 +751,8 @@ export global Importing {
     in-out property <string> creator;
     in-out property <string> copyright;
     // From, into or backup.
-    callback choose-folder(int);
+    // Which one, and where a menu would open.
+    callback choose-folder(int, length, length);
     callback clear-backup;
     callback set-handling(int);
     callback set-layout(int);
@@ -796,7 +807,9 @@ component Place inherits Line {
         text: "Choose…";
         compact: true;
         active: true;
-        clicked => { Importing.choose-folder(root.which); }
+        clicked => {
+            Importing.choose-folder(root.which, self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+        }
     }
 }
 

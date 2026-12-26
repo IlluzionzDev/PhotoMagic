@@ -141,9 +141,8 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let blank = vec3f(p.surround + select(0.045, -0.05, is_light));
     var picture = select(shown(image), blank, in.layer == NONE);
     if (in.state & 0x2000u) != 0u {
-        // Less for an import, where they are still being chosen from.
-        let dimmed = select(0.62, 0.45, (in.state & 0x20000u) != 0u);
-        picture = mix(picture, vec3f(p.surround), dimmed);
+        // Something to pass over, that can still be told from the others.
+        picture = mix(picture, vec3f(p.surround), 0.45);
     }
     let inside = cover(photo_edge);
     var colour = vec4f(picture, inside);
@@ -157,13 +156,17 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     }
 
     let ink = select(vec3f(0.86), vec3f(0.10), is_light);
-    // Badges shrink with the picture, so that they never hide much of it.
-    let b = s * clamp(min(in.photo.z, in.photo.w) / (120.0 * s), 0.55, 1.0);
+    // Badges shrink with the picture, so that they never hide much of it. All in a row
+    // are equally high, so theirs are equally large.
+    let b = s * clamp(in.place.w / (120.0 * s), 0.55, 1.0);
     let from_corner = in.photo.xy + in.photo.zw - in.at;
+    let from_top_right = vec2f(in.photo.x + in.photo.z - in.at.x, in.at.y - in.photo.y);
     var badge = 0.0;
+    var corner_used = 0.0;
     if (in.state & 2u) != 0u {
-        // Two small sliders say that a photo has been edited.
-        let at = from_corner - vec2f(13.0, 12.0) * b;
+        // Two small sliders say that a photo has been edited. Without room below the
+        // picture, stars and flags are where they would be.
+        let at = select(from_corner, from_top_right, compact) - vec2f(13.0, 12.0) * b;
         let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
         var lines = min(
             line(at, vec2f(-5.0, -2.8) * b, vec2f(5.0, -2.8) * b, 0.6 * b),
@@ -171,7 +174,7 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         lines = min(lines, min(length(at - vec2f(-1.8, -2.8) * b), length(at - vec2f(2.0, 2.8) * b)) - 2.0 * b);
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72), max(colour.a, back * inside));
         colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(lines) * inside), colour.a);
-        badge = 22.0 * b;
+        if compact { corner_used = 22.0 * b; } else { badge = 22.0 * b; }
     }
     if (in.state & 0x80000u) != 0u {
         // Two photos, one behind the other, for something the library has.
@@ -200,11 +203,9 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         colour = vec4f(mix(colour.rgb, vec3f(0.12), shade), colour.a);
     }
     // What a look at the photo has found wrong with it, in the upper right corner.
-    let from_top_right = vec2f(in.photo.x + in.photo.z - in.at.x, in.at.y - in.photo.y);
-    var corner_used = 0.0;
     if (in.state & 0x8000u) != 0u {
         // A closed eye: a lid with three lashes.
-        let at = from_top_right - vec2f(13.0, 12.0) * b;
+        let at = from_top_right - vec2f(13.0 * b + corner_used, 12.0 * b);
         let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
         let lid = max(abs(length(at + vec2f(0.0, 5.6) * b) - 7.4 * b) - 0.65 * b, -at.y - 1.6 * b);
         var eye = min(lid, line(at, vec2f(0.0, 2.2) * b, vec2f(0.0, 4.6) * b, 0.6 * b));
@@ -212,7 +213,7 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         eye = min(eye, line(side, vec2f(3.6, 1.2) * b, vec2f(4.9, 3.3) * b, 0.6 * b));
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
         colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(eye) * inside), colour.a);
-        corner_used = 22.0 * b;
+        corner_used += 22.0 * b;
     }
     if (in.state & 0x4000u) != 0u {
         // A spot that fades out.
@@ -257,20 +258,24 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     }
 
     // Under the picture: stars on the left, and a flag and the label on the right.
-    // `mark_clicked` in the app knows the same places. Without room there, the flag
-    // and the stars go on the picture itself, in the lower left corner.
+    // `mark_unit` in `grid.rs` tells the app how large they are. Without room there,
+    // they go on the picture itself, above the label.
     let place = select(in.place, in.photo, compact);
-    let unit = select(1.0, 0.8, compact) * s * clamp(place.z / (92.0 * s), 0.55, 1.0);
+    let below = s * clamp(min(place.w / (147.0 * s), place.z / (98.0 * s)), 0.55, 1.0);
+    let on_it = s * clamp(in.place.w / (115.0 * s), 0.5, 0.8);
+    // With five stars, a flag has to fit in next to them.
+    let needed = 12.0 * f32(stars) + select(0.0, 16.0, flag != 0u) + 8.0;
+    let unit = select(below, min(on_it, place.z / needed), compact);
     let bottom = place.y + place.w;
-    let middle = select(bottom + ring_room + in.around.y * 0.5 - 1.0 * s, bottom - 9.0 * unit, compact);
+    let above = select(0.0, 3.0 * s, label != 0u) + 9.0 * unit;
+    let middle = select(bottom + ring_room + in.around.y * 0.5 - 1.0 * s, bottom - above, compact);
     if compact && (stars != 0u || flag != 0u) {
-        let shade = smoothstep(0.0, 1.0, 1.0 - (bottom - in.at.y) / (26.0 * unit));
+        let shade = smoothstep(0.0, 1.0, 1.0 - (bottom - in.at.y) / (above + 17.0 * unit));
         colour = vec4f(mix(colour.rgb, vec3f(0.0), shade * 0.62 * inside), colour.a);
     }
     let aside = select(0.0, 5.0 * unit, compact);
     let mark_ink = select(ink, vec3f(0.96), compact);
-    let after_flag = select(0.0, 15.0 * unit, compact && flag != 0u);
-    let at_stars = in.at - vec2f(place.x + aside + 5.0 * unit + after_flag, middle);
+    let at_stars = in.at - vec2f(place.x + aside + 5.0 * unit, middle);
     let slot = 12.0 * unit;
     let which = clamp(round(at_stars.x / slot), 0.0, 4.0);
     let from_star = at_stars - vec2f(which * slot, 0.0);
@@ -281,8 +286,7 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     }
     let right = place.x + place.z - aside;
     let has_tag = label != 0u && !compact;
-    let flag_from = select(right - select(5.0, 24.0, has_tag) * unit, place.x + aside + 5.0 * unit, compact);
-    let at_flag = in.at - vec2f(flag_from, middle);
+    let at_flag = in.at - vec2f(right - select(5.0, 24.0, has_tag) * unit, middle);
     if flag == 2u {
         let cross = min(line(at_flag, vec2f(-3.2, -3.2) * unit, vec2f(3.2, 3.2) * unit, 0.95 * unit),
             line(at_flag, vec2f(-3.2, 3.2) * unit, vec2f(3.2, -3.2) * unit, 0.95 * unit));

@@ -106,6 +106,12 @@ pub struct Mark {
     pub stack: (u16, u16),
 }
 
+/// How large the marks under a picture are, for clicking them. 1 is their full size.
+/// The same for all in a row, unless one is very narrow.
+pub fn mark_unit(width: f32, height: f32, scale: f32) -> f32 {
+    scale * (height / (147.0 * scale)).min(width / (98.0 * scale)).clamp(0.55, 1.0)
+}
+
 impl Mark {
     fn bits(self) -> u32 {
         let flag = match self.flag {

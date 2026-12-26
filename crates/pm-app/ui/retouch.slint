@@ -7,6 +7,7 @@ import {
 export struct MaskRow { name: string, on: bool, inverted: bool }
 export struct PartRow {
     label: string,
+    icon: string,
     // Add, subtract or intersect.
     how: int,
     inverted: bool,
@@ -240,15 +241,22 @@ component MaskList inherits VerticalLayout {
                 }
                 over := TouchArea { clicked => { Retouch.choose-part(at); } }
                 Reach { used => { Retouch.choose-part(at); } }
-                Sign {
-                    x: 34px;
+                Icon {
+                    x: 36px;
+                    path: part.icon;
+                    size: 14px;
+                    colour: at == Retouch.part ? Theme.bright : Theme.quiet;
+                }
+                // What it does to those above. The first has none.
+                if at > 0: Sign {
+                    x: 54px;
                     how: part.how;
-                    enabled: at > 0;
+                    enabled: true;
                     clicked => { Retouch.turn-part(at); }
                 }
                 Text {
-                    x: 58px;
-                    width: parent.width - 172px;
+                    x: at > 0 ? 76px : 58px;
+                    width: parent.width - self.x - 114px;
                     text: part.label;
                     overflow: elide;
                     color: at == Retouch.part ? Theme.bright : Theme.text;
@@ -310,7 +318,7 @@ component NewMask inherits Rectangle {
         x: 8px;
         path: root.icon;
         size: 14px;
-        colour: root.active ? Theme.accent : touch.has-hover ? Theme.bright : Theme.quiet;
+        colour: root.active || touch.has-hover ? Theme.bright : Theme.quiet;
     }
     Text {
         x: 25px;
@@ -431,6 +439,7 @@ export component MaskPanel inherits VerticalLayout {
         }
     }
     for row in Retouch.own-rows: AdjustmentSlider { data: row; }
+    if Retouch.own-rows.length > 0: Rectangle { height: 6px; }
     if Retouch.mask >= 0: VerticalLayout {
         Rectangle {
             height: 34px;
