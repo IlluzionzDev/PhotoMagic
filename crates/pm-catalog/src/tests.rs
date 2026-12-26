@@ -409,6 +409,8 @@ fn many_days_are_folded_into_their_months() {
     let counts =
         ["may", "June 2026", "31 may", "may 31, 2026", "2026-06", "2026-07-04", "2025", "mayor"];
     assert_eq!(counts.map(found), [3, 30, 1, 1, 30, 1, 0, 0]);
+    // The files are called IMG_0000 to IMG_0049, so many have a 15 or a 5 in their name.
+    assert_eq!(["15 june", "jun 5", "5 june 2025", "0005 jun"].map(found), [1, 1, 0, 1]);
     // Within one month, days are enough.
     let few = library(3).0.columns(&Query::default())[0].clone();
     assert!(few.iter().all(|(value, _)| matches!(value, Value::Number(_))));

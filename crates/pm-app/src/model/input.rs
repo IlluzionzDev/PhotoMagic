@@ -1,6 +1,6 @@
 //! Mouse, trackpad and keyboard.
 
-use pm_catalog::{Flag, Label};
+use pm_catalog::{Flag, Label, Source};
 use pm_edit::Crop;
 use pm_engine::{Clipping, Show, Warnings};
 
@@ -356,19 +356,25 @@ impl Model {
         if shown == 0 && !filtered {
             return String::new();
         }
+        if self.screen == Screen::Survey && chosen > 1 {
+            let at = self.selection.iter().position(|i| *i == self.index).unwrap_or(0);
+            return format!("{} of {chosen} selected", at + 1);
+        }
+        // The list on the left may be closed, or show presets.
+        let place = match self.query.source {
+            Source::All => String::new(),
+            _ => format!(" in “{}”", self.source_name()),
+        };
         if self.screen.shows_photo() && shown > 0 {
             let of = if filtered { ", filtered" } else { "" };
-            return format!("{} of {shown}{of}", self.index + 1);
+            return format!("{} of {shown}{place}{of}", self.index + 1);
         }
-        let mut text = match (shown, self.unfiltered) {
-            (n, all) if filtered && n < all => format!("{n} of {all} photos"),
-            (1, _) => "1 photo".to_owned(),
-            (n, _) => format!("{n} photos"),
-        };
-        if chosen > 1 {
-            text += &format!(", {chosen} selected");
+        let chosen = if chosen > 1 { format!("{chosen} selected, ") } else { String::new() };
+        match (shown, self.unfiltered) {
+            (n, all) if filtered && n < all => format!("{chosen}{n} of {all} photos{place}"),
+            (1, _) => format!("{chosen}1 photo{place}"),
+            (n, _) => format!("{chosen}{n} photos{place}"),
         }
-        text
     }
 
     /// A click in the library. Shift selects everything in between, and the
@@ -602,7 +608,11 @@ impl Model {
                 "escape" => self.close_dialog(),
                 "up" if palette => self.palette_move(-1),
                 "down" if palette => self.palette_move(1),
-                "enter" if palette => self.palette_choose(self.palette.at),
+                "enter" if palette => {
+                    if let Some(at) = self.palette.at {
+                        self.palette_choose(at);
+                    }
+                }
                 _ => {
                     // The same shortcut closes what it opened.
                     if command.is_none() || command != self.dialog_command() {
@@ -617,12 +627,10 @@ impl Model {
             ("escape", _) if plain => return self.escape(),
             ("enter", Tool::Crop(_)) if plain => self.toggle_crop(),
             ("enter", Tool::Guide(_)) if plain => self.toggle_tool(Tool::Guide(None)),
-            ("enter", _) if plain && self.screen == Screen::Import => {
-                match self.import.alone() {
-                    Some(_) => self.import_enlarged(false),
-                    None => self.confirm_import(),
-                }
-            }
+            ("enter", _) if plain && self.screen == Screen::Import => match self.import.alone() {
+                Some(_) => self.import_enlarged(false),
+                None => self.confirm_import(),
+            },
             ("enter" | "space", _) if plain && self.screen == Screen::Grid => {
                 self.show_screen(Screen::Loupe);
             }

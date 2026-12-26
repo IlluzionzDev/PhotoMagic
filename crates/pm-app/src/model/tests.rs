@@ -752,6 +752,13 @@ fn every_slider_is_in_exactly_one_place() {
 fn the_palette_finds_commands_sliders_and_presets() {
     let mut m = model();
     press(&mut m, "Cmd+Shift+P");
+    // Nothing is chosen for anyone who has not said what they want.
+    press(&mut m, "Enter");
+    assert_eq!((m.dialog.clone(), m.palette.at), (Some(Dialog::Palette), None));
+    press(&mut m, "Down");
+    assert_eq!(m.palette.at, Some(0));
+    press(&mut m, "Up");
+    assert_eq!(m.palette.at, Some(m.palette.found.len() - 1));
     m.palette_search("sharpen mask");
     assert_eq!(m.palette.found[0].label, "Sharpen masking");
     assert!(press(&mut m, "Enter"));

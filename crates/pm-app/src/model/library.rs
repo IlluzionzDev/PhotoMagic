@@ -200,8 +200,7 @@ impl Model {
 
     fn list_again(&mut self, staying: Option<PhotoId>) {
         self.listed = self.library.revision;
-        let Listing { mut photos, stacks, unfiltered } =
-            self.library.list(&self.effective_query());
+        let Listing { mut photos, stacks, unfiltered } = self.library.list(&self.effective_query());
         self.staying = staying
             .filter(|id| self.library.photo(*id).is_some_and(|p| !p.removed))
             .filter(|id| !photos.contains(id));
@@ -317,13 +316,10 @@ impl Model {
         (title, about)
     }
 
-    /// How many photos the filter would find if it was not only for this place.
-    pub fn found_everywhere(&self) -> usize {
-        if self.query.source == Source::All {
-            return 0;
-        }
-        let query = Query { source: Source::All, ..self.effective_query() };
-        self.library.list(&query).photos.len()
+    /// How many more photos the filter would find if it was not only for this place.
+    pub fn found_elsewhere(&self) -> usize {
+        let is_filtered = self.filter_on && !self.query.filter.is_empty();
+        if is_filtered { self.library.found_elsewhere(&self.query) } else { 0 }
     }
 
     pub fn name_of(&self, id: PhotoId) -> String {
@@ -831,9 +827,7 @@ impl Model {
         if !redo && self.take_from_batch() {
             return;
         }
-        while let Some(done) =
-            if redo { self.log.undone.pop() } else { self.log.done.pop() }
-        {
+        while let Some(done) = if redo { self.log.undone.pop() } else { self.log.done.pop() } {
             if self.retrace_done(done, redo, true) {
                 return;
             }

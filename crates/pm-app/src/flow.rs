@@ -246,12 +246,24 @@ pub fn show_noise(ui: &ui::App, model: &Model) {
     let at = Noise::FROM.iter().position(|f| f.0 == noise.from);
     flow.set_noise_from_at(at.unwrap_or(0) as i32);
     flow.set_noise_now(model.noise_now);
+    let rejected = model.rejected_among(&model.targets());
+    flow.set_noise_skips(model.skip_rejected);
+    flow.set_noise_rejected(rejected_text(rejected).into());
     flow.set_noise_can_start(found.changed > 0);
     flow.set_noise_button(match found.changed {
         0 => "Denoise".into(),
         n => format!("Denoise {}", count(n, "photo")).into(),
     });
     flow.set_noise_note(noise_note(model).into());
+}
+
+/// What to tick, if any photos are rejected.
+pub fn rejected_text(count: usize) -> String {
+    match count {
+        0 => String::new(),
+        1 => "Leave out the rejected photo".into(),
+        n => format!("Leave out the {n} rejected photos"),
+    }
 }
 
 fn noise_note(model: &Model) -> String {
@@ -280,11 +292,16 @@ fn noise_note(model: &Model) -> String {
     if found.changed == 0 {
         return note.trim().into();
     }
-    if let Some(range) = found.amounts.filter(|_| model.noise.by_iso) {
-        let (least, most) = (range.start(), range.end());
-        note += &match least == most {
-            true => format!("The amount is {least}. "),
-            false => format!("The amounts are {least} to {most}. "),
+    if let Some(range) = found.isos.filter(|_| model.noise.by_iso) {
+        let (low, high) = (*range.start(), *range.end());
+        let amount = |iso: u32| model.noise.amount_at(Some(iso)).unwrap_or_default();
+        note += &match (amount(low), amount(high)) {
+            (least, most) if low == high || least == most => {
+                format!("The amount is {least} at ISO {low}. ")
+            }
+            (least, most) => {
+                format!("The amount goes from {least} at ISO {low} to {most} at ISO {high}. ")
+            }
         };
     }
     let seconds = model.noise_seconds * found.changed as f32;
@@ -318,6 +335,7 @@ pub fn show_form(ui: &ui::App, model: &Model, opened: bool) {
     let title = if form.at.is_some() { "Change workflow" } else { "New workflow" };
     flow.set_form_title(title.into());
     flow.set_only_unedited(form.workflow.only_unedited);
+    flow.set_skip_rejected(form.workflow.skip_rejected);
     flow.set_form_problem(model.form_problem().into());
     flow.set_form_count(match model.targets().len() {
         0 => "".into(),
@@ -385,6 +403,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_workflow_menu release, |m, i, x, y| m.open_workflow_menu(at(i), [x, y]));
     on!(on_preset_menu release, |m, x, y| m.open_preset_list([x, y]));
     on!(on_run_menu release, |m, x, y| m.open_workflow_list([x, y]));
+    on!(on_more_menu release, |m, x, y| m.open_more_list([x, y]));
     on!(on_toggle_activity release, |m| m.show_activity = !m.show_activity);
     on!(on_pause release, |m, id| m.actions.push(Action::PauseTask(id)));
     on!(on_stop release, |m, id| m.actions.push(Action::StopTask(id)));
@@ -398,6 +417,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_set_noise_amount keep, |m, v| m.noise.amount = v.clamp(5.0, 100.0).round());
     on!(on_set_noise_from keep, |m, i| m.choose_noise_from(Noise::FROM[at(i).min(5)].0));
     on!(on_toggle_noise_now keep, |m| m.noise_now = !m.noise_now);
+    on!(on_toggle_noise_skips keep, |m| m.skip_rejected = !m.skip_rejected);
     on!(on_start_noise release, |m| m.start_noise());
     on!(on_clear_noise release, |m| m.clear_noise());
 
@@ -413,6 +433,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_toggle_unedited keep, |m| {
         let flow = &mut m.workflow_form.workflow;
         flow.only_unedited = !flow.only_unedited;
+    });
+    on!(on_toggle_rejected keep, |m| {
+        let flow = &mut m.workflow_form.workflow;
+        flow.skip_rejected = !flow.skip_rejected;
     });
     on!(on_save_form keep, |m, run| m.save_workflow(run));
 }

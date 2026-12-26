@@ -82,7 +82,9 @@ pub struct Palette {
     all: Vec<Item>,
     /// Those that match what was typed, best first.
     pub found: Vec<Item>,
-    pub at: usize,
+    /// The line that Return would use. None before anything was typed, as nobody
+    /// has asked for the first of them.
+    pub at: Option<usize>,
     /// Photos are being chosen rather than edited, so that sliders can wait.
     in_library: bool,
     /// What was typed can be looked for among the photos as well.
@@ -130,7 +132,7 @@ impl Palette {
                 )
             });
         }
-        self.at = 0;
+        self.at = (!typed.is_empty() && !self.found.is_empty()).then_some(0);
     }
 }
 
@@ -295,7 +297,12 @@ impl Model {
     pub fn palette_move(&mut self, by: isize) {
         let count = self.palette.found.len() as isize;
         if count > 0 {
-            self.palette.at = (self.palette.at as isize + by).rem_euclid(count) as usize;
+            let to = match self.palette.at {
+                Some(at) => at as isize + by,
+                None if by > 0 => 0,
+                None => -1,
+            };
+            self.palette.at = Some(to.rem_euclid(count) as usize);
         }
     }
 

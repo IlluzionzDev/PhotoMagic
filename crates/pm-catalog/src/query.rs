@@ -142,20 +142,18 @@ impl Filter {
     fn matcher(&self, library: &Library) -> impl Fn(&Photo, &File) -> bool + '_ {
         let words: Vec<String> =
             self.text.split_whitespace().map(|w| w.trim_matches(',').to_lowercase()).collect();
-        let dates = day_words(&words);
         // The folder counts too, and the one around it.
         let in_name = |path: &Path, word: &str| {
             let names = path.iter().rev().take(2);
             names.into_iter().any(|n| n.to_string_lossy().to_lowercase().contains(word))
         };
-        let words: Vec<(String, HashSet<FolderId>, Option<DayWord>)> = words
+        let with_folders = |word: &String| -> (String, HashSet<FolderId>) {
+            let folders = library.folders().filter(|(_, path)| in_name(path, word));
+            (word.clone(), folders.map(|(id, _)| id).collect())
+        };
+        let terms: Vec<_> = terms(&words)
             .into_iter()
-            .zip(dates)
-            .map(|(word, date)| {
-                let folders = library.folders().filter(|(_, path)| in_name(path, &word));
-                let folders = folders.map(|(id, _)| id).collect();
-                (word, folders, date)
-            })
+            .map(|(words, date)| (words.iter().map(with_folders).collect::<Vec<_>>(), date))
             .collect();
         move |photo, file| {
             let stars = match self.compare {
@@ -171,59 +169,80 @@ impl Filter {
                 && (self.flags.is_empty() || self.flags.contains(&photo.flag))
                 && (self.labels.is_empty() || self.labels.contains(&photo.label))
                 && self.edited.is_none_or(|e| e == (photo.look != 0))
-                && words.iter().all(|(word, folders, date)| {
-                    photo.text.contains(&**word)
-                        || folders.contains(&file.folder)
-                        || date.as_ref().is_some_and(|d| d.is_of(file.facts.time()))
+                && terms.iter().all(|(words, date)| {
+                    date.as_ref().is_some_and(|d| d.is_of(file.facts.time()))
+                        || words.iter().all(|(word, folders)| {
+                            photo.text.contains(&**word) || folders.contains(&file.folder)
+                        })
                 })
                 && self.columns.iter().all(|(c, wanted)| in_column(*c, wanted, photo, file))
         }
     }
 }
 
-/// A word that can stand for when a photo was taken.
-enum DayWord {
-    Year(i32),
-    Month(u32),
-    Day(u32),
+/// Words that stand for when a photo was taken, such as "24 Dec 2026".
+#[derive(Default)]
+struct DayWords {
+    year: Option<i32>,
+    month: Option<u32>,
+    day: Option<u32>,
     /// Such as `2026-12`.
-    Start(String),
+    start: Option<String>,
 }
 
-impl DayWord {
+impl DayWords {
     fn is_of(&self, time: i64) -> bool {
         let taken = Civil::from_seconds(time);
-        match self {
-            Self::Year(year) => taken.year == *year,
-            Self::Month(month) => taken.month == *month,
-            Self::Day(day) => taken.day == *day,
-            Self::Start(text) => taken.day_text().starts_with(text),
-        }
+        self.year.is_none_or(|year| taken.year == year)
+            && self.month.is_none_or(|month| taken.month == month)
+            && self.day.is_none_or(|day| taken.day == day)
+            && self.start.as_ref().is_none_or(|start| taken.day_text().starts_with(start))
     }
 }
 
-/// What each word says about a date, as in "24 Dec 2026", "December" and "2026-12".
-fn day_words(words: &[String]) -> Vec<Option<DayWord>> {
-    let month = |word: &String| Civil::month_called(word);
-    let has_month = words.iter().any(|w| month(w).is_some());
-    let day_word = |word: &String| {
-        if let Some(month) = month(word) {
-            return Some(DayWord::Month(month));
-        }
-        let is_iso = word.len() >= 7
-            && word.as_bytes()[4] == b'-'
-            && word.bytes().all(|b| b.is_ascii_digit() || b == b'-');
-        if is_iso {
-            return Some(DayWord::Start(word.clone()));
-        }
-        match (word.parse::<u32>().ok()?, word.len()) {
-            (year @ 1800..3000, 4) => Some(DayWord::Year(year as i32)),
-            // By itself it is more likely part of a name.
-            (day @ 1..=31, 1 | 2) if has_month => Some(DayWord::Day(day)),
-            _ => None,
-        }
+/// Splits what was typed into parts that each have to be found. The words of a date
+/// belong together, so that "15 Dec" is not also what has a 15 in its name and was
+/// taken on some other day in December.
+fn terms(words: &[String]) -> Vec<(&[String], Option<DayWords>)> {
+    let day = |at: usize| {
+        let word = words.get(at)?;
+        word.parse().ok().filter(|day| word.len() < 3 && (1..=31).contains(day))
     };
-    words.iter().map(day_word).collect()
+    let year = |at: usize| {
+        let word = words.get(at)?;
+        word.parse().ok().filter(|year| word.len() == 4 && (1800..3000).contains(year))
+    };
+    let month = |at: usize| Civil::month_called(words.get(at)?);
+    let mut terms = Vec::new();
+    let mut at = 0;
+    while at < words.len() {
+        let from = at;
+        // By itself a day is more likely part of a name.
+        let first = day(at).filter(|_| month(at + 1).is_some());
+        at += usize::from(first.is_some());
+        let mut date = DayWords { month: month(at), day: first, ..DayWords::default() };
+        if date.month.is_some() {
+            at += 1;
+            if date.day.is_none() {
+                date.day = day(at);
+                at += usize::from(date.day.is_some());
+            }
+        }
+        date.year = year(at);
+        at += usize::from(date.year.is_some());
+        if at == from {
+            let word = &words[at];
+            let is_iso = word.len() >= 7
+                && word.as_bytes()[4] == b'-'
+                && word.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+            date.start = is_iso.then(|| word.clone());
+            at += 1;
+            terms.push((&words[from..at], is_iso.then_some(date)));
+        } else {
+            terms.push((&words[from..at], Some(date)));
+        }
+    }
+    terms
 }
 
 /// More days, or months, than anyone would look through.
@@ -435,6 +454,13 @@ impl Library {
         }
         let sorted: Vec<&Photo> = order.into_iter().map(|(.., i)| found[i].0).collect();
         self.gather(&sorted, unfiltered)
+    }
+
+    /// How many photos in other places the filter would find.
+    pub fn found_elsewhere(&self, query: &Query) -> usize {
+        let inside = self.in_source(&query.source, query.subfolders);
+        let passes = query.filter.matcher(self);
+        self.live().filter(|(photo, file)| !inside(photo, file) && passes(photo, file)).count()
     }
 
     /// Brings stacks together where their first photo is. Of a closed one, only

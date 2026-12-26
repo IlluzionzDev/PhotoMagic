@@ -79,6 +79,10 @@ export global Exporting {
     in property <[string]> scopes;
     in property <int> scope;
     callback set-scope(int);
+    // Leaves out rejected photos, and how many there are in words, if any.
+    in property <bool> skips;
+    in property <string> rejected;
+    callback toggle-skips;
     // What the main button says.
     in property <string> button;
     callback choose-folder;
@@ -503,6 +507,15 @@ export component ExportDialog inherits Sheet {
                             current: Exporting.scope;
                             chosen(index) => { Exporting.set-scope(index); }
                         }
+                    }
+                }
+                if Exporting.rejected != "": HorizontalLayout {
+                    // Below the choices, not the word before them.
+                    padding-left: 82px;
+                    Tick {
+                        text: Exporting.rejected;
+                        on: Exporting.skips;
+                        toggled => { Exporting.toggle-skips(); }
                     }
                 }
                 ScrollView {

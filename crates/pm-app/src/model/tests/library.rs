@@ -372,12 +372,19 @@ fn filters_only_show_in_the_grid() {
     assert!(m.wants_search);
     m.change_filter(|f| f.stars = 1);
     follow(&mut m);
-    assert_eq!(m.place_text(), "0 of 5 photos");
+    assert_eq!(m.place_text(), "0 of 5 photos in “photos”");
     m.change_filter(|f| *f = Filter { flags: [Flag::None].into(), ..Filter::default() });
     follow(&mut m);
-    assert_eq!(m.place_text(), "5 photos");
+    assert_eq!(m.place_text(), "5 photos in “photos”");
     m.show_screen(Screen::Develop);
-    assert_eq!(m.place_text(), "1 of 5, filtered");
+    assert_eq!(m.place_text(), "1 of 5 in “photos”, filtered");
+    m.show_screen(Screen::Grid);
+    press(&mut m, "Cmd+A");
+    assert_eq!(m.place_text(), "5 selected, 5 photos in “photos”");
+    m.show_screen(Screen::Survey);
+    press(&mut m, "Right");
+    follow(&mut m);
+    assert_eq!(m.place_text(), "2 of 5 selected");
 }
 
 #[test]
@@ -394,7 +401,7 @@ fn a_workflow_can_collect_and_export_in_two_ways() {
     let flow = |name: &str, steps| crate::model::workflows::Workflow {
         name: name.into(),
         steps,
-        only_unedited: false,
+        ..Default::default()
     };
     m.workflows.workflows = vec![flow("Share", steps)];
     m.selection = [0, 1].into();

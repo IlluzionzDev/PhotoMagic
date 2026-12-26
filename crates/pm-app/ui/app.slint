@@ -60,6 +60,9 @@ export global Stage {
     in property <length> right-from;
     // Two photos are being compared, and one of them stays.
     in property <bool> choosing;
+    // Around the one that stars and flags are for.
+    in property <bool> has-ring;
+    in property <Frame> ring;
     callback keep-this;
     callback swap;
     // What the photo is, on top of it.
@@ -225,11 +228,21 @@ component EmptyState inherits VerticalLayout {
             clicked => { Filters.look-everywhere(); }
         }
         if Stage.empty == 3: TextButton { text: "Clear the filter"; active: true; clicked => { Filters.clear(); } }
+        if Stage.empty == 4: TextButton { text: "Show all photos"; active: true; clicked => { Filters.look-everywhere(); } }
     }
 }
 
 component PhotoArea inherits Rectangle {
     clip: true;
+    if Stage.has-ring: Rectangle {
+        x: Stage.ring.x;
+        y: Stage.ring.y;
+        width: Stage.ring.width;
+        height: Stage.ring.height;
+        border-width: 1.5px;
+        border-radius: Theme.corner;
+        border-color: Theme.accent;
+    }
     if Stage.cropping: CropFrame { frame: Stage.crop-frame; }
     if Stage.guide-path != "": Rectangle {
         // A dark line under a light one shows up on any photo.
@@ -714,6 +727,16 @@ export component App inherits Window {
                         color: Theme.quiet;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                    if root.screen == 0 && Filters.elsewhere > 0 && Stage.empty == 0: VerticalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: Filters.elsewhere + " more in all photos";
+                            tip: "Look in all photos instead of only here";
+                            compact: true;
+                            active: true;
+                            clicked => { Filters.look-everywhere(); }
+                        }
                     }
                     if root.timing != "": Text {
                         text: root.timing;

@@ -262,6 +262,9 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     exporting.set_scope(at.unwrap_or(0) as i32);
     let scopes = scopes.into_iter().map(|(_, name)| name.into()).collect();
     set_list(exporting.get_scopes(), scopes, |l| exporting.set_scopes(l));
+    let rejected = model.rejected_among(&model.photos_of(model.export_scope));
+    exporting.set_skips(model.skip_rejected);
+    exporting.set_rejected(crate::flow::rejected_text(rejected).into());
     exporting.set_button(model.export_button().into());
 }
 
@@ -304,6 +307,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
         m.exports.ticked.clear();
         m.actions.push(Action::ExportPresetsChanged);
     });
+    on!(Exporting.on_toggle_skips, |m| m.skip_rejected = !m.skip_rejected);
     on!(Exporting.on_set_scope, |m, i| {
         if let Some((scope, _)) = m.export_scopes().get(i.max(0) as usize) {
             m.export_scope = *scope;

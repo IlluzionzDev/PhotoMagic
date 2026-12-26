@@ -73,7 +73,9 @@ use speed::Speed;
 pub use spots::{HealTool, Healing};
 pub use view::{Compare, ProofView};
 use workflows::Last;
-pub use workflows::{Deed, Noise, Run, Step, StepKind, Workflow, WorkflowForm, WorkflowList};
+pub use workflows::{
+    Deed, Noise, Run, Step, StepKind, Workflow, WorkflowForm, WorkflowList, spared_text,
+};
 
 /// Things that need the window, the disk or the GPU.
 #[derive(Debug, PartialEq)]
@@ -537,6 +539,8 @@ pub struct Model {
     pub export_form: u64,
     /// Which photos the export dialog is about.
     pub export_scope: ExportScope,
+    /// Exporting and removing noise leave out rejected photos, if there are others.
+    pub skip_rejected: bool,
     pub exports: ExportList,
     pub proof: ProofView,
     pub proofing: bool,
@@ -687,6 +691,7 @@ impl Model {
             export: ExportOptions::default(),
             export_form: 0,
             export_scope: ExportScope::ThisPhoto,
+            skip_rejected: true,
             exports: ExportList::default(),
             proof: ProofView::default(),
             proofing: false,

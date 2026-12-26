@@ -8,8 +8,10 @@ use super::App;
 use crate::loader::{DrawJob, ThumbJob, Thumbnail};
 use crate::model::{FOOTER, FRAME, Model, STRIP, Screen, THIN_FRAME};
 
-/// The sides of the squares that pictures in the survey are kept in.
-const SURVEY_SIDE: u32 = 1024;
+/// The sides of the squares that pictures in the survey are kept in: usually, and
+/// when only a few share a large screen. Cameras put pictures of that size into their
+/// files, so more would be of no use.
+const SURVEY_SIDES: [u32; 2] = [1024, 1620];
 
 /// The same for a photo to import that is shown by itself.
 const ALONE_SIDE: u32 = 2048;
@@ -99,6 +101,7 @@ fn mark_of(model: &Model, index: usize) -> Mark {
         closed_eyes,
         hovered: model.hover == Some(index),
         tick: None,
+        known: false,
         stack,
     }
 }
@@ -169,7 +172,9 @@ impl App {
                     // Ticked photos stand out, and the others fade.
                     let on = model.import.ticked.contains(&i);
                     let current = model.import.at == Some(i);
-                    let mark = Mark { tick: Some(on), faded: !on, current, ..Mark::default() };
+                    let known = model.import.found[i].known;
+                    let tick = Some(on);
+                    let mark = Mark { tick, known, faded: !on, current, ..Mark::default() };
                     (model.import.key(i), mark)
                 } else {
                     (model.photos[i].0, mark_of(model, i))
@@ -220,7 +225,8 @@ impl App {
         }
         let gap = 16.0 * model.scale;
         let rect = [gap, gap, model.area.0 - 2.0 * gap, model.area.1 - 2.0 * gap];
-        let mark = Mark { tick: Some(import.ticked.contains(&at)), ..Mark::default() };
+        let (tick, known) = (Some(import.ticked.contains(&at)), import.found[at].known);
+        let mark = Mark { tick, known, ..Mark::default() };
         let tile = Tile { key: import.key(at), rect, frame: 0.0, footer: 0.0, mark };
         if let Some(grid) = &mut self.thumbs.survey {
             (grid.scale, grid.surround) = (model.scale * 1.2, self.presenter.surround);
@@ -231,15 +237,17 @@ impl App {
     pub(super) fn draw_survey(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
         let rects = model.survey_rects();
         let needed = (rects.len() as u32).next_multiple_of(4);
-        let suits = |g: &ThumbnailGrid| g.side() == SURVEY_SIDE && g.capacity() >= needed;
+        let largest = rects.iter().map(|(_, r)| r[2].max(r[3])).fold(0.0, f32::max);
+        let side = SURVEY_SIDES[usize::from(largest > SURVEY_SIDES[0] as f32)];
+        let suits = |g: &ThumbnailGrid| g.side() == side && g.capacity() >= needed;
         if !self.thumbs.survey.as_ref().is_some_and(suits) {
             self.thumbs.survey = None;
             self.thumbs.ask_again();
-            let survey = ThumbnailGrid::new(&self.gpu, self.display, SURVEY_SIDE, needed);
+            let survey = ThumbnailGrid::new(&self.gpu, self.display, side, needed);
             self.thumbs.survey = Some(survey);
         }
         let photos: Vec<PhotoId> = rects.iter().map(|(i, _)| model.photos[*i]).collect();
-        self.request(model, SURVEY_SIDE, &photos);
+        self.request(model, side, &photos);
         let tiles: Vec<Tile> = rects
             .into_iter()
             .map(|(i, rect)| {

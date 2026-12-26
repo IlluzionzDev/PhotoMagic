@@ -170,7 +170,9 @@ component Palette inherits Sheet {
     private property <length> line: 34px;
     changed at => {
         // Keep the chosen line in view.
-        if (self.at * self.line < -list.content-y) {
+        if (self.at < 0) {
+            list.content-y = 0px;
+        } else if (self.at * self.line < -list.content-y) {
             list.content-y = self.at * -self.line;
         } else if ((self.at + 1) * self.line > list.visible-height - list.content-y) {
             list.content-y = list.visible-height - (self.at + 1) * self.line;

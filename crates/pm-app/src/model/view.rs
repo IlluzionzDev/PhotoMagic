@@ -135,6 +135,23 @@ impl Model {
         if self.is_split() { self.area.0 - self.pane()[0] } else { 0.0 }
     }
 
+    /// Goes around the photo that stars and flags are for, while two are compared.
+    /// In interface units: x, y, width and height.
+    pub fn compare_ring(&self) -> Option<[f32; 4]> {
+        const ROOM: f32 = 4.0;
+        if self.screen != Screen::Compare || !self.is_split() {
+            return None;
+        }
+        let place = self.placement()?;
+        let (pane, room) = (self.pane(), ROOM * self.scale);
+        let size = [place.canvas.width, place.canvas.height];
+        let from: [f32; 2] = std::array::from_fn(|i| (place.origin[i] - room).max(0.0));
+        let to: [f32; 2] =
+            std::array::from_fn(|i| (place.origin[i] + size[i] * place.zoom + room).min(pane[i]));
+        let ring = [from[0] + self.pane_left(), from[1], to[0] - from[0], to[1] - from[1]];
+        Some(ring.map(|v| v / self.scale))
+    }
+
     /// From a position in the whole area to one in whichever picture it is over.
     fn in_pane(&self, [x, y]: [f32; 2]) -> [f32; 2] {
         let left = self.pane_left();

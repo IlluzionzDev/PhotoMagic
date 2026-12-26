@@ -100,6 +100,8 @@ pub struct Mark {
     pub hovered: bool,
     /// Whether it is ticked, if there is anything to tick.
     pub tick: Option<bool>,
+    /// In the library already, as something to import.
+    pub known: bool,
     /// Counting from 1, and how many there are in all. 0 if not in a stack.
     pub stack: (u16, u16),
 }
@@ -125,6 +127,7 @@ impl Mark {
             | u32::from(self.hovered) << 16
             | u32::from(self.tick.is_some()) << 17
             | u32::from(self.tick == Some(true)) << 18
+            | u32::from(self.known) << 19
     }
 }
 

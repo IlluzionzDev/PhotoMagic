@@ -225,7 +225,7 @@ fn flow(app: &mut App, folder: &Path) -> Result<()> {
         Step::Label(Label::Green),
         Step::Export("Web, 2048 pixels".into()),
     ];
-    let workflow = Workflow { name: "To the web".into(), steps, only_unedited: false };
+    let workflow = Workflow { name: "To the web".into(), steps, ..Workflow::default() };
     app.model.borrow_mut().workflows.workflows.insert(0, workflow);
     select(app, 30..36)?;
     let start = Instant::now();

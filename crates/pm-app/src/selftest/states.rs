@@ -78,6 +78,11 @@ fn trust(app: &mut App, folder: &Path) -> Result<()> {
         model.change_filter(|f| f.text = outside.trim_end_matches(".CR3").into());
     }
     look(app, folder, "v04-found-elsewhere")?;
+    app.model.borrow_mut().change_filter(|f| f.text = "cr3".into());
+    look(app, folder, "v07-more-elsewhere")?;
+    app.model.borrow_mut().change_filter(|f| {
+        f.text = outside.trim_end_matches(".CR3").into();
+    });
     app.ui.global::<ui::Filters>().invoke_look_everywhere();
     settle(app)?;
     ensure!(app.model.borrow().photos.len() == 1, "it was not found in all photos");
@@ -132,6 +137,10 @@ fn menus(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::Survey)?;
     look(app, folder, "m06-survey")?;
     command(app, Command::Library)?;
+    choose(app, 1..3)?;
+    command(app, Command::Survey)?;
+    look(app, folder, "m08-survey-of-two")?;
+    command(app, Command::Library)?;
     choose(app, 0..8)?;
     command(app, Command::ActionPanel)
 }
@@ -176,6 +185,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     look(app, folder, "s06-preset-menu")?;
     key(app, Key::Escape);
     settle(app)?;
+    // Two of the eight are rejected.
+    dialog(app, folder, Command::RemoveNoise, "s16-noise-rejected")?;
+    dialog(app, folder, Command::Export, "s17-export-rejected")?;
     command(app, Command::Palette)?;
     type_text(app, "zzzz")?;
     look(app, folder, "s07-palette-nothing")?;
@@ -261,6 +273,12 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
         choose(app, 0..5)?;
         look(app, folder, &format!("w{at}-grid"))?;
         if at == 0 {
+            let bar = app.ui.get_photo_y() + app.ui.get_photo_height() - 62.0;
+            let left = app.ui.get_photo_x() + app.ui.get_photo_width() / 2.0;
+            app.ui.global::<ui::Flow>().invoke_more_menu(left, bar);
+            look(app, folder, "w0-more-menu")?;
+            key(app, Key::Escape);
+            settle(app)?;
             dialog(app, folder, Command::Export, "w0-export")?;
             dialog(app, folder, Command::NewWorkflow, "w0-workflow")?;
             dialog(app, folder, Command::Settings, "w0-settings")?;

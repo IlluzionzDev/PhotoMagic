@@ -147,12 +147,21 @@ impl Model {
         }
     }
 
+    /// The same without the rejected ones, unless the dialog says otherwise.
+    pub fn photos_to_export(&self, scope: ExportScope) -> Vec<PhotoId> {
+        match scope {
+            ExportScope::Targets => self.targets(),
+            _ => self.wanted(self.photos_of(scope)),
+        }
+    }
+
     pub(super) fn open_export(&mut self) {
         // What is selected is what is most likely meant.
         self.export_scope = match self.selection.len() {
             0 | 1 => ExportScope::ThisPhoto,
             _ => ExportScope::SelectedPhotos,
         };
+        self.skip_rejected = true;
         self.dialog = Some(Dialog::Export);
         self.export_form += 1;
     }
@@ -174,7 +183,7 @@ impl Model {
     /// What the main button says: how many files there will be, or photos if that is the same.
     pub fn export_button(&self) -> String {
         let (photos, kinds) =
-            (self.photos_of(self.export_scope).len(), self.exports.ticked.len().max(1));
+            (self.photos_to_export(self.export_scope).len(), self.exports.ticked.len().max(1));
         match (photos, kinds) {
             (0 | 1, 1) => "Export".into(),
             (_, 1) => format!("Export {photos} photos"),

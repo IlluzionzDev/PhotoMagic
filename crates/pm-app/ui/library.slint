@@ -720,6 +720,8 @@ export global Importing {
     in property <string> into;
     in property <string> backup;
     in property <string> summary;
+    // How many are in the library already, if any.
+    in property <string> known;
     // Why it cannot start yet.
     in property <string> problem;
     // Where they are, copy or move.
@@ -814,6 +816,14 @@ export component ImportPanel inherits VerticalLayout {
             }
             Place { name: "From"; folder: Importing.from; which: 0; }
             if Importing.summary != "": Words { text: Importing.summary; }
+            // With the mark that these photos have.
+            if Importing.known != "": HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 7px;
+                Icon { path: Icons.photos; size: 14px; colour: Theme.text; }
+                Text { horizontal-stretch: 1; text: Importing.known; color: Theme.quiet; wrap: word-wrap; }
+            }
             if Importing.summary != "": HorizontalLayout {
                 alignment: start;
                 spacing: 4px;

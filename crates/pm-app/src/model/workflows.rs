@@ -393,6 +393,8 @@ pub struct Run {
     pub seals: Vec<Step>,
     /// The stars, flags and labels that the photos had at the start.
     pub found: Arc<HashMap<PhotoId, (u8, Flag, Label)>>,
+    /// How many of the selected photos it leaves alone.
+    pub spared: usize,
 }
 
 impl Run {
@@ -405,13 +407,21 @@ impl Run {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workflow {
     pub name: String,
     pub steps: Vec<Step>,
     /// Leaves photos alone that somebody has worked on.
     pub only_unedited: bool,
+    /// Leaves out rejected photos, unless there are no others.
+    pub skip_rejected: bool,
+}
+
+impl Default for Workflow {
+    fn default() -> Self {
+        Self { name: String::new(), steps: Vec::new(), only_unedited: false, skip_rejected: true }
+    }
 }
 
 impl Workflow {
@@ -435,6 +445,7 @@ impl Default for WorkflowList {
             name: name.into(),
             steps: steps.to_vec(),
             only_unedited,
+            ..Workflow::default()
         };
         Self {
             workflows: vec![
@@ -517,6 +528,8 @@ pub struct Wish {
     pub steps: Vec<Step>,
     pub prepare: bool,
     pub only_unedited: bool,
+    /// Leaves out rejected photos, unless there are no others.
+    pub skip_rejected: bool,
     /// These photos, instead of those that are selected.
     pub photos: Option<Vec<PhotoId>>,
 }
@@ -528,7 +541,19 @@ impl Wish {
             steps: vec![step],
             prepare: true,
             only_unedited: false,
+            skip_rejected: false,
             photos: None,
+        }
+    }
+
+    fn of_workflow(flow: Workflow, photos: Option<Vec<PhotoId>>) -> Self {
+        Self {
+            name: flow.name,
+            steps: flow.steps,
+            prepare: true,
+            only_unedited: flow.only_unedited,
+            skip_rejected: flow.skip_rejected,
+            photos,
         }
     }
 }
@@ -540,7 +565,8 @@ pub struct NoiseCount {
     pub changed: usize,
     /// No RAW, so there is nothing that the model knows about.
     pub finished: usize,
-    pub amounts: Option<RangeInclusive<i32>>,
+    /// The lowest and the highest ISO of those that change.
+    pub isos: Option<RangeInclusive<u32>>,
 }
 
 // Doing it.
@@ -572,12 +598,15 @@ impl Model {
                 "Select several photos in the library. They become as bright as the current one.",
             );
         }
-        let count = photos.len();
+        let asked = photos.len();
+        if wish.skip_rejected {
+            photos = self.without_rejected(photos);
+        }
         if wish.only_unedited {
             photos.retain(|id| !self.is_edited(*id));
             if photos.is_empty() {
                 let name = &wish.name;
-                return self.say(match count {
+                return self.say(match asked {
                     1 => format!("“{name}” leaves this photo alone, as it is edited already."),
                     _ => format!("“{name}” leaves these photos alone. All are edited already."),
                 });
@@ -587,6 +616,7 @@ impl Model {
             Ok(ready) => ready,
             Err(problem) => return self.actions.push(Action::Warn(problem)),
         };
+        let spared = asked - photos.len();
         // What comes after the exports says that they are done.
         let last = wish.steps.iter().rposition(|s| s.kind() == StepKind::Export);
         let (before, after) = wish.steps.split_at(last.unwrap_or(wish.steps.len()));
@@ -613,6 +643,7 @@ impl Model {
             marks,
             seals,
             found: Arc::default(),
+            spared,
         };
         if !run.exports.is_empty() {
             // Where to is asked before anything is done.
@@ -630,16 +661,16 @@ impl Model {
         self.finish_pending();
         self.dirty = true;
         if run.looks() || !run.seals.is_empty() {
-            let of = |id: &PhotoId| {
-                self.library.photo(*id).map(|p| (*id, (p.rating, p.flag, p.label)))
-            };
+            let of =
+                |id: &PhotoId| self.library.photo(*id).map(|p| (*id, (p.rating, p.flag, p.label)));
             run.found = Arc::new(run.photos.iter().filter_map(of).collect());
         }
         if run.deeds.is_empty() && run.seals.is_empty() {
             if let Some(step) = self.take_notes(&run.name, &run.marks, &run.photos) {
                 self.log.add(Done::Library(step));
                 if run.exports.is_empty() {
-                    self.offer_undo(done_text(&run.name, run.photos.len()));
+                    let text = done_text(&run.name, run.photos.len()) + &spared_text(run.spared);
+                    self.offer_undo(text);
                 }
             }
             return run;
@@ -699,7 +730,7 @@ impl Model {
         self.work_through(40);
         // In Develop everyone can see it.
         if run.photos.len() > 1 || self.screen != Screen::Develop {
-            let text = done_text(&run.name, run.photos.len());
+            let text = done_text(&run.name, run.photos.len()) + &spared_text(run.spared);
             let offer = Some(Offer::UndoBatch(run.batch));
             self.actions.push(Action::Say { text, offer });
         }
@@ -926,6 +957,34 @@ pub fn done_text(name: &str, count: usize) -> String {
     }
 }
 
+/// What to add to that about photos that were left alone.
+pub fn spared_text(count: usize) -> String {
+    if count > 0 { format!(", {count} left alone") } else { String::new() }
+}
+
+// Rejected photos, which hardly anyone wants to spend an hour on.
+impl Model {
+    /// How many of these are rejected. None if all of them are, as they are clearly
+    /// meant then.
+    pub fn rejected_among(&self, photos: &[PhotoId]) -> usize {
+        let is_rejected =
+            |id: &&PhotoId| self.library.photo(**id).is_some_and(|p| p.flag == Flag::Rejected);
+        Some(photos.iter().filter(is_rejected).count()).filter(|n| *n < photos.len()).unwrap_or(0)
+    }
+
+    fn without_rejected(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
+        if self.rejected_among(&photos) > 0 {
+            photos.retain(|id| self.library.photo(*id).is_some_and(|p| p.flag != Flag::Rejected));
+        }
+        photos
+    }
+
+    /// What is left of the photos that a dialog is about.
+    pub(super) fn wanted(&self, photos: Vec<PhotoId>) -> Vec<PhotoId> {
+        if self.skip_rejected { self.without_rejected(photos) } else { photos }
+    }
+}
+
 // Removing noise.
 impl Model {
     pub(super) fn open_noise(&mut self) {
@@ -936,6 +995,7 @@ impl Model {
             self.finish_drag();
             self.noise = self.usual_noise();
             self.noise_from = None;
+            self.skip_rejected = true;
             // Whoever asks for this wants it done, but the next time the usual
             // choice counts again.
             if self.noise_count().changed == 0 {
@@ -955,18 +1015,18 @@ impl Model {
     }
 
     pub fn noise_count(&self) -> NoiseCount {
-        let targets = self.targets();
+        let targets = self.wanted(self.targets());
         let mut count = NoiseCount { all: targets.len(), ..NoiseCount::default() };
         for id in targets {
             let shot = self.shot_of(id);
             if shot.finished {
                 count.finished += 1;
-            } else if let Some(amount) = self.noise.amount_at(shot.iso) {
+            } else if self.noise.amount_at(shot.iso).is_some() {
                 count.changed += 1;
-                let amount = amount as i32;
-                count.amounts = Some(match count.amounts.take() {
-                    None => amount..=amount,
-                    Some(range) => amount.min(*range.start())..=amount.max(*range.end()),
+                let Some(iso) = shot.iso else { continue };
+                count.isos = Some(match count.isos.take() {
+                    None => iso..=iso,
+                    Some(range) => iso.min(*range.start())..=iso.max(*range.end()),
                 });
             }
         }
@@ -988,7 +1048,11 @@ impl Model {
 
     pub fn start_noise(&mut self) {
         self.close_dialog();
-        self.carry_out(Wish { prepare: self.noise_now, ..Wish::of(Step::Denoise(self.noise)) });
+        self.carry_out(Wish {
+            prepare: self.noise_now,
+            skip_rejected: self.skip_rejected,
+            ..Wish::of(Step::Denoise(self.noise))
+        });
     }
 
     /// Brings the noise back.
@@ -1016,26 +1080,14 @@ impl Model {
             return self.say("There is no photo to do this to.");
         }
         self.dialog = None;
-        self.carry_out(Wish {
-            name: flow.name,
-            steps: flow.steps,
-            prepare: true,
-            only_unedited: flow.only_unedited,
-            photos: None,
-        });
+        self.carry_out(Wish::of_workflow(flow, None));
     }
 
     /// Runs the workflow that was chosen for an import, if it is still there.
     pub fn run_after_import(&mut self, name: &str, photos: Vec<PhotoId>) {
         let flow = self.workflows.workflows.iter().find(|w| w.name == name).cloned();
         let Some(flow) = flow.filter(|_| !photos.is_empty()) else { return };
-        self.carry_out(Wish {
-            name: flow.name,
-            steps: flow.steps,
-            prepare: true,
-            only_unedited: flow.only_unedited,
-            photos: Some(photos),
-        });
+        self.carry_out(Wish::of_workflow(flow, Some(photos)));
     }
 
     /// Opens the form for a new workflow, or for changing one.

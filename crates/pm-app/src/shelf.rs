@@ -27,6 +27,14 @@ const CACHE_SIZES: [u64; 6] = [2, 5, 10, 20, 50, 100];
 /// In the order of `Column::ALL`.
 const COLUMN_WIDTHS: [f32; 6] = [1.2, 1.4, 2.0, 0.9, 0.9, 1.3];
 
+/// How long the first word is, with the space after it, if all of these begin with it
+/// and go on.
+fn shared_word(names: &[String]) -> usize {
+    let Some((word, _)) = names.first().and_then(|n| n.split_once(' ')) else { return 0 };
+    let is_shared = names.iter().all(|n| n.split_once(' ').is_some_and(|(w, _)| w == word));
+    if is_shared { word.len() + 1 } else { 0 }
+}
+
 /// What the list of folders and collections was made from.
 type RowsFrom = (u64, u64, Source);
 /// What the lists in the filter bar were made from.
@@ -40,6 +48,8 @@ pub struct Shelf {
     columns: Rc<VecModel<ui::Column>>,
     values: Vec<Vec<Value>>,
     columns_from: Option<ColumnsFrom>,
+    /// What the number of photos in other places was counted for.
+    elsewhere_from: Option<(ColumnsFrom, bool)>,
     /// The photos and the state of the library that the details are of.
     details_from: Option<(u64, Vec<PhotoId>)>,
     marks_from: Option<(u64, Vec<PhotoId>)>,
@@ -138,11 +148,16 @@ impl Shelf {
         });
         filters.set_state(model.state_shown().into());
         filters.set_has_columns(model.filter_columns);
+        let query = &model.query;
+        let from = (model.library.revision, query.source.clone(), query.subfolders, filter.clone());
+        let of = Some((from.clone(), model.filter_on));
+        if self.elsewhere_from != of {
+            filters.set_elsewhere(model.found_elsewhere() as i32);
+            self.elsewhere_from = of;
+        }
         if !model.filter_columns || !model.filter_bar {
             return;
         }
-        let query = &model.query;
-        let from = (model.library.revision, query.source.clone(), query.subfolders, filter.clone());
         if self.columns_from.as_ref() == Some(&from) {
             return;
         }
@@ -155,22 +170,27 @@ impl Shelf {
             let has = |is: fn(&Value) -> bool| values.iter().any(|(value, _)| is(value));
             let has_years = has(|v| matches!(v, Value::Year(_)));
             let has_months = has(|v| matches!(v, Value::Month(_)));
-            let rows = values.iter().map(|(value, count)| {
+            let labels: Vec<String> =
+                values.iter().map(|(v, _)| column.value_label(&model.library, v)).collect();
+            // There is little room, and everyone knows what they own.
+            let maker = match column {
+                pm_catalog::Column::Camera => shared_word(&labels),
+                _ => 0,
+            };
+            let rows = values.iter().zip(&labels).map(|((value, count), label)| {
                 // A day of the month above it, which says the year.
                 let day = match value {
                     Value::Number(day) if has_months => Some(Civil::from_seconds(day * DAY)),
                     _ => None,
                 };
-                let label = day.map(|day| day.short_day());
+                let short = day.map(|day| day.short_day());
                 let depth = match value {
                     Value::Month(_) => i32::from(has_years),
                     Value::Number(_) if has_months => 1 + i32::from(has_years),
                     _ => 0,
                 };
                 ui::ValueRow {
-                    label: label
-                        .unwrap_or_else(|| column.value_label(&model.library, value))
-                        .into(),
+                    label: short.as_deref().unwrap_or(&label[maker.min(label.len())..]).into(),
                     count: *count as i32,
                     depth,
                     on: chosen.is_some_and(|c| c.contains(value)),
@@ -287,6 +307,11 @@ impl Shelf {
         importing.set_into(path(Some(&plan.into)));
         importing.set_backup(path(plan.backup.as_ref()));
         let known = import.found.iter().filter(|c| c.known).count();
+        importing.set_known(match known {
+            0 => "".into(),
+            1 => "1 is in the library already".into(),
+            n => format!("{n} are in the library already").into(),
+        });
         let mut summary = String::new();
         let ticked = import.ticked.len();
         importing.set_has_known(known > 0);
@@ -298,9 +323,6 @@ impl Shelf {
         });
         if !import.found.is_empty() {
             summary = format!("{ticked} of {} photos ticked.", import.found.len());
-            if known > 0 {
-                summary += &format!(" {known} are in the library already.");
-            }
         }
         if import.others > 0 {
             summary += &format!(" {} other files cannot be used.", import.others);
@@ -805,4 +827,23 @@ pub fn info_text(model: &Model) -> String {
         model.exposure_of(id),
     ];
     lines.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_maker_that_all_cameras_share_goes_without_saying() {
+        let short = |names: &[&str]| -> Vec<String> {
+            let names: Vec<String> = names.iter().map(|n| (*n).into()).collect();
+            let word = shared_word(&names);
+            names.iter().map(|n| n[word..].to_owned()).collect()
+        };
+        let canon = short(&["Canon EOS M50 Mark II", "Canon EOS R6"]);
+        assert_eq!(canon, ["EOS M50 Mark II", "EOS R6"]);
+        assert_eq!(short(&["Canon EOS R6", "SONY ILCE-7M4"]), ["Canon EOS R6", "SONY ILCE-7M4"]);
+        assert_eq!(short(&["Canon EOS R6", "Canon"]), ["Canon EOS R6", "Canon"]);
+        assert!(short(&[]).is_empty());
+    }
 }

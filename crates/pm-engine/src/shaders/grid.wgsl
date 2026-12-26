@@ -7,7 +7,8 @@ struct Cell {
     @location(2) layer: u32,     // atlas layer, or NONE while loading
     // bit 0: current, 1: edited, 2: selected, 3-5: stars, 6-7: picked or rejected,
     // 8-10: label, 11: virtual copy, 12: missing, 13: faded, 14: out of focus,
-    // 15: eyes closed, 16: under the pointer, 17-18: can be ticked, and is
+    // 15: eyes closed, 16: under the pointer, 17-18: can be ticked, and is,
+    // 19: in the library already
     @location(3) state: u32,
     @location(4) stack: u32,     // place, and count in the upper half
     @location(5) around: vec2f,  // room for a ring, and below that for stars and flags
@@ -171,6 +172,16 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
         colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72), max(colour.a, back * inside));
         colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(lines) * inside), colour.a);
         badge = 22.0 * b;
+    }
+    if (in.state & 0x80000u) != 0u {
+        // Two photos, one behind the other, for something the library has.
+        let at = vec2f(13.0, 12.0) * b - from_corner;
+        let back = cover(box(at, vec2f(9.0, 8.0) * b, 3.0 * b));
+        var shape = abs(box(at - vec2f(-1.4, 1.3) * b, vec2f(4.2, 3.1) * b, 0.8 * b)) - 0.55 * b;
+        shape = min(shape, line(at, vec2f(-2.4, -4.2) * b, vec2f(5.2, -4.2) * b, 0.55 * b));
+        shape = min(shape, line(at, vec2f(5.2, -4.2) * b, vec2f(5.2, 1.6) * b, 0.55 * b));
+        colour = vec4f(mix(colour.rgb, vec3f(0.07), back * 0.72 * inside), colour.a);
+        colour = vec4f(mix(colour.rgb, vec3f(0.92), cover(shape) * inside), colour.a);
     }
     if (in.state & 0x1000u) != 0u {
         // An exclamation mark for a file that is not there.

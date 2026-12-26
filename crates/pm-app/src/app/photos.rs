@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use pm_catalog::{FileId, PhotoId};
+use pm_catalog::{FileId, PhotoId, Source};
 use pm_engine::needs_detail;
 use slint::ComponentHandle;
 
@@ -175,13 +175,14 @@ impl App {
             None if self.is_reading() => "Looking for photos…".into(),
             None if model.unfiltered > 0 => {
                 empty = Empty::Filtered;
-                let filters = self.ui.global::<ui::Filters>();
-                let elsewhere = model.found_everywhere();
-                filters.set_elsewhere(elsewhere as i32);
-                title = "No photos here match the filter".into();
+                let elsewhere = model.found_elsewhere();
+                title = match model.query.source {
+                    Source::All => "No photos match the filter".into(),
+                    _ => format!("No photos in “{}” match the filter", model.source_name()),
+                };
                 match elsewhere {
                     0 => format!("Clear it to see all {}.", count(model.unfiltered, "photo")),
-                    1 => "One in another place does.".into(),
+                    1 => "One photo in another place does.".into(),
                     n => format!("{n} in other places do."),
                 }
             }

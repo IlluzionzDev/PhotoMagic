@@ -60,6 +60,8 @@ export global Flow {
     // Where in the window the menus with presets and workflows open.
     callback preset-menu(length, length);
     callback run-menu(length, length);
+    // The same for what has no room on the bar.
+    callback more-menu(length, length);
 
     // What is going on.
     in property <[JobRow]> jobs;
@@ -88,6 +90,10 @@ export global Flow {
     callback set-noise-amount(float);
     callback set-noise-from(int);
     callback toggle-noise-now;
+    // Leaves out rejected photos, and how many there are in words, if any.
+    in property <bool> noise-skips;
+    in property <string> noise-rejected;
+    callback toggle-noise-skips;
     callback start-noise;
     callback clear-noise;
 
@@ -97,6 +103,7 @@ export global Flow {
     in property <[StepForm]> steps;
     in property <[StepKind]> kinds;
     in property <bool> only-unedited;
+    in property <bool> skip-rejected;
     in property <string> form-problem;
     in property <string> form-count;
     callback type-name(string);
@@ -108,6 +115,7 @@ export global Flow {
     callback choose-more(int, int);
     callback type-option(int, string);
     callback toggle-unedited;
+    callback toggle-rejected;
     callback save-form(bool);
 }
 
@@ -314,9 +322,11 @@ export component ActionsPanel inherits Rectangle {
 // Appears over the photos as soon as several are selected.
 export component SelectionBar inherits Rectangle {
     in property <length> room;
-    // Words go one after another when there is less room.
-    private property <bool> wide: root.room > 720px;
-    private property <bool> narrow: root.room < 520px;
+    // With less room the pictures go, as words say more. After that, what is needed
+    // less often moves into a menu.
+    private property <bool> wide: root.room > 730px;
+    private property <bool> narrow: root.room < 610px;
+    private property <bool> tiny: root.room < 460px;
     width: min(row.preferred-width, root.room - 20px);
     height: 44px;
     border-radius: Theme.round;
@@ -343,30 +353,31 @@ export component SelectionBar inherits Rectangle {
             padding-right: 8px;
             spacing: 5px;
             Text { text: Flow.count; color: Theme.accent; font-weight: 700; vertical-alignment: center; }
-            if !root.narrow: Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
+            if !root.tiny: Text { text: "selected"; color: Theme.text; vertical-alignment: center; }
         }
         Gap { }
         Rectangle { width: 4px; }
-        CommandButton { icon: Icons.wand; text: root.wide ? "Auto" : ""; command: "AutoTone"; }
-        CommandButton { icon: Icons.noise; text: root.wide ? "Denoise" : ""; command: "RemoveNoise"; }
-        CommandButton { icon: Icons.match; text: root.wide ? "Match" : ""; command: "MatchLight"; }
-        CommandButton { icon: Icons.paste; text: root.wide ? "Paste" : ""; command: "PasteSettings"; }
-        TextButton {
-            icon: root.wide ? "" : Icons.presets;
-            text: root.narrow ? "" : "Preset";
+        CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto"; command: "AutoTone"; }
+        CommandButton { icon: root.wide ? Icons.noise : ""; text: "Denoise"; command: "RemoveNoise"; }
+        if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match"; command: "MatchLight"; }
+        if !root.tiny: CommandButton { icon: root.wide ? Icons.paste : ""; text: "Paste"; command: "PasteSettings"; }
+        if root.narrow: TextButton {
+            text: "More";
             arrow: Icons.up;
-            tip: root.narrow ? "Use a preset" : "";
+            clicked => { Flow.more-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+        }
+        if !root.narrow: TextButton {
+            text: "Preset";
+            arrow: Icons.up;
             clicked => { Flow.preset-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
         }
-        TextButton {
-            icon: root.wide ? "" : Icons.workflow;
-            text: root.narrow ? "" : "Workflow";
+        if !root.narrow: TextButton {
+            text: "Workflow";
             arrow: Icons.up;
-            tip: root.narrow ? "Run a workflow" : "";
             clicked => { Flow.run-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
         }
         Rectangle { width: 4px; }
-        CommandButton { icon: Icons.export; text: root.narrow ? "" : "Export"; active: true; command: "Export"; }
+        CommandButton { icon: root.wide ? Icons.export : ""; text: "Export"; active: true; command: "Export"; }
     }
 }
 
@@ -551,6 +562,11 @@ export component NoiseDialog inherits Sheet {
                 chosen(index) => { Flow.set-noise-from(index); }
             }
         }
+        if Flow.noise-rejected != "": DialogTick {
+            text: Flow.noise-rejected;
+            on: Flow.noise-skips;
+            toggled => { Flow.toggle-noise-skips(); }
+        }
         DialogTick {
             text: "Get the photos ready now, in the background";
             on: Flow.noise-now;
@@ -690,10 +706,18 @@ export component WorkflowDialog inherits Sheet {
                         for step[index] in Flow.steps: StepLine { step: step; index: index; count: Flow.steps.length; }
                     }
                 }
-                DialogTick {
-                    text: "Leave photos alone that have been edited already";
-                    on: Flow.only-unedited;
-                    toggled => { Flow.toggle-unedited(); }
+                VerticalLayout {
+                    spacing: 6px;
+                    DialogTick {
+                        text: "Leave photos alone that have been edited already";
+                        on: Flow.only-unedited;
+                        toggled => { Flow.toggle-unedited(); }
+                    }
+                    DialogTick {
+                        text: "Leave out rejected photos, unless only those are selected";
+                        on: Flow.skip-rejected;
+                        toggled => { Flow.toggle-rejected(); }
+                    }
                 }
             }
             Rectangle { width: 1px; background: Theme.edge; }

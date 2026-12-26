@@ -179,15 +179,16 @@ impl Panels {
         ui.set_filter_bar(model.filter_bar && model.bars && model.screen == Screen::Grid);
         ui.set_filmstrip(model.has_strip());
         ui.set_zoom_label(model.zoom_label().into());
-        // Several are selected, so one name would say little.
-        let named = model.screen != Screen::Import && !model.has_selection_bar();
+        // Several are selected, so one name would say little. In the survey it says
+        // which of them the stars are for.
+        let named = model.screen == Screen::Survey
+            || model.screen != Screen::Import && !model.has_selection_bar();
         let name = match model.screen {
             Screen::Import => model.import.at.and_then(|at| model.import.found.get(at)),
             _ => None,
         };
         let name = name.map(|c| crate::folders::name(&c.path));
-        let name =
-            name.or_else(|| model.current().filter(|_| named).map(|id| model.name_of(id).into()));
+        let name = name.or_else(|| model.current().filter(|_| named).map(|id| model.name_of(id)));
         ui.set_photo_name(name.unwrap_or_default().into());
         ui.set_photo_place(model.place_text().into());
         ui.set_comparing(match model.compare {
@@ -288,6 +289,10 @@ impl Panels {
             }
         };
         stage.set_choosing(model.screen == Screen::Compare && !left.is_empty());
+        let ring = model.compare_ring().filter(|_| !left.is_empty());
+        stage.set_has_ring(ring.is_some());
+        let [x, y, width, height] = ring.unwrap_or_default();
+        stage.set_ring(ui::Frame { x, y, width, height });
         if let (Screen::Compare, Compare::Reference(best)) = (model.screen, model.compare) {
             let marks =
                 |id| model.library.photo(id).map_or((0, 1), |p| (p.rating.into(), p.flag as i32));
@@ -635,7 +640,7 @@ impl Panels {
                     });
                     dialogs.set_items(model_of(items.collect::<Vec<_>>()));
                 }
-                dialogs.set_item(model.palette.at as i32);
+                dialogs.set_item(model.palette.at.map_or(-1, |at| at as i32));
                 dialogs.set_current(ui::Dialog::Palette);
             }
             Some(Dialog::Shortcuts) => {

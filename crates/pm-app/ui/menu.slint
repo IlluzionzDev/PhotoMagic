@@ -61,7 +61,8 @@ component MenuBox inherits Rectangle {
             accessible-label: line.text;
             accessible-enabled: line.usable;
             if line.rule: Rectangle { height: 1px; background: Theme.edge; }
-            if !line.rule: HorizontalLayout {
+            // There for the rules too, as only then does the box know how wide it has to be.
+            HorizontalLayout {
                 padding-left: 9px;
                 padding-right: 9px;
                 spacing: 22px;

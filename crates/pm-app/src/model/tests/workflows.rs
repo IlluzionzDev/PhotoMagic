@@ -17,7 +17,7 @@ fn several() -> Model {
 }
 
 fn workflow(name: &str, steps: &[Step]) -> Workflow {
-    Workflow { name: name.into(), steps: steps.to_vec(), only_unedited: false }
+    Workflow { name: name.into(), steps: steps.to_vec(), ..Workflow::default() }
 }
 
 /// Takes out what was handed to the background.
@@ -280,7 +280,7 @@ fn bulk_denoise_says_what_it_will_do_and_does_that() {
     press(&mut m, "Alt+N");
     assert_eq!(m.dialog, Some(Dialog::Noise));
     let count = m.noise_count();
-    assert_eq!((count.all, count.changed, count.amounts), (5, 2, Some(40..=50)));
+    assert_eq!((count.all, count.changed, count.isos), (5, 2, Some(800..=1600)));
     m.start_noise();
     m.work_through(100);
     let amounts: Vec<f32> = (0..5).map(|i| of(&m, i).denoise).collect();
@@ -540,6 +540,7 @@ fn a_wish_for_given_photos_is_not_kept_for_next_time() {
         steps: vec![Step::BlackAndWhite],
         prepare: false,
         only_unedited: false,
+        skip_rejected: false,
         photos: Some(only),
     });
     m.work_through(100);
@@ -583,4 +584,55 @@ fn searching_with_many_photos_selected_finds_actions_first() {
     go(&mut m, 0);
     m.show_screen(Screen::Develop);
     assert_eq!(first(&mut m, "contrast"), "Contrast");
+}
+
+#[test]
+fn rejected_photos_are_left_out_of_long_jobs_unless_nothing_else_is_selected() {
+    let mut m = several();
+    let photos = m.photos.clone();
+    m.library.change_all(&photos[3..], |p| p.flag = Flag::Rejected);
+    // The two that are noisy enough are both rejected, so it is for all others.
+    press(&mut m, "Alt+N");
+    assert_eq!((m.noise.from, m.noise_count().all, m.noise_count().changed), (0, 3, 3));
+    m.skip_rejected = false;
+    assert_eq!((m.noise_count().all, m.noise_count().changed), (5, 5));
+    m.skip_rejected = true;
+    m.start_noise();
+    m.work_through(100);
+    assert_eq!(edited(&m), [0, 1, 2]);
+
+    press(&mut m, "Cmd+Shift+E");
+    assert_eq!(m.export_button(), "Export 3 photos");
+    m.skip_rejected = false;
+    assert_eq!(m.export_button(), "Export 5 photos");
+    m.close_dialog();
+
+    m.workflows.workflows = vec![workflow("Grey", &[Step::BlackAndWhite])];
+    m.actions.clear();
+    m.run_workflow(0);
+    m.work_through(100);
+    assert!((0..5).all(|i| of(&m, i).monochrome == (i < 3)));
+    let said = m.actions.iter().find_map(|a| match a {
+        Action::Say { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    assert_eq!(said, Some("Grey: 3 photos, 2 left alone"));
+    // Whoever selects only rejected photos means them.
+    m.selection = [3, 4].into();
+    m.index = 3;
+    m.run_workflow(0);
+    m.work_through(100);
+    assert!((0..5).all(|i| of(&m, i).monochrome));
+}
+
+#[test]
+fn a_small_window_has_everything_in_one_menu() {
+    let mut m = several();
+    m.open_more_list([0.0, 0.0]);
+    let menu = m.menu.clone().unwrap();
+    let names: Vec<&str> = menu.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        (names[1], names[3], names.last().copied()),
+        ("Match light to this photo", "First look", Some("All presets…"))
+    );
 }

@@ -277,6 +277,24 @@ impl Model {
         usize::from(filter.soft_below.is_some()) + 2 * usize::from(filter.closed_eyes)
     }
 
+    /// What does not fit on the bar in a small window.
+    pub fn open_more_list(&mut self, at: [f32; 2]) {
+        const MOST: usize = 5;
+        let mut menu = Menu { upwards: true, ..Menu::new(at) };
+        menu.command(Command::PasteSettings, self.copied.is_some());
+        menu.command(Command::MatchLight, true);
+        menu.rule();
+        for (i, flow) in self.workflows.workflows.iter().enumerate().take(2 * MOST) {
+            menu.add(&flow.name, Act::RunWorkflow(i));
+        }
+        menu.rule();
+        for entry in self.presets.favourites().into_iter().take(MOST) {
+            menu.add(&entry.preset.name, Act::UsePreset(entry.id()));
+        }
+        menu.add("All presets…", Act::Run(Command::PresetPanel));
+        self.menu = Some(menu);
+    }
+
     /// Presets for the selected photos: the favourites, or a few to begin with.
     pub fn open_preset_list(&mut self, at: [f32; 2]) {
         const MOST: usize = 12;

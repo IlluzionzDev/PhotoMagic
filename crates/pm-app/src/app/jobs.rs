@@ -17,7 +17,9 @@ use pm_engine::Develop;
 use super::{App, Message};
 use crate::crash;
 use crate::flow::{Picture, State, Task, count, time_left};
-use crate::model::{Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind};
+use crate::model::{
+    Deed, ExportBatch, Model, Offer, Report, Run, Screen, Shot, StepKind, spared_text,
+};
 
 /// Photos whose settings are worked out at the same time. Reading a file and
 /// preparing it take turns between the disk, the processor and the graphics chip.
@@ -535,6 +537,7 @@ impl App {
             let left_out = if export.is_some() { " and not exported" } else { "" };
             about += &format!(", {failed} failed{left_out}");
         }
+        about += &spared_text(run.spared);
         let undo = (changed > 0).then_some(Offer::UndoBatch(run.batch));
         let offer = match failed {
             0 => undo.clone(),

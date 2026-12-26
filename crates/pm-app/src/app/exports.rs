@@ -64,9 +64,8 @@ impl Exports {
     /// A file is there, or cannot be made. Returns the photo's workflow once that
     /// was the last of its files.
     fn seal(&mut self, photo: PhotoId, outcome: &Outcome) -> Option<Arc<Run>> {
-        let is_from = |s: &&mut Sealing| {
-            s.batch.outputs.iter().any(|o| Arc::ptr_eq(o, &outcome.options))
-        };
+        let is_from =
+            |s: &&mut Sealing| s.batch.outputs.iter().any(|o| Arc::ptr_eq(o, &outcome.options));
         let sealing = self.sealing.iter_mut().find(is_from)?;
         let left = sealing.left.get_mut(&photo)?;
         *left -= 1;
@@ -177,7 +176,7 @@ impl App {
                 drop(model);
                 return self.say(problem, true);
             }
-            let photos = model.photos_of(scope);
+            let photos = model.photos_to_export(scope);
             let batch = model.export_batch(&photos, model.export_outputs());
             (photos, batch)
         };
