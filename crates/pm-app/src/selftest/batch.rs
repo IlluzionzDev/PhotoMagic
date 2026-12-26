@@ -32,6 +32,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     settle(app)?;
     let all = app.model.borrow().photos.len();
     ensure!(all >= count, "{all} photos are not enough");
+    app.model.borrow_mut().skip_rejected = false;
     edit_all(app, count)?;
     damage(app, folder)?;
 

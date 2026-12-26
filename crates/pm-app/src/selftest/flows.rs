@@ -73,6 +73,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     cut_short(app)?;
     alongside(app)?;
     flow(app, folder)?;
+    the_rest(app, folder)?;
     noise(app, folder)
 }
 
@@ -298,6 +299,48 @@ fn flow(app: &mut App, folder: &Path) -> Result<()> {
     command(app, Command::Undo)?;
     ensure!(marked(app) == 0, "undo left the marks");
     ensure!(all(app, 30..36, |s| *s == Settings::default()), "undo left the edits");
+    Ok(())
+}
+
+/// An export that is stopped half way, and then goes on with what is missing.
+fn the_rest(app: &mut App, folder: &Path) -> Result<()> {
+    let out = folder.join("the-rest");
+    let _ = std::fs::remove_dir_all(&out);
+    {
+        let mut model = app.model.borrow_mut();
+        model.exports.ticked.clear();
+        model.export = pm_export::ExportOptions {
+            folder: Some(out.clone()),
+            naming: "part-{number}".into(),
+            size: pm_export::Size::LongEdge(1200),
+            ..Default::default()
+        };
+    }
+    select(app, 40..52)?;
+    command(app, Command::ExportAgain)?;
+    wait_until(app, "the first files", |app| app.exported_files() >= 3)?;
+    let left = |app: &App| app.left_over().iter().map(crate::model::Again::count).sum::<usize>();
+    ensure!((1..12).contains(&left(app)), "{} of 12 would be left after quitting", left(app));
+    app.model.borrow_mut().actions.push(crate::model::Action::StopActivity);
+    app.act()?;
+    wait_until(app, "stopping", |app| !app.is_exporting())?;
+    let made = walk(&out).len();
+    let status = app.ui.get_status();
+    let wanted = format!("Stopped. {made} photos exported, {} left", 12 - made);
+    ensure!(status == wanted.as_str(), "the message is “{status}”, not “{wanted}”");
+    let button = app.ui.get_status_button();
+    ensure!(button == "Export the rest", "the button is “{button}”");
+    app.model.borrow_mut().actions.push(crate::model::Action::TakeOffer);
+    app.act()?;
+    app.act()?;
+    wait_until(app, "the rest", |app| !app.is_exporting())?;
+    let mut names: Vec<String> = walk(&out).iter().map(|p| crate::folders::name(p)).collect();
+    names.sort();
+    let all: Vec<String> = (1..=12).map(|at| format!("part-{at:04}.jpg")).collect();
+    ensure!(names == all, "the files are {names:?}");
+    let again = jobs(app).iter().any(|j| j.offer == "Export the rest");
+    ensure!(!again, "the rest would be exported twice");
+    println!("the rest of an export: {made} files at first, then the other {}", 12 - made);
     Ok(())
 }
 

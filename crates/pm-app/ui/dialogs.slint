@@ -114,6 +114,7 @@ export global Dialogs {
     in property <[RuleRow]> rules;
     in property <bool> rules-any;
     in property <string> rules-found;
+    callback name-collection(string);
     callback set-any(bool);
     callback set-rule-field(int, int);
     callback set-rule-test(int, int);
@@ -581,7 +582,10 @@ component RuleList inherits Sheet {
             text: Dialogs.collection-name;
             placeholder: "Name";
             focus-at-start: true;
-            edited(text) => { root.name = text; }
+            edited(text) => {
+                root.name = text;
+                Dialogs.name-collection(text);
+            }
         }
         HorizontalLayout {
             spacing: 8px;
@@ -594,37 +598,55 @@ component RuleList inherits Sheet {
             }
             Rectangle { horizontal-stretch: 1; }
         }
-        for rule[i] in Dialogs.rules: HorizontalLayout {
-            spacing: 6px;
-            Choice {
-                width: 130px;
-                model: Dialogs.rule-fields;
-                current: rule.field;
-                chosen(index) => { Dialogs.set-rule-field(i, index); }
-            }
-            Choice {
-                width: 140px;
-                model: rule.tests;
-                current: rule.test;
-                chosen(index) => { Dialogs.set-rule-test(i, index); }
-            }
-            if rule.choices.length > 0: Choice {
-                horizontal-stretch: 1;
-                model: rule.choices;
-                current: rule.choice;
-                chosen(index) => { Dialogs.set-rule-choice(i, index); }
-            }
-            if rule.choices.length == 0: Field {
-                horizontal-stretch: 1;
-                text: rule.value;
-                edited(text) => { Dialogs.set-rule-value(i, text); }
-            }
-            TextButton {
-                icon: Icons.trash;
-                name: "Remove this rule";
-                tint: Theme.quiet;
-                enabled: Dialogs.rules.length > 1;
-                clicked => { Dialogs.remove-rule(i); }
+        // More of them than fit scroll, with the last one in view after adding it.
+        table := Rectangle {
+            private property <int> count: Dialogs.rules.length;
+            private property <bool> long: count > 9;
+            height: min(count, 9) * 34px - 6px;
+            changed count => { list.content-y = min(0px, self.height - (count * 34px - 6px)); }
+            list := ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, table.count * 34px - 6px);
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    padding-right: table.long ? 12px : 0px;
+                    for rule[i] in Dialogs.rules: HorizontalLayout {
+                        spacing: 6px;
+                        Choice {
+                            width: 130px;
+                            model: Dialogs.rule-fields;
+                            current: rule.field;
+                            chosen(index) => { Dialogs.set-rule-field(i, index); }
+                        }
+                        Choice {
+                            width: 140px;
+                            model: rule.tests;
+                            current: rule.test;
+                            chosen(index) => { Dialogs.set-rule-test(i, index); }
+                        }
+                        if rule.choices.length > 0: Choice {
+                            horizontal-stretch: 1;
+                            model: rule.choices;
+                            current: rule.choice;
+                            chosen(index) => { Dialogs.set-rule-choice(i, index); }
+                        }
+                        if rule.choices.length == 0: Field {
+                            horizontal-stretch: 1;
+                            text: rule.value;
+                            edited(text) => { Dialogs.set-rule-value(i, text); }
+                        }
+                        TextButton {
+                            icon: Icons.trash;
+                            name: "Remove this rule";
+                            tint: Theme.quiet;
+                            enabled: Dialogs.rules.length > 1;
+                            clicked => { Dialogs.remove-rule(i); }
+                        }
+                    }
+                }
             }
         }
         HorizontalLayout {

@@ -1114,10 +1114,15 @@ impl Model {
         if leaves_pair {
             self.compare = Compare::Nothing;
         }
+        if std::mem::take(&mut self.survey_chose) {
+            // Nobody has selected those, so nothing should happen to them by accident.
+            self.selection = [self.index].into();
+        }
         self.screen = screen;
         match screen {
             Screen::Compare => self.start_compare(),
             Screen::Survey if self.selection.len() < 2 => {
+                self.survey_chose = true;
                 // Something to look at: this one and those that follow.
                 let last = (self.index + 4).min(self.photos.len());
                 self.selection = (self.index..last.max(self.index + 1)).collect();

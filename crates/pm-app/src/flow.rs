@@ -69,14 +69,17 @@ pub fn time_left(seconds: f32) -> String {
 pub fn offer_text(offer: &Offer) -> &'static str {
     match offer {
         Offer::ShowExported => "Show file",
+        Offer::FindFolder(_) => "Find it…",
         Offer::GetModel => "Download…",
         Offer::Culling => "Suggestions…",
         Offer::Report(..) => "Details…",
         Offer::ShowProblem(_) => "Show report…",
         Offer::OpenPage(_) => "Show it…",
-        Offer::GoOnWithWorkflow(_) => "Go on with it…",
+        Offer::GoOnWithWorkflow(_) | Offer::GoOnWithRules(..) => "Go on with it…",
         Offer::TryAgain(_) => "Try again",
         Offer::GoOn(_) => "Go on",
+        Offer::ExportRest(_) => "Export the rest",
+        Offer::ShowImport(_) => "Show them",
         _ => "Undo",
     }
 }

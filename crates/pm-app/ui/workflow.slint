@@ -184,27 +184,25 @@ export component ActionsPanel inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 8px;
                 Rectangle {
-                    height: Flow.can-widen ? 58px : 32px;
-                    border-radius: Theme.corner;
-                    background: Flow.count > 1 ? Theme.accent-soft : Theme.sunken;
+                    height: Flow.can-widen ? 52px : 28px;
                     Icon {
-                        x: 10px;
-                        y: 8px;
+                        x: 6px;
+                        y: 5px;
                         path: Flow.count > 1 ? Icons.photos : Icons.photo;
-                        colour: Flow.count > 1 ? Theme.accent : Theme.quiet;
+                        colour: Theme.quiet;
                     }
                     Text {
-                        x: 33px;
-                        y: 8px;
-                        width: parent.width - 41px;
+                        x: 29px;
+                        y: 5px;
+                        width: parent.width - 35px;
                         text: Flow.scope;
                         color: Flow.count > 1 ? Theme.bright : Theme.text;
                         overflow: elide;
                     }
                     if Flow.can-widen: Switch {
-                        x: 10px;
-                        y: 30px;
-                        width: parent.width - 20px;
+                        x: 6px;
+                        y: 28px;
+                        width: parent.width - 12px;
                         text: "Edit all " + Flow.selected + " selected";
                         tip: Commands.tip("AutoSync", Commands.version);
                         on: Flow.is-wide;
@@ -267,7 +265,7 @@ export component ActionsPanel inherits Rectangle {
                     background: line.hovered ? Theme.hover : transparent;
                 }
                 touch := Touch {
-                    tip: root.any ? "Run on " + Flow.scope : "";
+                    tip: flow.about + (root.any ? "\nRuns on " + Flow.scope : "");
                     clicked => { if (root.any) { Flow.run-workflow(index); } }
                     pointer-event(event) => {
                         if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
@@ -328,8 +326,8 @@ export component SelectionBar inherits Rectangle {
     in property <length> room;
     // With less room the pictures go, as words say more. After that, what is needed
     // less often moves into a menu.
-    private property <bool> wide: root.room > 730px;
-    private property <bool> narrow: root.room < 610px;
+    private property <bool> wide: root.room > 800px;
+    private property <bool> narrow: root.room < 690px;
     private property <bool> tiny: root.room < 460px;
     width: min(row.preferred-width, root.room - 20px);
     height: 44px;
@@ -361,9 +359,9 @@ export component SelectionBar inherits Rectangle {
         }
         Gap { }
         Rectangle { width: 4px; }
-        CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto"; command: "AutoTone"; }
+        CommandButton { icon: root.wide ? Icons.wand : ""; text: "Auto tone"; command: "AutoTone"; }
         CommandButton { icon: root.wide ? Icons.noise : ""; text: "Denoise"; command: "RemoveNoise"; }
-        if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match"; command: "MatchLight"; }
+        if !root.narrow: CommandButton { icon: root.wide ? Icons.match : ""; text: "Match light"; command: "MatchLight"; }
         if !root.tiny: CommandButton {
             icon: root.wide ? Icons.paste : "";
             text: "Paste";

@@ -24,11 +24,14 @@ pub struct ExportList {
     /// The one the form was filled in from.
     #[serde(skip)]
     pub chosen: Option<String>,
+    /// The presets before one of them was removed or replaced, to put them back.
+    #[serde(skip)]
+    pub before: Option<Vec<ExportPreset>>,
 }
 
 impl Default for ExportList {
     fn default() -> Self {
-        Self { presets: first_presets(), ticked: BTreeSet::new(), chosen: None }
+        Self { presets: first_presets(), ticked: BTreeSet::new(), chosen: None, before: None }
     }
 }
 
@@ -74,6 +77,8 @@ impl ExportList {
             return;
         }
         let preset = ExportPreset { name: name.into(), options: options.clone() };
+        let is_there = self.presets.iter().any(|p| p.name == name);
+        self.before = is_there.then(|| self.presets.clone());
         match self.presets.iter_mut().find(|p| p.name == name) {
             Some(old) => *old = preset,
             None => self.presets.push(preset),
@@ -83,8 +88,15 @@ impl ExportList {
 
     pub fn remove_chosen(&mut self) {
         if let Some(name) = self.chosen.take() {
+            self.before = Some(self.presets.clone());
             self.presets.retain(|p| p.name != name);
             self.ticked.remove(&name);
+        }
+    }
+
+    pub fn put_back(&mut self) {
+        if let Some(before) = self.before.take() {
+            self.presets = before;
         }
     }
 }
@@ -113,6 +125,23 @@ pub struct ExportBatch {
     pub outputs: Vec<Arc<ExportOptions>>,
     /// A name for each output.
     pub names: HashMap<PhotoId, Vec<String>>,
+}
+
+/// Files that are still to come of an export, under the names that they were given
+/// at the start of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Planned {
+    pub outputs: Vec<ExportOptions>,
+    pub names: Vec<(PhotoId, Vec<String>)>,
+}
+
+impl Planned {
+    pub fn batch(&self) -> ExportBatch {
+        ExportBatch {
+            outputs: self.outputs.iter().cloned().map(Arc::new).collect(),
+            names: self.names.iter().cloned().collect(),
+        }
+    }
 }
 
 /// Such as `JPEG, quality 90, long edge 2048 px`.
@@ -162,6 +191,7 @@ impl Model {
             _ => ExportScope::SelectedPhotos,
         };
         self.skip_rejected = true;
+        self.exports.before = None;
         self.dialog = Some(Dialog::Export);
         self.export_form += 1;
     }

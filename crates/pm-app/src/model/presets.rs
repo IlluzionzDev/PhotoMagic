@@ -11,6 +11,7 @@ use pm_preset::Preset;
 use super::library::Batch;
 use super::workflows::{Deed, Last, done_text};
 use super::{Action, Compare, Dialog, Done, ExportBatch, Model, Offer, Screen, Tool};
+use crate::commands::Command;
 
 /// Settings being tried out while the pointer is over a preset.
 #[derive(Clone, Debug, PartialEq)]
@@ -455,11 +456,23 @@ impl Model {
             (Group::Spots, "healing", !settings.spots.is_empty()),
             (Group::Crop, "the crop", settings.crop.is_some() || settings.turns != 0),
         ];
-        let special = special.into_iter().filter(|(g, _, there)| *there && groups.contains(g));
-        let special: Vec<String> = special.map(|(_, name, _)| name.into()).collect();
-        self.say(match special.is_empty() {
-            true => "Settings copied".into(),
-            false => format!("Settings copied, with {}", listed(&special)),
+        let there = special.into_iter().filter(|(.., there)| *there);
+        let (with, without): (Vec<_>, Vec<_>) = there.partition(|(g, ..)| groups.contains(g));
+        let names = |of: Vec<(Group, &str, bool)>| {
+            listed(&of.into_iter().map(|(_, name, _)| name.into()).collect::<Vec<String>>())
+        };
+        let key = self.keymap.first(Command::CopySettings);
+        let choose = match key.is_empty() {
+            true => String::new(),
+            false => format!(". {key} chooses what"),
+        };
+        self.say(match (with.is_empty(), without.is_empty()) {
+            (true, true) => "Settings copied".into(),
+            (false, true) => format!("Settings copied, with {}", names(with)),
+            (true, false) => format!("Settings copied, without {}{choose}", names(without)),
+            (false, false) => {
+                format!("Settings copied, with {}, without {}", names(with), names(without))
+            }
         });
     }
 

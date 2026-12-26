@@ -147,10 +147,16 @@ impl Model {
 
     /// Takes the photo under the pointer out of the survey.
     pub fn take_out(&mut self) {
-        let Some((over, _)) = self.take_out_at() else { return };
-        self.selection.remove(&over);
-        if over == self.index {
-            let next = self.selection.range(over..).next().or(self.selection.last());
+        if let Some((over, _)) = self.take_out_at() {
+            self.take_out_photo(over);
+        }
+    }
+
+    /// The next one becomes the current one, so that the same key goes on with it.
+    fn take_out_photo(&mut self, index: usize) {
+        self.selection.remove(&index);
+        if index == self.index {
+            let next = self.selection.range(index..).next().or(self.selection.last());
             next.copied().into_iter().for_each(|i| self.go_to(i));
         }
         self.hover = None;
@@ -358,13 +364,22 @@ impl Model {
         }
         if self.screen == Screen::Survey && chosen > 1 {
             let at = self.selection.iter().position(|i| *i == self.index).unwrap_or(0);
-            return format!("{} of {chosen} selected", at + 1);
+            let more = match super::MOST_SURVEYED {
+                most if chosen > most => format!(", {most} at a time"),
+                _ => String::new(),
+            };
+            return format!("{} of {chosen} selected{more}", at + 1);
         }
         // The list on the left may be closed, or show presets.
         let place = match self.query.source {
             Source::All => String::new(),
             _ => format!(" in “{}”", self.source_name()),
         };
+        if self.screen.shows_photo() && chosen > 1 {
+            // The arrow keys only go through those.
+            let at = self.selection.iter().position(|i| *i == self.index).unwrap_or(0);
+            return format!("{} of {chosen} selected", at + 1);
+        }
         if self.screen.shows_photo() && shown > 0 {
             let of = if filtered { ", filtered" } else { "" };
             return format!("{} of {shown}{place}{of}", self.index + 1);
@@ -756,6 +771,11 @@ impl Model {
                 return false;
             }
         }
+        let develop = develop || (command.needs_develop() && self.go_develop());
+        if matches!(command, C::LargerThumbnails | C::SmallerThumbnails | C::ThumbnailMarks) {
+            self.show_library();
+        }
+        let grid = grid || self.screen == Screen::Grid;
         let still = self.screen.shows_photo()
             && self.browse.is_none()
             && !matches!(self.tool, Tool::Crop(_));
@@ -855,6 +875,9 @@ impl Model {
             }
             C::NewSmartCollection => self.edit_rules(None),
             C::Keywords => self.dialog = Some(Dialog::Keywords),
+            C::TakeOut if self.screen == Screen::Survey && self.selection.len() > 1 => {
+                self.take_out_photo(self.index);
+            }
             C::AutoAdvance => {
                 self.auto_advance = !self.auto_advance;
                 let on = if self.auto_advance { "on" } else { "off" };
@@ -982,6 +1005,10 @@ impl Model {
                 self.warnings = Warnings { highlights: on, shadows: on, only: None };
                 self.dirty = true;
             }
+            // The first step closer is to see just this one.
+            C::Zoom | C::ZoomIn if matches!(self.screen, Screen::Grid | Screen::Survey) => {
+                return self.run(C::Loupe);
+            }
             C::Zoom if still => self.toggle_zoom_at_pointer(),
             C::ZoomIn if still => self.zoom_step(true),
             C::ZoomOut if still => self.zoom_step(false),
@@ -1021,10 +1048,55 @@ impl Model {
             _ => match (command.favourite(), command.workflow()) {
                 (Some(number), _) => self.apply_favourite(number),
                 (_, Some(number)) => self.run_workflow(number),
-                _ => return false,
+                _ => match self.why_not(command) {
+                    Some(why) => self.say(why),
+                    None => return false,
+                },
             },
         }
         true
+    }
+
+    /// Opens the photo to work on it. Returns whether that is where it is now.
+    fn go_develop(&mut self) -> bool {
+        if self.can_edit() {
+            self.browse = None;
+            self.show_screen(Screen::Develop);
+        }
+        self.screen == Screen::Develop
+    }
+
+    /// What is missing for a command that does nothing right now.
+    fn why_not(&self, command: Command) -> Option<String> {
+        use Command as C;
+        let keys = |c: C| match self.keymap.first(c) {
+            keys if keys.is_empty() => keys,
+            keys => format!(" ({keys})"),
+        };
+        Some(match command {
+            C::ShowMask | C::MaskColour | C::InvertMask => {
+                format!("Open a mask first{}", keys(C::Masks))
+            }
+            C::Handles | C::DeleteSelected => {
+                format!("Open the masks{} or healing{} first", keys(C::Masks), keys(C::Heal))
+            }
+            C::LargerBrush | C::SmallerBrush | C::SofterBrush | C::HarderBrush => {
+                format!("Take a brush first{}", keys(C::BrushMask))
+            }
+            C::OtherSource => format!("Heal something first{}", keys(C::Heal)),
+            C::ZoomOut | C::ZoomFit if !self.screen.shows_photo() => {
+                format!("Open one photo first{}", keys(C::Loupe))
+            }
+            C::NextSlider | C::PreviousSlider | C::ResetSlider => {
+                format!("The sliders are in Develop{}", keys(C::Develop))
+            }
+            C::CompareTwo | C::Survey => "There is only one photo here.".into(),
+            C::TakeOut if self.screen == Screen::Survey => {
+                "This is the last photo of the survey".into()
+            }
+            C::TakeOut => format!("This takes photos out of the survey{}", keys(C::Survey)),
+            _ => return None,
+        })
     }
 
     /// Goes to the grid, for something that only makes sense there.

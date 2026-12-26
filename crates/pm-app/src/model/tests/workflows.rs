@@ -1,6 +1,8 @@
 //! Doing things to many photos at once.
 
 use super::*;
+use pm_export::ExportOptions;
+
 use crate::model::workflows::{
     Deed, Noise, Run, Step, StepKind, Wish, Workflow, WorkflowForm, WorkflowList,
 };
@@ -538,11 +540,8 @@ fn a_wish_for_given_photos_is_not_kept_for_next_time() {
     m.carry_out(Wish {
         name: "Black and white".into(),
         steps: vec![Step::BlackAndWhite],
-        prepare: false,
-        only_unedited: false,
-        skip_rejected: false,
         photos: Some(only),
-        reference: None,
+        ..Wish::default()
     });
     m.work_through(100);
     assert_eq!(edited(&m), [4]);
@@ -693,7 +692,7 @@ fn what_went_wrong_is_tried_again_only_where_it_did() {
     let again = Again { wish: run.wish.clone(), photos: vec![failed], unready: vec![unready] };
     let text = serde_json::to_vec(&again).unwrap();
     assert_eq!(serde_json::from_slice::<Again>(&text).unwrap(), again, "it can be kept");
-    let report = Report { again: Some(Box::new(again)), ..Report::new("Oh", vec![]) };
+    let report = Report { again: vec![again], ..Report::new("Oh", vec![]) };
     assert!(m.report(report.clone()));
     assert!(!m.report(report), "there is one already");
     m.try_reported_again();
@@ -719,4 +718,24 @@ fn what_is_left_of_a_workflow_that_exports_is_only_the_files() {
     ];
     let wish = Wish { steps: steps.to_vec(), ..Wish::default() };
     assert_eq!(wish.only_files().steps, [steps[2].clone(), steps[4].clone()]);
+}
+
+#[test]
+fn the_rest_of_an_export_keeps_its_names_and_only_then_marks_the_photos() {
+    let mut m = several();
+    let photos = vec![m.photos[3], m.photos[4]];
+    let names = photos.iter().map(|id| (*id, vec![format!("holiday-{}", id.0)])).collect();
+    let planned = Planned { outputs: vec![ExportOptions::default()], names };
+    let wish = Wish::of_rest("Deliver".into(), vec![Step::Label(Label::Green)], planned.clone());
+    let again = Again { wish, photos: photos.clone(), unready: Vec::new() };
+    let text = serde_json::to_vec(&again).unwrap();
+    let again: Again = serde_json::from_slice(&text).unwrap();
+    let last = m.last_name();
+    m.try_again(again);
+    let [run] = &runs(&mut m)[..] else { panic!("one run") };
+    assert_eq!((run.exports.len(), &run.photos), (1, &photos));
+    assert_eq!((run.marks.len(), run.seals.len(), run.deeds.len()), (0, 1, 0));
+    assert_eq!(run.wish.planned.as_deref(), Some(&planned));
+    assert_eq!(planned.batch().names[&photos[0]], [format!("holiday-{}", photos[0].0)]);
+    assert_eq!(m.last_name(), last, "it is nothing to do to other photos");
 }

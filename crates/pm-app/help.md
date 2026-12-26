@@ -47,7 +47,9 @@ Is everything too small? {LargerInterface} and {SmallerInterface} change the siz
 - {Pick} picks a photo, {Reject} rejects it and {Unflag} takes the flag away.
 - {Stars1} to {Stars5} give stars, and {Stars0} takes them away.
 - {Red} to {Blue} give a coloured label.
-- Hold Shift as well to go on to the next photo.
+- Hold Shift as well to go on to the next photo, or press {AutoAdvance} to always do so.
+- {Survey} shows the selected photos side by side. {TakeOut} takes the current one out, until the best is left.
+- {Collect} puts a photo into the target collection. The menu of any collection can make it the target.
 - {FilterBar} shows the filter bar, for example for photos with four stars or more.
 - {Stack} puts photos that belong together into a stack.
 
@@ -82,6 +84,8 @@ A workflow does several of these in a row: edits, stars, labels, keywords and an
 
 All of this goes on in the background. {Activity} shows how far it is, and pauses or stops it. Whatever a workflow did is one step for {Undo}. Photos that you edit in the meantime are never overwritten.
 
+Rejected photos are left out of whatever takes long, unless nothing else is selected. If you quit in the middle, PhotoMagic offers to go on with the rest the next time.
+
 ## Changing part of a photo
 
 {Masks} opens the masks. A mask limits its own sliders to one part of the photo.
@@ -112,7 +116,7 @@ Rest the pointer on a preset to see it on your photo, and click it to use it. Th
 
 ## Exporting
 
-{Export} makes finished files of the selected photos. Tick several presets to make several kinds at once. Exports run in the background, so you can go on editing.
+{Export} makes finished files of the selected photos. Tick several presets to make several kinds at once. Exports run in the background, so you can go on editing. If you stop one, “Export the rest” makes the files that are missing.
 
 - {ExportAgain} exports with the last settings.
 - {SoftProof} shows how a photo will look in print or in a smaller range of colours.
@@ -128,7 +132,7 @@ To keep edits next to the photos too, turn on XMP files in {Settings}. Other app
 
 ## When something goes wrong
 
-- A photo is grey, or marked as missing: its folder was moved or its disk is not connected. Click the folder on the left to point out the new place.
+- A photo is grey, or marked as missing: its folder was moved or its disk is not connected. Click the folder on the left, and then “Find it…” to point out the new place.
 - A photo does not open: the file may be damaged, or the camera is not supported yet.
 - Everything is slow: close other programs that use a lot of memory.
 - PhotoMagic ended by itself: start it again, as your work is saved. It offers a report that you can pass on.

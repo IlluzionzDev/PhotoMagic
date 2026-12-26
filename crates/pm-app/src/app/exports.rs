@@ -22,7 +22,9 @@ use super::{App, Message, Status};
 use crate::flow::Picture;
 use crate::folders;
 use crate::helpers::Helped;
-use crate::model::{ExportBatch, ExportFile, ExportScope, Offer, Report, Run, Spared};
+use crate::model::{
+    Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish,
+};
 
 /// How the current batch of exports is going. Counted in files, of which there
 /// can be several from each photo.
@@ -46,37 +48,86 @@ pub(super) struct Exports {
     /// When the first of them was begun, put off by however long they waited.
     began: Option<Instant>,
     paused: Option<Instant>,
-    /// Photos to mark once their files are there.
-    sealing: Vec<Sealing>,
+    due: Vec<Due>,
 }
 
-/// What is still to come of an export that a workflow asked for.
-struct Sealing {
-    run: Arc<Run>,
+/// Something that was to be exported, and what is still to come of it.
+struct Due {
     batch: Arc<ExportBatch>,
-    /// How many files each photo still waits for. One that failed is not here.
-    left: HashMap<PhotoId, usize>,
+    /// The workflow that asked for it.
+    run: Option<Arc<Run>>,
+    photos: Vec<PhotoId>,
+    /// Which of its files each photo is without, also if that is because they could
+    /// not be made.
+    left: HashMap<PhotoId, Vec<usize>>,
+}
+
+impl Due {
+    fn new(batch: Arc<ExportBatch>, photos: &[PhotoId], run: Option<Arc<Run>>) -> Self {
+        let photos: Vec<_> =
+            photos.iter().copied().filter(|id| batch.names.contains_key(id)).collect();
+        let all: Vec<usize> = (0..batch.outputs.len()).collect();
+        let left = photos.iter().map(|id| (*id, all.clone())).collect();
+        Self { batch, run, photos, left }
+    }
+
+    /// What it takes to make the files that are missing. Photos that are without the
+    /// same ones go together.
+    fn rest(&self) -> Vec<Again> {
+        let mut groups: Vec<(&Vec<usize>, Vec<PhotoId>)> = Vec::new();
+        for id in &self.photos {
+            let Some(left) = self.left.get(id) else { continue };
+            match groups.iter_mut().find(|(l, _)| *l == left) {
+                Some((_, photos)) => photos.push(*id),
+                None => groups.push((left, vec![*id])),
+            }
+        }
+        let again = |(left, photos): (&Vec<usize>, Vec<PhotoId>)| {
+            let names = |id: &PhotoId| {
+                let names = &self.batch.names[id];
+                (*id, left.iter().map(|at| names[*at].clone()).collect())
+            };
+            let planned = Planned {
+                outputs: left.iter().map(|at| (*self.batch.outputs[*at]).clone()).collect(),
+                names: photos.iter().map(names).collect(),
+            };
+            let run = self.run.as_ref();
+            let name = run.map_or("Export".into(), |run| run.name.clone());
+            let seals = run.map_or(Vec::new(), |run| run.seals.clone());
+            Again { wish: Wish::of_rest(name, seals, planned), photos, unready: Vec::new() }
+        };
+        groups.into_iter().map(again).collect()
+    }
 }
 
 impl Exports {
     /// It was undone, so nothing more is to come of it.
     pub fn forget_run(&mut self, batch: u64) {
-        self.sealing.retain(|s| s.run.batch != batch);
+        for due in &mut self.due {
+            due.run.take_if(|run| run.batch == batch);
+        }
     }
 
-    /// A file is there, or cannot be made. Returns the photo's workflow once that
-    /// was the last of its files.
-    fn seal(&mut self, photo: PhotoId, outcome: &Outcome) -> Option<Arc<Run>> {
-        let is_from =
-            |s: &&mut Sealing| s.batch.outputs.iter().any(|o| Arc::ptr_eq(o, &outcome.options));
-        let sealing = self.sealing.iter_mut().find(is_from)?;
-        let left = sealing.left.get_mut(&photo)?;
-        *left -= 1;
-        let is_done = *left == 0 && outcome.result.is_ok();
-        if *left == 0 || outcome.result.is_err() {
-            sealing.left.remove(&photo);
+    /// What it takes to make all files that are missing.
+    pub fn rest(&self) -> Vec<Again> {
+        self.due.iter().flat_map(Due::rest).collect()
+    }
+
+    /// A file is there. Returns the photo's workflow once that was the last of its
+    /// files, if it still has something to do then.
+    fn arrived(&mut self, photo: PhotoId, options: &Arc<ExportOptions>) -> Option<Arc<Run>> {
+        let mut found = self.due.iter_mut().filter_map(|due| {
+            let at = due.batch.outputs.iter().position(|o| Arc::ptr_eq(o, options))?;
+            Some((due, at))
+        });
+        let (due, at) = found.next()?;
+        let left = due.left.get_mut(&photo)?;
+        left.retain(|o| *o != at);
+        if !left.is_empty() {
+            return None;
         }
-        is_done.then(|| sealing.run.clone())
+        due.left.remove(&photo);
+        due.run.clone().filter(|run| !run.seals.is_empty())
     }
 }
 
@@ -136,15 +187,18 @@ impl App {
         if there > 0 {
             const BOTH: &str = "Keep both";
             const REPLACE: &str = "Replace";
-            const SKIP: &str = "Skip";
+            const CANCEL: &str = "Cancel";
             let result = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Warning)
                 .set_title(format!("{} there already", files(there)))
-                .set_description("Keep both, replace the old ones, or skip these photos?")
+                .set_description(
+                    "Keep both by adding a number to the new names, or replace the old files? \
+                     To skip these photos, cancel and choose so under “If it exists”.",
+                )
                 .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
                     BOTH.into(),
                     REPLACE.into(),
-                    SKIP.into(),
+                    CANCEL.into(),
                 ))
                 .show();
             use rfd::MessageDialogResult as Answer;
@@ -153,8 +207,6 @@ impl App {
                 Answer::No => Existing::Overwrite,
                 Answer::Custom(name) if name == BOTH => Existing::Rename,
                 Answer::Custom(name) if name == REPLACE => Existing::Overwrite,
-                Answer::Custom(name) if name == SKIP => Existing::Skip,
-                Answer::Cancel => Existing::Skip,
                 _ => return false,
             };
         }
@@ -189,10 +241,12 @@ impl App {
         }
         self.start_batch();
         self.exports.spared.rejected += rejected;
+        let batch = Arc::new(batch);
+        self.exports.due.push(Due::new(batch.clone(), &photos, None));
         {
             let mut model = self.model.borrow_mut();
             model.close_dialog();
-            model.export_photos(&photos, Arc::new(batch));
+            model.export_photos(&photos, batch);
         }
         self.save_session();
     }
@@ -225,10 +279,7 @@ impl App {
         self.start_batch();
         self.exports.spared.rejected += run.spared.rejected;
         self.exports.spared.edited += run.spared.edited;
-        if !run.seals.is_empty() {
-            let left = photos.iter().map(|id| (*id, batch.outputs.len())).collect();
-            self.exports.sealing.push(Sealing { run: run.clone(), batch: batch.clone(), left });
-        }
+        self.exports.due.push(Due::new(batch.clone(), photos, Some(run.clone())));
         self.model.borrow_mut().export_photos(photos, batch);
     }
 
@@ -308,7 +359,8 @@ impl App {
         self.exports.done += 1;
         self.assist.export = 0.0;
         let photo = PhotoId(outcome.tag);
-        if let Some(run) = self.exports.seal(photo, &outcome) {
+        let done = outcome.result.is_ok().then(|| self.exports.arrived(photo, &outcome.options));
+        if let Some(run) = done.flatten() {
             self.model.borrow_mut().mark_exported(&run, photo);
         }
         let handed = self.handed(&outcome.options);
@@ -403,32 +455,51 @@ impl App {
             n => format!(", {n} skipped as they were there already"),
         };
         there += &self.exports.spared.text();
-        let offer = (made > 0).then_some(Offer::ShowExported);
         // With several files from each photo, those are what was counted.
         let what = if self.exports.several { files } else { photos };
+        let rest = self.exports.rest();
+        let stopped = if self.exports.stopped { "Stopped. " } else { "" };
         if let Some(first) = failures.first() {
             let failed = failures.len();
-            let about = format!("{} exported, {failed} failed{there}", what(made));
+            let about = format!("{stopped}{} exported, {failed} failed{there}", what(made));
             let text = format!("{about}. {first}");
             let title = format!("{failed} of {} could not be exported", files(done));
             let photos = self.exports.failed.clone();
-            let report = Report { photos, ..Report::new(title, failures.clone()) };
-            let details = Some(Offer::Report(report.clone()));
-            self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, details);
+            let report = Report { photos, again: rest, ..Report::new(title, failures.clone()) };
+            let offer = Some(Offer::Report(report.clone()));
+            self.ended(EXPORTS, Picture::Export, "Export".into(), about, true, offer.clone());
             self.status = Some(Status { text, is_problem: true, until: None, offer });
             if failed > 1 {
                 self.model.borrow_mut().report(report);
             }
-        } else if done == 0 && self.exports.stopped {
-            self.say("Stopped before anything was exported", false);
+        } else if self.exports.stopped && !rest.is_empty() {
+            let missing = |a: &Again| {
+                let each = a.wish.planned.as_ref().map_or(1, |p| p.outputs.len());
+                a.photos.len() * if self.exports.several { each } else { 1 }
+            };
+            let left: usize = rest.iter().map(missing).sum();
+            let text = match made {
+                0 => format!("Stopped before anything was exported, {left} left"),
+                _ => format!("Stopped. {} exported, {left} left{there}", what(made)),
+            };
+            let offer = Offer::ExportRest(rest);
+            self.ended(
+                EXPORTS,
+                Picture::Export,
+                "Export".into(),
+                text.clone(),
+                false,
+                Some(offer.clone()),
+            );
+            self.offer(text, offer);
         } else if done > 0 {
+            let offer = (made > 0).then_some(Offer::ShowExported);
             let smart = match reduced {
                 0 => String::new(),
                 1 if made == 1 => " from its smart preview, as the file is not there".into(),
                 n if n == made => " from smart previews, as the files are not there".into(),
                 n => format!(", {n} of them from smart previews, as those files are not there"),
             };
-            let stopped = if self.exports.stopped { "Stopped. " } else { "" };
             let text = format!("{stopped}{} exported{smart}{there}", what(made));
             self.say(text.clone(), false);
             if let Some(status) = &mut self.status {
@@ -447,5 +518,44 @@ impl App {
         if let Some(Err(e)) = results.into_iter().find(Result::is_err) {
             self.say(format!("{e:#}"), true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three photos that each become two files.
+    fn exports() -> (Exports, Arc<ExportBatch>) {
+        let photos = [1, 2, 3].map(PhotoId);
+        let names = |id: &PhotoId| (*id, vec![format!("{}-web", id.0), format!("{}-print", id.0)]);
+        let batch = Arc::new(ExportBatch {
+            outputs: vec![Arc::default(), Arc::default()],
+            names: photos.iter().map(names).collect(),
+        });
+        let due = vec![Due::new(batch.clone(), &photos, None)];
+        (Exports { due, ..Exports::default() }, batch)
+    }
+
+    #[test]
+    fn the_rest_of_an_export_is_what_no_file_was_made_of() {
+        let (mut exports, batch) = exports();
+        assert_eq!(exports.rest().iter().map(Again::count).sum::<usize>(), 3);
+        exports.arrived(PhotoId(1), &batch.outputs[0]);
+        exports.arrived(PhotoId(1), &batch.outputs[1]);
+        exports.arrived(PhotoId(2), &batch.outputs[0]);
+        let rest = exports.rest();
+        let planned: Vec<_> = rest.iter().map(|a| a.wish.planned.clone().unwrap().names).collect();
+        assert_eq!(
+            planned,
+            [
+                vec![(PhotoId(2), vec!["2-print".to_owned()])],
+                vec![(PhotoId(3), vec!["3-web".to_owned(), "3-print".to_owned()])],
+            ]
+        );
+        exports.arrived(PhotoId(2), &batch.outputs[1]);
+        exports.arrived(PhotoId(3), &batch.outputs[1]);
+        exports.arrived(PhotoId(3), &batch.outputs[0]);
+        assert!(exports.rest().is_empty());
     }
 }

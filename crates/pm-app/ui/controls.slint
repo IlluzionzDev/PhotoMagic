@@ -287,6 +287,7 @@ export component Star inherits Rectangle {
         colour: root.on ? Theme.accent : touch.has-hover ? Theme.bright : Theme.quiet;
     }
     touch := TouchArea { clicked => { root.clicked(); } }
+    Reach { used => { root.clicked(); } }
 }
 
 // A key or several, as printed on them.
@@ -630,22 +631,20 @@ export component AdjustmentSlider inherits Rectangle {
 }
 
 // The lines inside a menu.
-export component MenuList inherits Rectangle {
+component MenuList inherits Rectangle {
     in property <[string]> items;
     in property <int> current: -1;
+    // The one that the pointer or the keyboard is at.
+    in-out property <int> at: -1;
     callback chosen(int);
     private property <length> line: 26px;
-    background: Theme.raised;
-    border-radius: Theme.round;
-    border-width: 1px;
-    border-color: Theme.edge;
     for name[index] in root.items: Rectangle {
         x: 4px;
         y: 4px + index * root.line;
         width: parent.width - 8px;
         height: root.line;
         border-radius: Theme.corner;
-        background: item.has-hover ? Theme.chosen : transparent;
+        background: index == root.at ? Theme.chosen : transparent;
         accessible-role: list-item;
         accessible-label: name;
         Text {
@@ -653,7 +652,7 @@ export component MenuList inherits Rectangle {
             width: parent.width - 18px - (index == root.current ? 18px : 0px);
             text: name;
             overflow: elide;
-            color: index == root.current || item.has-hover ? Theme.bright : Theme.text;
+            color: index == root.current || index == root.at ? Theme.bright : Theme.text;
         }
         if index == root.current: Icon {
             x: parent.width - 21px;
@@ -661,12 +660,21 @@ export component MenuList inherits Rectangle {
             size: 13px;
             colour: Theme.accent;
         }
-        item := TouchArea { clicked => { root.chosen(index); } }
+        item := TouchArea {
+            clicked => { root.chosen(index); }
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.at = index;
+                } else if (root.at == index) {
+                    root.at = -1;
+                }
+            }
+        }
     }
 }
 
-// A button that opens a short list. It never takes the keyboard, so shortcuts
-// keep working after choosing something.
+// A button that opens a short list. It has the keyboard only for as long as the list
+// is open, so shortcuts keep working after choosing something.
 export component Choice inherits Rectangle {
     in property <[string]> model;
     in property <int> current;
@@ -710,12 +718,12 @@ export component Choice inherits Rectangle {
         colour: Theme.quiet;
     }
     touch := TouchArea { enabled: root.enabled; clicked => { list.show(); } }
-    // Without opening the list: arrow keys go through it, and Space starts again at the end.
+    // Arrow keys go through the list without opening it.
     Reach {
         in-dialog: root.in-dialog;
         steps: true;
         usable: root.enabled;
-        used => { root.chosen(root.current + 1 < root.model.length ? root.current + 1 : 0); }
+        used => { list.show(); }
         stepped(by) => {
             if (root.current + by >= 0 && root.current + by < root.model.length) {
                 root.chosen(root.current + by);
@@ -727,21 +735,67 @@ export component Choice inherits Rectangle {
         y: root.upwards ? -self.height - 4px : root.height + 4px;
         width: root.list-width;
         height: root.list-height;
-        if root.model.length <= 14: MenuList {
-            items: root.model;
-            current: root.current;
-            chosen(index) => { root.chosen(index); }
-        }
-        // Long lists scroll.
-        if root.model.length > 14: ScrollView {
-            content-width: self.visible-width;
-            content-height: root.line * root.model.length + 8px;
-            MenuList {
-                width: root.list-width;
-                height: root.line * root.model.length + 8px;
-                items: root.model;
-                current: root.current;
-                chosen(index) => { root.chosen(index); }
+        keys := FocusScope {
+            private property <int> at: root.current;
+            private property <length> top: root.line * max(0, self.at);
+            // The one that the keyboard is at stays in view.
+            changed top => {
+                if (self.top + view.content-y < 0px) {
+                    view.content-y = -self.top;
+                } else if (self.top + root.line + 8px + view.content-y > self.height) {
+                    view.content-y = self.height - self.top - root.line - 8px;
+                }
+            }
+            init => {
+                self.focus();
+                view.content-y = clamp(self.height / 2 - self.top, min(0px, self.height - view.content-height), 0px);
+            }
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    self.at = self.at > 0 ? self.at - 1 : root.model.length - 1;
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    self.at = self.at + 1 < root.model.length ? self.at + 1 : 0;
+                    return accept;
+                }
+                if ((event.text == Key.Return || event.text == " ") && !event.repeat) {
+                    if (self.at >= 0) {
+                        Keys.staying = true;
+                        root.chosen(self.at);
+                        Keys.staying = false;
+                    }
+                    list.close();
+                    return accept;
+                }
+                if (event.text == Key.Tab) {
+                    list.close();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.raised;
+                border-radius: Theme.round;
+                border-width: 1px;
+                border-color: Theme.edge;
+            }
+            // Long lists scroll.
+            view := ScrollView {
+                x: 0px;
+                y: 1px;
+                width: 100%;
+                height: parent.height - 2px;
+                content-width: self.visible-width;
+                content-height: root.line * root.model.length + 8px;
+                MenuList {
+                    width: root.list-width;
+                    height: root.line * root.model.length + 8px;
+                    items: root.model;
+                    current: root.current;
+                    at <=> keys.at;
+                    chosen(index) => { root.chosen(index); }
+                }
             }
         }
     }

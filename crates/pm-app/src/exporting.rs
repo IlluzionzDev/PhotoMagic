@@ -215,6 +215,7 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     });
     set_list(exporting.get_presets(), presets.collect(), |l| exporting.set_presets(l));
     exporting.set_has_chosen(list.ticked.is_empty() && list.chosen.is_some());
+    exporting.set_can_put_back(list.before.is_some());
     let kinds = model.export_kinds().into_iter().map(|(name, about, folder)| ui::ExportKind {
         name: name.into(),
         about: about.into(),
@@ -320,6 +321,10 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     });
     on!(Exporting.on_remove_preset, |m| {
         m.exports.remove_chosen();
+        m.actions.push(Action::ExportPresetsChanged);
+    });
+    on!(Exporting.on_put_back, |m| {
+        m.exports.put_back();
         m.actions.push(Action::ExportPresetsChanged);
     });
     on!(Exporting.on_choose_folder, |m| m.actions.push(Action::ChooseExportFolder));

@@ -222,13 +222,14 @@ impl Shelf {
     pub fn show_marks(&mut self, ui: &ui::App, model: &Model) {
         // Edits go to all photos in the survey, but marks only to one.
         ui.global::<ui::Details>().set_count(model.targets().len() as i32);
+        let details = ui.global::<ui::Details>();
+        details.set_moves_on(model.auto_advance);
         let targets = model.marked();
         let from = Some((model.library.revision, targets));
         if self.marks_from == from {
             return;
         }
         self.marks_from = from;
-        let details = ui.global::<ui::Details>();
         let count = self.marks_from.as_ref().map_or(0, |d| d.1.len());
         details.set_any(count > 0);
         let (stars, flag, label) = model.common_marks();
@@ -323,7 +324,8 @@ impl Shelf {
             n => format!("Import {n} photos").into(),
         });
         if !import.found.is_empty() {
-            summary = format!("{ticked} of {} photos ticked.", import.found.len());
+            // How many of them are ticked is on the button and below the photos.
+            summary = format!("{} found.", count(import.found.len(), "photo"));
         }
         if import.others > 0 {
             summary += &format!(" {} other files cannot be used.", import.others);
@@ -415,7 +417,7 @@ impl Shelf {
             Some(Dialog::Rules(id)) => {
                 if opened {
                     let old = id.and_then(|id| model.library.collection(id));
-                    dialogs.set_collection_name(old.map_or("", |c| c.name.as_str()).into());
+                    dialogs.set_collection_name(model.rules_name.as_str().into());
                     let title =
                         if old.is_some() { "Smart collection" } else { "New smart collection" };
                     dialogs.set_collection_title(title.into());
@@ -478,7 +480,7 @@ impl Shelf {
                 let undo = report.undo.map(Offer::UndoBatch);
                 dialogs.set_report_undoes(undo.is_some_and(|o| model.still_offers(&o)));
                 dialogs.set_report_selects(!report.photos.is_empty());
-                dialogs.set_report_retries(report.again.is_some());
+                dialogs.set_report_retries(!report.again.is_empty());
                 dialogs.set_current(ui::Dialog::Report);
             }
             Some(Dialog::Problem(text)) => {
@@ -671,10 +673,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
     on!(Details.on_type keep, |m, s, text| m.keyword_search = text.into());
     on!(Details.on_add keep, |m, s, text| m.add_keywords(&text));
     on!(Details.on_remove release, |m, s, i| s.tags.get(place(i)).map(|t| m.tag(t.id, false)));
-    on!(Details.on_use release, |m, s, i| s.suggested.get(place(i)).map(|t| {
-        m.tag(t.id, true);
-        m.keyword_search.clear();
-    }));
+    on!(Details.on_use release, |m, s, i| s.suggested.get(place(i)).map(|t| m.use_keyword(t.id)));
     on!(Details.on_edit release, |m, s, i| {
         s.tags.get(place(i)).map(|t| m.dialog = Some(Dialog::Keyword(t.id)))
     });
@@ -731,6 +730,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
 
     on!(Dialogs.on_toggle_collect keep, |m, s| m.collect_selected = !m.collect_selected);
     on!(Dialogs.on_save_collection keep, |m, s, name| m.save_named(&name));
+    on!(Dialogs.on_name_collection keep, |m, s, name| m.rules_name = name.into());
     on!(Dialogs.on_set_any keep, |m, s, any| m.rules.any = any);
     on!(Dialogs.on_set_rule_field keep, |m, s, i, field| {
         let field = RuleField::ALL[place(field).min(RuleField::ALL.len() - 1)];
@@ -758,7 +758,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
     on!(Dialogs.on_type_keyword keep, |m, s, text| m.keyword_search = text.into());
     on!(Dialogs.on_use_keyword keep, |m, s, i| {
         if let Some(tag) = s.suggested.get(place(i)) {
-            m.tag(tag.id, true);
+            m.use_keyword(tag.id);
         }
         m.close_dialog();
     });

@@ -127,10 +127,10 @@ component Presets inherits Rectangle {
                 if !row.is-group: Star {
                     x: 12px;
                     on: row.favourite;
-                    visible-off: touch.has-hover;
+                    visible-off: touch.has-hover || Keys.walking;
                     clicked => { Browse.star(row.id); }
                 }
-                if row.keys != "" && !touch.has-hover && !more.has-hover: Text {
+                if row.keys != "" && !touch.has-hover && !more.has-hover && !Keys.walking: Text {
                     x: parent.width - self.width - 14px;
                     text: row.keys;
                     color: Theme.hint;
@@ -146,7 +146,17 @@ component Presets inherits Rectangle {
                             row.id, row.own, self.absolute-position.x,
                             self.absolute-position.y + self.height);
                     }
-                    if !row.is-group && (touch.has-hover || more.has-hover): Icon {
+                    accessible-role: button;
+                    accessible-label: "More about " + row.name;
+                    Reach {
+                        usable: !row.is-group;
+                        used => {
+                            Browse.preset-menu(
+                                row.id, row.own, more.absolute-position.x,
+                                more.absolute-position.y + more.height);
+                        }
+                    }
+                    if !row.is-group && (touch.has-hover || more.has-hover || Keys.walking): Icon {
                         path: Icons.dots;
                         colour: more.has-hover ? Theme.bright : Theme.quiet;
                     }

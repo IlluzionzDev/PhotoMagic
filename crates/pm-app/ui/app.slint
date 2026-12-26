@@ -106,16 +106,26 @@ component PictureName inherits Rectangle {
     in property <string> action;
     in property <string> icon;
     in property <string> tip;
+    // No wider than this. The name gets shorter then.
+    in property <length> room: 10000px;
     callback clicked;
     y: 10px;
+    private property <length> act-room: root.action != "" ? act.width + 3px : 0px;
     private property <length> flag-room: root.flag == 2 ? 15px : 0px;
     private property <length> marks: root.flag-room + root.stars * 12px + (root.flag == 2 || root.stars > 0 ? 6px : 0px);
-    width: label.preferred-width + 18px + root.marks + (root.action != "" ? act.width + 3px : 0px);
+    width: min(root.room, label.preferred-width + 18px + root.marks + root.act-room);
     height: 28px;
     border-radius: Theme.corner;
     background: #000000b0;
     // A cross would look like a way to close it.
-    label := Text { x: 9px; text: root.text + (root.flag == 0 ? ", rejected" : ""); color: #e0e0e0; font-size: Theme.small; }
+    label := Text {
+        x: 9px;
+        width: min(self.preferred-width, max(0px, root.width - 18px - root.marks - root.act-room));
+        text: root.text + (root.flag == 0 ? ", rejected" : "");
+        color: #e0e0e0;
+        font-size: Theme.small;
+        overflow: elide;
+    }
     if root.flag == 2: Icon {
         x: label.x + label.width + 8px;
         path: Icons.flag;
@@ -312,6 +322,7 @@ component PhotoArea inherits Rectangle {
     }
     if Stage.left-name != "": PictureName {
         x: 10px;
+        room: (Stage.right-name != "" ? Stage.right-from : parent.width) - 20px;
         text: Stage.left-name;
         stars: Stage.choosing ? Stage.left-stars : 0;
         flag: Stage.choosing ? Stage.left-flag : 1;
@@ -322,10 +333,11 @@ component PhotoArea inherits Rectangle {
     }
     if Stage.right-name != "": PictureName {
         x: Stage.right-from + 10px;
+        room: parent.width - self.x - 10px;
         text: Stage.right-name;
         stars: Stage.choosing ? Stage.right-stars : 0;
         flag: Stage.choosing ? Stage.right-flag : 1;
-        action: Stage.choosing ? "Keep this one" : "";
+        action: !Stage.choosing ? "" : self.room < 280px ? "Keep" : "Keep this one";
         icon: Icons.check;
         tip: "Make this the best so far, and go on to the next (Up)";
         clicked => { Stage.keep-this(); }
@@ -342,7 +354,7 @@ component PhotoArea inherits Rectangle {
         border-radius: 13px;
         background: out.has-hover ? #000000d0 : #00000090;
         Icon { path: Icons.cross; size: 13px; thickness: 1.8px; colour: #f0f0f0; }
-        out := Touch { tip: "Take it out of the survey"; clicked => { Stage.take-out(); } }
+        out := Touch { tip: Commands.tip("TakeOut", Commands.version); clicked => { Stage.take-out(); } }
     }
     if Stage.empty > 0: EmptyState { width: min(parent.width - 40px, 380px); height: self.preferred-height; }
     if Stage.empty == 0 && Stage.message != "": Rectangle {
@@ -598,8 +610,8 @@ export component App inherits Window {
                     width: self.preferred-width;
                     height: 26px;
                     spacing: 2px;
-                    ScreenButton { text: "Grid"; icon: Icons.grid; active: root.screen == 0 || (root.screen == 5 && !root.import-alone); command: "Library"; }
-                    ScreenButton { text: "Photo"; icon: Icons.photo; active: root.screen == 1 || (root.screen == 5 && root.import-alone); command: "Loupe"; }
+                    ScreenButton { text: "Grid"; icon: Icons.grid; active: root.screen == 0; command: "Library"; }
+                    ScreenButton { text: "Photo"; icon: Icons.photo; active: root.screen == 1; command: "Loupe"; }
                     ScreenButton { text: "Compare"; icon: Icons.compare; active: root.screen == 2; command: "CompareTwo"; }
                     ScreenButton { text: "Survey"; icon: Icons.survey; active: root.screen == 3; command: "Survey"; }
                     Rectangle { width: 4px; }
@@ -859,7 +871,7 @@ export component App inherits Window {
             // Above the pointer when there is no room below.
             y: Tip.y + self.height > root.height - 6px ? Tip.y - self.height - 40px : Tip.y;
             width: tip.preferred-width + 18px;
-            height: 26px;
+            height: tip.preferred-height + 11px;
             border-radius: Theme.corner;
             border-width: 1px;
             border-color: Theme.edge;

@@ -183,7 +183,8 @@ component MaskList inherits VerticalLayout {
                 clicked => { Retouch.choose-mask(index); }
                 double-clicked => { root.renaming = index; }
             }
-            Reach { used => { Retouch.choose-mask(index); } }
+            // The one that is chosen already can be renamed, as with a double click.
+            Reach { used => { if (selected) { root.renaming = index; } else { Retouch.choose-mask(index); } } }
             Eye {
                 x: 10px;
                 on: mask.on;

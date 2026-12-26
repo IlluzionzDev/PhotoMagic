@@ -289,6 +289,9 @@ impl App {
     }
 
     pub(super) fn take(&mut self, offer: Offer) {
+        if matches!(offer, Offer::GoOn(_) | Offer::ExportRest(_) | Offer::TryAgain(_)) {
+            self.withdraw(&offer);
+        }
         match offer {
             Offer::UndoLast(changes) => self.model.borrow_mut().undo_last(changes),
             Offer::UndoBatch(batch) => self.model.borrow_mut().undo_batch(batch),
@@ -296,7 +299,14 @@ impl App {
                 self.model.borrow_mut().put_back_workflow(at, *flow);
             }
             Offer::GoOnWithWorkflow(form) => self.model.borrow_mut().open_form(*form),
-            Offer::GoOn(left) => self.go_on(left),
+            Offer::GoOnWithRules(id, name, rules) => {
+                self.model.borrow_mut().go_on_with_rules(id, name, rules);
+            }
+            Offer::GoOn(left) | Offer::ExportRest(left) => {
+                let mut model = self.model.borrow_mut();
+                left.into_iter().for_each(|again| model.try_again(again));
+            }
+            Offer::ShowImport(import) => self.show_import(import),
             Offer::TryAgain(again) => self.model.borrow_mut().try_again(*again),
             Offer::Report(report) => _ = self.model.borrow_mut().report(report),
             Offer::PutBackSnapshot(photo, at, snapshot) => {
@@ -309,6 +319,7 @@ impl App {
                     self.say(format!("{e:#}"), true);
                 }
             }
+            Offer::FindFolder(folder) => self.find_folder(&folder),
             Offer::GetModel => self.model.borrow_mut().ask_for_missing(),
             Offer::Culling => self.model.borrow_mut().show_culling(),
             Offer::OpenPage(address) => {
@@ -388,9 +399,14 @@ impl App {
         match action {
             Action::SavePreset { group, preset } => {
                 let group = if group.is_empty() { "My presets" } else { &group };
+                let old = model.presets.find(&format!("{group}/{}", preset.name)).cloned();
                 model.presets.save(group, &preset)?;
                 drop(model);
-                self.say(format!("Preset “{}” saved", preset.name), false);
+                let done = if old.is_some() { "replaced" } else { "saved" };
+                self.say(format!("Preset “{}” {done}", preset.name), false);
+                if let (Some(status), Some(old)) = (&mut self.status, old) {
+                    status.offer = Some(Offer::PutBackPreset(Box::new(old)));
+                }
             }
             Action::RenamePreset { id, group, name } => {
                 let old = model.presets.find(&id).map(|e| e.group.clone()).unwrap_or_default();

@@ -251,7 +251,10 @@ impl Model {
     pub fn survey_rects(&self) -> Vec<(usize, [f32; 4])> {
         let shapes = self.shapes();
         let shape = |i: usize| shapes.get(i).copied().unwrap_or(1.5).clamp(0.3, 4.0);
-        let shown = self.selection.iter().copied().take(super::MOST_SURVEYED);
+        // Those that there is no room for come once the current photo is one of them.
+        let at = self.selection.iter().position(|i| *i == self.index).unwrap_or(0);
+        let before = at / super::MOST_SURVEYED * super::MOST_SURVEYED;
+        let shown = self.selection.iter().copied().skip(before).take(super::MOST_SURVEYED);
         let shown: Vec<(usize, f32)> = shown.map(|i| (i, shape(i))).collect();
         let gap = 16.0 * self.scale;
         // The bar with the actions stays clear of them.

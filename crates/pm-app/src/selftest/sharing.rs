@@ -150,7 +150,10 @@ fn exports(app: &mut App, folder: &Path) -> Result<()> {
     println!("stopped after {:.1} s: “{}”", stop.elapsed().as_secs_f64(), app.ui.get_status());
     screenshot(app, folder, "126-stopped")?;
     let status = app.ui.get_status();
-    ensure!(status == "Stopped. 1 photo exported", "stopping was reported as “{status}”");
+    ensure!(
+        status.starts_with("Stopped. 1 photo exported, ") && status.ends_with(" left"),
+        "stopping was reported as “{status}”"
+    );
     let mut whole = 0;
     for file in std::fs::read_dir(&out)? {
         image::open(file?.path()).context("a damaged export was left behind")?;

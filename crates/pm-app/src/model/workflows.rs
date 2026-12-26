@@ -16,7 +16,7 @@ use pm_preset::Preset;
 use serde::{Deserialize, Serialize};
 
 use super::ai::Then;
-use super::exports::keep_apart;
+use super::exports::{Planned, keep_apart};
 use super::library::{Batch, Done};
 use super::{Action, Change, Dialog, Model, Offer, Screen, Shot, keyword_paths};
 use crate::commands::Command;
@@ -577,6 +577,9 @@ pub struct Wish {
     pub photos: Option<Vec<PhotoId>>,
     /// The one whose light the others are to have, if it is not the one on screen.
     pub reference: Option<PhotoId>,
+    /// The rest of an export. The steps are only for what comes after it.
+    #[serde(default)]
+    pub planned: Option<Box<Planned>>,
 }
 
 impl Wish {
@@ -588,8 +591,14 @@ impl Wish {
             skip_rejected: step.takes_time(),
             photos: None,
             reference: None,
+            planned: None,
             steps: vec![step],
         }
+    }
+
+    /// Makes the files that are missing, then does the rest.
+    pub fn of_rest(name: String, seals: Vec<Step>, planned: Planned) -> Self {
+        Self { name, steps: seals, planned: Some(Box::new(planned)), ..Self::default() }
     }
 
     /// The same without what has been done to the photos themselves.
@@ -613,6 +622,7 @@ impl Wish {
             skip_rejected: flow.skip_rejected,
             photos,
             reference: None,
+            planned: None,
         }
     }
 }
@@ -675,13 +685,17 @@ impl Model {
                 });
             }
         }
-        let (deeds, exports) = match self.prepared(&wish.steps) {
-            Ok(ready) => ready,
-            Err(problem) => return self.actions.push(Action::Warn(problem)),
+        let (deeds, exports) = match &wish.planned {
+            Some(planned) => (Vec::new(), planned.outputs.clone()),
+            None => match self.prepared(&wish.steps) {
+                Ok(ready) => ready,
+                Err(problem) => return self.actions.push(Action::Warn(problem)),
+            },
         };
         // What comes after the exports says that they are done.
         let last = wish.steps.iter().rposition(|s| s.kind() == StepKind::Export);
-        let (before, after) = wish.steps.split_at(last.unwrap_or(wish.steps.len()));
+        let last = if wish.planned.is_some() { 0 } else { last.unwrap_or(wish.steps.len()) };
+        let (before, after) = wish.steps.split_at(last);
         let marks = |steps: &[Step]| steps.iter().filter(|s| s.marks()).cloned().collect();
         let (marks, seals): (Vec<Step>, Vec<Step>) = (marks(before), marks(after));
         // Alone, matching has nothing to do to the photo that is matched.
@@ -689,7 +703,9 @@ impl Model {
             photos.retain(|p| *p != id);
         }
         let again = Wish { photos: None, reference: None, ..wish.clone() };
-        self.last_action = Some(Last::Steps(again.clone()));
+        if wish.planned.is_none() {
+            self.last_action = Some(Last::Steps(again.clone()));
+        }
         let kind = match &wish.steps[..] {
             [only] => Some(only.kind()),
             _ => None,

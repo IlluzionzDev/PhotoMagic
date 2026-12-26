@@ -55,6 +55,9 @@ export global Exporting {
     in property <int> ticked;
     in property <[ExportKind]> kinds;
     in property <bool> has-chosen;
+    // One of them has just been removed or replaced.
+    in property <bool> can-put-back;
+    callback put-back;
     callback untick-all;
     callback choose-preset(int);
     callback tick-preset(int);
@@ -129,6 +132,7 @@ component Level inherits HorizontalLayout {
 
 component Presets inherits VerticalLayout {
     private property <bool> naming;
+    private property <string> name;
     width: 200px;
     spacing: 6px;
     Heading { text: "Presets"; }
@@ -170,19 +174,34 @@ component Presets inherits VerticalLayout {
         placeholder: "Name of the preset";
         focus-at-start: true;
         confirms: false;
+        edited(text) => { root.name = text; }
         accepted(text) => { root.naming = false; Exporting.save-preset(text); }
     }
     HorizontalLayout {
         alignment: start;
         spacing: 4px;
+        if root.naming: TextButton {
+            text: "Save";
+            compact: true;
+            active: true;
+            enabled: !root.name.is-empty;
+            clicked => { root.naming = false; Exporting.save-preset(root.name); }
+        }
         TextButton {
             text: root.naming ? "Cancel" : "Save as…";
             compact: true;
-            active: true;
+            active: !root.naming;
             enabled: Exporting.ticked == 0 || root.naming;
-            clicked => { root.naming = !root.naming; }
+            clicked => { root.name = ""; root.naming = !root.naming; }
         }
-        TextButton {
+        if !root.naming && Exporting.can-put-back: TextButton {
+            text: "Undo";
+            name: "Undo the last change of the presets";
+            compact: true;
+            active: true;
+            clicked => { Exporting.put-back(); }
+        }
+        if !root.naming: TextButton {
             text: "Remove";
             compact: true;
             active: true;
@@ -275,6 +294,7 @@ component Form inherits VerticalLayout {
     if Exporting.has-quality: Line {
         name: "";
         Tick {
+            horizontal-stretch: 0;
             text: "No larger than";
             on: Exporting.form.limited;
             toggled => { Exporting.form.limited = !Exporting.form.limited; }
@@ -459,7 +479,7 @@ component Kinds inherits VerticalLayout {
     alignment: start;
     padding-right: 14px;
     spacing: 8px;
-    Heading { text: Exporting.ticked == 1 ? "One file from each photo" : Exporting.ticked + " files from each photo"; }
+    Heading { text: "Each photo becomes"; }
     for kind in Exporting.kinds: Rectangle {
         height: 62px;
         border-radius: Theme.corner;

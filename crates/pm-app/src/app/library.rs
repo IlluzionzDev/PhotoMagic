@@ -14,7 +14,7 @@ use pm_catalog::{
 use super::jobs::IMPORTS;
 use super::{App, Message};
 use crate::flow::Picture;
-use crate::model::{Action, Candidate, ImportFolder, Offer, Report, ToBin};
+use crate::model::{Action, Candidate, ImportFolder, Offer, Report, Screen, ToBin};
 use crate::sidecars::{Batch, Written};
 use crate::{bin, folders};
 
@@ -120,7 +120,11 @@ impl App {
                 format!("“{name}” could not be opened")
             };
             self.describe();
-            return self.say(text, true);
+            self.say(text, true);
+            if let Some(status) = self.status.as_mut().filter(|_| is_known) {
+                status.offer = Some(Offer::FindFolder(folder));
+            }
+            return;
         };
         let new: Vec<PathBuf> = {
             let mut model = self.model.borrow_mut();
@@ -366,7 +370,10 @@ impl App {
                     self.imports[at].new.extend(new);
                     if is_first && !plan.quiet {
                         model.library.set_setting("last_import", plan.id.to_string());
-                        model.browse_source(Source::LastImport, None);
+                        // Whoever went on with something else is not to be torn from it.
+                        if matches!(model.screen, Screen::Grid | Screen::Import) {
+                            model.browse_source(Source::LastImport, None);
+                        }
                     }
                     let awaited = self.awaited.as_ref();
                     awaited.and_then(|p| model.library.at(p)).filter(|_| !arrivals.is_empty())
@@ -448,8 +455,17 @@ impl App {
             text += &format!(", {known} already in the library");
         }
         if lines.is_empty() {
-            self.ended(IMPORTS, Picture::Import, "Import".into(), text.clone(), false, None);
-            self.say(text, false);
+            let is_seen = {
+                let model = self.model.borrow();
+                model.screen == Screen::Grid && model.query.source == Source::LastImport
+            };
+            let show = (added > 0).then_some(Offer::ShowImport(plan.id));
+            let name = "Import".into();
+            self.ended(IMPORTS, Picture::Import, name, text.clone(), false, show.clone());
+            match show.filter(|_| !is_seen) {
+                Some(show) => self.offer(text, show),
+                None => self.say(text, false),
+            }
         } else {
             match failed {
                 0 => text += ", but not everything came along",
@@ -461,6 +477,15 @@ impl App {
             self.tell(text, report);
         }
         self.describe();
+    }
+
+    /// Goes to the photos that an import brought.
+    pub(super) fn show_import(&mut self, import: i64) {
+        let mut model = self.model.borrow_mut();
+        model.library.set_setting("last_import", import.to_string());
+        model.show_screen(Screen::Grid);
+        model.browse_source(Source::LastImport, None);
+        model.shelf += 1;
     }
 
     pub fn is_importing(&self) -> bool {

@@ -605,7 +605,8 @@ impl App {
         if self.is_exporting() {
             let left = self.exports.total - self.exports.done;
             let left = left + self.model.borrow().exports_pending();
-            let text = format!("{left} still to go. Quit anyway?");
+            let text =
+                format!("{left} still to go. You can go on with them the next time. Quit anyway?");
             if !ask("Photos are still being exported", text) {
                 return false;
             }

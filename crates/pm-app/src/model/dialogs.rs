@@ -265,12 +265,22 @@ impl Model {
 
     /// Starts a smart collection, or changes the rules of one.
     pub fn edit_rules(&mut self, id: Option<CollectionId>) {
-        let known = id.and_then(|id| self.library.collection(id)).map(|c| &c.kind);
-        self.rules = match known {
+        let known = id.and_then(|id| self.library.collection(id));
+        let name = known.map_or(String::new(), |c| c.name.clone());
+        self.rules = match known.map(|c| &c.kind) {
             Some(Kind::Smart(rules)) => rules.clone(),
             _ => Rules { any: false, rules: vec![pm_catalog::Field::Rating.rule()] },
         };
+        self.rules_were = (name.clone(), self.rules.clone());
+        self.rules_name = name;
         self.dialog = Some(Dialog::Rules(id));
+    }
+
+    /// Opens the form as it was when it was closed by mistake.
+    pub fn go_on_with_rules(&mut self, id: Option<CollectionId>, name: String, rules: Rules) {
+        self.edit_rules(id);
+        (self.rules_name, self.rules) = (name, rules);
+        self.dirty = true;
     }
 
     /// Changes one of the rules. A different field starts afresh.
@@ -437,10 +447,9 @@ impl Model {
 
     /// Does the same to those that it went wrong for.
     pub fn try_reported_again(&mut self) {
-        if let Some(Dialog::Report(super::Report { again: Some(again), .. })) = self.dialog.clone()
-        {
+        if let Some(Dialog::Report(super::Report { again, .. })) = self.dialog.clone() {
             self.close_dialog();
-            self.try_again(*again);
+            again.into_iter().for_each(|again| self.try_again(again));
         }
     }
 
@@ -501,6 +510,14 @@ impl Model {
             let offer = Some(super::Offer::GoOnWithWorkflow(Box::new(form.clone())));
             let text = "The workflow was not saved".into();
             self.actions.push(super::Action::Say { text, offer });
+        }
+        if let Some(Dialog::Rules(id)) = self.dialog {
+            let now = (self.rules_name.clone(), self.rules.clone());
+            if now != self.rules_were {
+                let offer = Some(super::Offer::GoOnWithRules(id, now.0, now.1));
+                let text = "The smart collection was not saved".into();
+                self.actions.push(super::Action::Say { text, offer });
+            }
         }
         self.dialog = None;
         self.shortcuts = ShortcutEditor::default();

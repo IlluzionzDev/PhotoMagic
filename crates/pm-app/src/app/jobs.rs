@@ -270,7 +270,8 @@ impl App {
             Some(Offer::GoOn(left)) => Some(left.clone()),
             _ => None,
         });
-        going.chain(waiting.flatten()).collect()
+        let files = if self.is_exporting() { self.exports.rest() } else { Vec::new() };
+        going.chain(files).chain(waiting.flatten()).collect()
     }
 
     pub fn keep_left_over(&self) {
@@ -300,15 +301,13 @@ impl App {
         self.offer(text, offer);
     }
 
-    pub(super) fn go_on(&mut self, left: Vec<Again>) {
+    /// The same offer can be in the list and next to the message, but nobody wants
+    /// it twice.
+    pub(super) fn withdraw(&mut self, offer: &Offer) {
         for ended in &mut self.jobs.ended {
-            if matches!(ended.offer, Some(Offer::GoOn(_))) {
-                ended.offer = None;
-            }
+            ended.offer.take_if(|o| o == offer);
         }
-        for again in left {
-            self.model.borrow_mut().try_again(again);
-        }
+        self.status.take_if(|s| s.offer.as_ref() == Some(offer));
     }
 }
 
@@ -318,7 +317,11 @@ impl App {
         let mut export = None;
         if !run.exports.is_empty() {
             // Nothing has been done so far, in case the user thinks better of it.
-            let Some(batch) = self.plan_export(&run.photos, run.exports.clone()) else {
+            let batch = match &run.wish.planned {
+                Some(planned) => Some(Arc::new(planned.batch())),
+                None => self.plan_export(&run.photos, run.exports.clone()),
+            };
+            let Some(batch) = batch else {
                 // After an import nobody may have been there to see why.
                 let text = format!("“{}” was not run, as its export was cancelled", run.name);
                 let photos = run.photos.clone();
@@ -651,7 +654,7 @@ impl App {
                     photos: failed,
                     unready: job.unready.clone(),
                 };
-                let again = Some(Box::new(again));
+                let again = vec![again];
                 Some(Offer::Report(Report { title, lines, undo, photos, again }))
             }
         };
@@ -768,7 +771,11 @@ impl App {
             } else {
                 let all =
                     job.prepared + job.to_prepare.len() + usize::from(job.preparing.is_some());
-                format!("Getting ready: {} of {}", (job.prepared + 1).min(all), count(all, "photo"))
+                let doing = match job.run.kind {
+                    Some(StepKind::Denoise) => "Removing noise",
+                    _ => "Getting ready",
+                };
+                format!("{doing}: {} of {}", (job.prepared + 1).min(all), count(all, "photo"))
             };
             let going = job.is_going();
             let state = match (job.paused, going) {

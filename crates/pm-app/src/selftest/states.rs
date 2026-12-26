@@ -109,7 +109,42 @@ fn trust(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(scrolled < -100.0, "the export form only scrolled to {scrolled}");
     key(app, Key::Escape);
     settle(app)?;
-    dialog(app, folder, Command::NewCollection, "v06-new-collection")
+    dialog(app, folder, Command::NewCollection, "v06-new-collection")?;
+    lists(app, folder)
+}
+
+/// Choosing from a list with nothing but the keyboard, in a form with more rules than
+/// there is room for.
+fn lists(app: &mut App, folder: &Path) -> Result<()> {
+    command(app, Command::NewSmartCollection)?;
+    app.model.borrow_mut().rules.rules.extend((0..11).map(|_| pm_catalog::Field::Iso.rule()));
+    settle(app)?;
+    for text in [Key::Tab, Key::Space, Key::DownArrow, Key::Return] {
+        key(app, text);
+        settle(app)?;
+    }
+    ensure!(app.model.borrow().rules.any, "“any of these” was not chosen with the keyboard");
+    for text in [Key::Tab, Key::Space, Key::DownArrow, Key::DownArrow] {
+        key(app, text);
+        settle(app)?;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(400) {
+        settle(app)?;
+    }
+    look(app, folder, "v09-rules")?;
+    key(app, Key::Escape);
+    settle(app)?;
+    let dialog = app.model.borrow().dialog.clone();
+    ensure!(dialog.is_some(), "Escape closed the form instead of the list");
+    key(app, Key::Escape);
+    app.act()?;
+    settle(app)?;
+    screenshot(app, folder, "v10-not-saved")?;
+    ensure!(app.ui.get_status_button() == "Go on with it…", "no way back to the form");
+    app.model.borrow_mut().actions.push(crate::model::Action::DropMessage);
+    app.act()?;
+    settle(app)
 }
 
 /// Everything that opens at the pointer, and photos on their way to a collection.

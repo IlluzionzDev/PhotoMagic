@@ -29,11 +29,14 @@ Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset
 | Key | Action |
 |---|---|
 | G / E / D | Grid / one photo / Develop |
-| C / N | Compare two photos / all selected photos |
+| C / N | Compare two photos / survey all selected photos |
+| / in the survey | Take the current photo out, until the best one is left |
 | 0 to 5 | Stars |
 | P / X / U | Pick / reject / remove the flag |
 | 6 to 9 | Red, yellow, green or blue label |
-| B | Add to the quick collection, or take out |
+| Shift with any of those | Mark the photo, then go to the next |
+| Option+A | Always go to the next after marking a photo |
+| B | Add to the target collection, or take out. At first that is the quick collection |
 | Cmd+K | Add keywords |
 | Cmd+F / Cmd+L | Search / turn filters on or off |
 | Cmd+G / S | Stack the selected photos / open or close a stack |
@@ -59,9 +62,12 @@ Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset
 | Option+1 to Option+9 | Apply a favourite preset |
 | Cmd+Shift+B | See the photo with every preset |
 | Cmd+Shift+N / Cmd+N | New preset / new snapshot |
-| Cmd+Shift+C / Cmd+Shift+V | Copy / paste chosen settings |
+| Cmd+C / Cmd+V | Copy / paste settings |
+| Cmd+Shift+C | Choose what to copy |
 | Cmd+Option+V | Paste everything from the previous photo |
 | Cmd+Shift+S | Sync chosen settings to the selected photos |
+| Cmd+Option+Shift+A | Edit all selected photos together |
+| Cmd+Shift+A | Select the same photos again |
 | Cmd+Z / Cmd+Shift+Z | Undo / redo |
 | Cmd+[ / Cmd+] | Rotate left / right |
 | Cmd+Shift+R | Reset all edits |
@@ -71,7 +77,7 @@ Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset
 | Cmd+Option+= / Cmd+Option+- | Larger / smaller interface |
 | F7 | Reach every control with Tab |
 | Cmd+Shift+E | Export |
-| Cmd+Option+Shift+E | Export this photo with the last settings |
+| Cmd+Option+Shift+E | Export with the last settings |
 | Cmd+E | Edit in another app |
 | S in Develop | Soft proof: see the photo in the colours of a printer or file |
 | Cmd+Shift+H / Cmd+Shift+M | Merge the selected photos to HDR / to a panorama |
@@ -97,7 +103,7 @@ Select several photos in the grid, and a bar with the usual actions appears over
 
 A **workflow** does several of these in a row, along with presets, stars, labels, keywords and an export. Four are there to start with. Option+W makes a new one, and the import screen can run one on all new photos.
 
-Everything runs in the background while you go on working, and one Undo takes a whole job back. What you change by hand in the meantime is kept.
+Everything runs in the background while you go on working, and one Undo takes a whole job back. What you change by hand in the meantime is kept. Rejected photos are left out of whatever takes long, and the message at the end says how many that were. If you quit in the middle, PhotoMagic offers to go on with the rest the next time.
 
 ## Masks and healing
 
@@ -162,7 +168,7 @@ Your own presets are readable files in the `presets` folder, next to `edits` bel
 
 ## Export
 
-Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail.
+Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing.
 
 Photos with an HDR amount above 0 shine on screens that can show it. As JPEG they get a gain map, so they also look right everywhere else.
 

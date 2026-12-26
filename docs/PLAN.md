@@ -315,7 +315,7 @@ These follow Adobe's published Lightroom Classic list, so existing habits carry 
 | Copy / paste settings | Cmd+Shift+C / V | Paste from previous | Cmd+Option+V |
 | Sync settings | Cmd+Shift+S | Reset photo | Cmd+Shift+R |
 | New preset | Cmd+Shift+N | New snapshot | Cmd+N |
-| Virtual copy | Cmd+' | Add to Quick Collection | B |
+| Virtual copy | Cmd+' | Add to the target collection | B |
 | Zoom to 100% and back | Z or Space | Full screen | F |
 | Hide side panels / all panels | Tab / Shift+Tab | Undo / redo | Cmd+Z / Cmd+Shift+Z |
 | Import | Cmd+Shift+I | Export | Cmd+Shift+E |

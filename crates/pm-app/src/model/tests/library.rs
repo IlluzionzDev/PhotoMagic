@@ -580,3 +580,158 @@ fn copying_less_than_usual_says_so_and_sync_has_a_choice_of_its_own() {
     m.ask_groups(Purpose::Sync);
     assert!(m.chosen_groups.contains(&Group::Curve), "what is synced is another matter");
 }
+
+/// What was said last.
+fn said(m: &mut Model) -> String {
+    let text = |a| match a {
+        Action::Say { text, .. } => Some(text),
+        _ => None,
+    };
+    std::mem::take(&mut m.actions).into_iter().rev().find_map(text).unwrap_or_default()
+}
+
+#[test]
+fn a_suggested_keyword_keeps_those_typed_before_it() {
+    let mut m = grid();
+    m.add_keywords("Birds");
+    let birds = m.library.keywords().find(|k| k.name == "Birds").unwrap().id;
+    m.select_photo(1);
+    follow(&mut m);
+    m.keyword_search = "Beach, Holiday, Bi".into();
+    m.use_keyword(birds);
+    let tags = m.library.photo(m.photos[1]).unwrap().keywords.clone();
+    let mut names: Vec<String> =
+        tags.iter().map(|k| m.library.keyword(*k).unwrap().name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Beach", "Birds", "Holiday"]);
+}
+
+#[test]
+fn a_survey_that_chose_its_photos_leaves_no_selection_behind() {
+    let mut m = grid();
+    m.select_photo(2);
+    follow(&mut m);
+    press(&mut m, "N");
+    assert_eq!(m.screen, Screen::Survey);
+    assert!(m.selection.len() > 1, "one photo alone is no survey");
+    press(&mut m, "G");
+    assert_eq!(m.selection, [2].into());
+    // Those that the user chose stay chosen.
+    m.selection = [1, 2, 3].into();
+    press(&mut m, "N");
+    press(&mut m, "G");
+    assert_eq!(m.selection, [1, 2, 3].into());
+}
+
+#[test]
+fn a_survey_of_many_photos_shows_the_part_with_the_current_one() {
+    let mut library = Library::default();
+    (0..30).for_each(|i| _ = library.add_file(&arrival(i), 1));
+    let mut m = empty(library);
+    m.area = (1500.0, 1000.0);
+    m.browse_source(Source::Folder("/photos".into()), None);
+    m.selection = (0..30).collect();
+    m.show_screen(Screen::Survey);
+    let shown = |m: &Model| m.survey_rects().into_iter().map(|(i, _)| i).collect::<Vec<_>>();
+    assert_eq!(shown(&m), (0..24).collect::<Vec<_>>());
+    assert_eq!(m.place_text(), "1 of 30 selected, 24 at a time");
+    m.go_to(24);
+    m.show(24);
+    assert_eq!(shown(&m), (24..30).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_key_takes_photos_out_of_the_survey_one_after_the_other() {
+    let mut m = grid();
+    press(&mut m, "/");
+    assert_eq!(said(&mut m), "This takes photos out of the survey (N)");
+    m.selection = [0, 1, 3].into();
+    press(&mut m, "N");
+    press(&mut m, "/");
+    follow(&mut m);
+    assert_eq!((m.selection.clone(), m.index), ([1, 3].into(), 1));
+    press(&mut m, "/");
+    follow(&mut m);
+    assert_eq!((m.selection.clone(), m.index), ([3].into(), 3));
+    press(&mut m, "/");
+    assert_eq!(said(&mut m), "This is the last photo of the survey");
+}
+
+#[test]
+fn several_selected_photos_are_counted_while_one_is_on_screen() {
+    let mut m = grid();
+    m.selection = [1, 2, 4].into();
+    m.show(2);
+    m.selection = [1, 2, 4].into();
+    m.show_screen(Screen::Loupe);
+    assert_eq!(m.place_text(), "2 of 3 selected");
+    m.selection = [2].into();
+    assert_eq!(m.place_text(), "3 of 5 in “photos”");
+}
+
+#[test]
+fn a_command_goes_where_it_works_or_says_what_is_missing() {
+    let mut m = grid();
+    press(&mut m, "W");
+    assert_eq!(m.screen, Screen::Develop, "white balance is picked there");
+    m.show_screen(Screen::Grid);
+    m.actions.clear();
+    press(&mut m, "Z");
+    assert_eq!(m.screen, Screen::Loupe, "the first step closer");
+    press(&mut m, "=");
+    assert_eq!(m.screen, Screen::Grid, "thumbnails are there");
+    m.show_screen(Screen::Develop);
+    m.actions.clear();
+    press(&mut m, "O");
+    assert!(said(&mut m).starts_with("Open a mask first"));
+}
+
+#[test]
+fn copying_says_what_stays_behind() {
+    let mut m = model();
+    m.edit("Crop", "", |s| s.turns = 1);
+    m.actions.clear();
+    press(&mut m, "Cmd+C");
+    let key = m.keymap.first(Command::CopySettings);
+    assert_eq!(said(&mut m), format!("Settings copied, without the crop. {key} chooses what"));
+    m.copy_groups.push(Group::Crop);
+    press(&mut m, "Cmd+C");
+    assert_eq!(said(&mut m), "Settings copied, with the crop");
+}
+
+#[test]
+fn rules_that_were_not_saved_can_be_gone_on_with() {
+    let mut m = grid();
+    m.edit_rules(None);
+    m.close_dialog();
+    assert_eq!(said(&mut m), "", "nothing was typed");
+    m.edit_rules(None);
+    m.rules_name = "Best".into();
+    m.rules.any = true;
+    m.close_dialog();
+    let offer = std::mem::take(&mut m.actions).into_iter().find_map(|a| match a {
+        Action::Say { offer, .. } => offer,
+        _ => None,
+    });
+    let Some(Offer::GoOnWithRules(id, name, rules)) = offer else { panic!("no way back") };
+    m.go_on_with_rules(id, name, rules);
+    assert_eq!((m.rules_name.as_str(), m.rules.any), ("Best", true));
+    assert_eq!(m.dialog, Some(Dialog::Rules(None)));
+}
+
+#[test]
+fn an_export_preset_that_was_removed_can_be_put_back() {
+    let mut list = ExportList::default();
+    let before = list.presets.clone();
+    list.chosen = Some(before[1].name.clone());
+    list.remove_chosen();
+    assert_eq!(list.presets.len(), before.len() - 1);
+    list.put_back();
+    assert_eq!(list.presets, before);
+    // Also what was replaced by another of the same name.
+    let other = ExportOptions { quality: 12, ..before[0].options.clone() };
+    list.keep(&before[0].name, &other);
+    assert_eq!(list.presets[0].options.quality, 12);
+    list.put_back();
+    assert_eq!(list.presets, before);
+}

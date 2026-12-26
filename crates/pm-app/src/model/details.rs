@@ -322,6 +322,15 @@ impl Model {
         found.into_iter().filter_map(tag).collect()
     }
 
+    /// One that was suggested while typing, and all that were typed before it.
+    pub fn use_keyword(&mut self, id: KeywordId) {
+        let typed = std::mem::take(&mut self.keyword_search);
+        if let Some((before, _)) = typed.rsplit_once([',', ';']) {
+            self.add_keywords(before);
+        }
+        self.tag(id, true);
+    }
+
     pub(super) fn used_keyword(&mut self, id: KeywordId) {
         self.recent_keywords.retain(|k| *k != id);
         self.recent_keywords.insert(0, id);

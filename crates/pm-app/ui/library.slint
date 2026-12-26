@@ -48,6 +48,8 @@ export component SourceList inherits Rectangle {
                 row.kind == RowKind.folder-heading || row.kind == RowKind.collection-heading;
             private property <bool> has-menu: row.kind != RowKind.built-in || row.takes;
             private property <bool> hovered: touch.has-hover || more.hovered;
+            // Its button is there. With Tab there is no other way to find it.
+            private property <bool> has-tools: entry.has-menu && (entry.hovered || Keys.walking);
             // Photos are being dragged over it.
             private property <bool> under: Sources.carrying != "" && row.takes
                 && Sources.carry-x >= self.absolute-position.x
@@ -142,14 +144,14 @@ export component SourceList inherits Rectangle {
             }
             if !entry.heading: Text {
                 x: parent.width - self.width - 14px;
-                visible: !(entry.has-menu && entry.hovered);
+                visible: !entry.has-tools;
                 text: (row.missing ? "?  " : "") + row.count;
                 color: Theme.quiet;
                 font-size: Theme.small;
             }
             more := TextButton {
                 x: parent.width - self.width - 9px;
-                visible: entry.has-menu && entry.hovered && Sources.carrying == "";
+                visible: entry.has-tools && Sources.carrying == "";
                 width: 24px;
                 height: 22px;
                 icon: Icons.dots;
@@ -322,6 +324,18 @@ export component MarkRow inherits HorizontalLayout {
                 on: Details.label == label;
                 clicked => { Details.set-label(label); }
             }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        TextButton {
+            icon: Icons.advance;
+            compact: true;
+            tint: Theme.quiet;
+            tip: Commands.tip("AutoAdvance", Commands.version) + (Details.moves-on ? "\nIt is on" : "");
+            name: Details.moves-on ? "Move on after rating: on" : "Move on after rating: off";
+            active: Details.moves-on;
+            clicked => { Commands.run("AutoAdvance"); }
         }
     }
 }
@@ -515,6 +529,8 @@ export global Details {
     in property <int> stars;
     in property <int> flag;
     in property <int> label;
+    // The next photo comes up after each of these.
+    in property <bool> moves-on;
     callback set-stars(int);
     callback set-flag(int);
     callback set-label(int);
@@ -646,7 +662,7 @@ export component DetailsPanel inherits VerticalLayout {
                 for tag[i] in Details.tags: line := Rectangle {
                     height: 22px;
                     border-radius: Theme.small-corner;
-                    private property <bool> hovered: tag-touch.has-hover || remove.hovered || Keys.walking;
+                    private property <bool> hovered: tag-touch.has-hover || remove.hovered;
                     background: hovered ? Theme.hover : transparent;
                     tag-touch := TouchArea { double-clicked => { Details.edit(i); } }
                     Reach { used => { Details.edit(i); } }
@@ -660,7 +676,7 @@ export component DetailsPanel inherits VerticalLayout {
                     remove := TextButton {
                         x: parent.width - self.width - 3px;
                         height: 22px;
-                        visible: line.hovered;
+                        visible: line.hovered || Keys.walking;
                         icon: Icons.cross;
                         name: "Remove " + tag.name;
                         compact: true;

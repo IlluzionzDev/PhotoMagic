@@ -54,7 +54,7 @@ pub use culling::{CullForm, CullOptions};
 pub use details::{Draft, Field, QUICK_DEVELOP, RowKind, SourceRow, Tag};
 pub use dialogs::{INTERFACE_SIZES, Item, ItemKind};
 use dialogs::{Palette, ShortcutEditor};
-pub use exports::{ExportBatch, ExportList};
+pub use exports::{ExportBatch, ExportList, Planned};
 pub use import::{Candidate, ImportFolder, ImportScreen, Ticks};
 use input::Carry;
 pub use input::Held;
@@ -207,7 +207,7 @@ pub struct Report {
     pub undo: Option<u64>,
     /// The photos that it is about, to look at them.
     pub photos: Vec<PhotoId>,
-    pub again: Option<Box<Again>>,
+    pub again: Vec<Again>,
 }
 
 impl Report {
@@ -242,14 +242,22 @@ pub enum Offer {
     PutBackWorkflow(usize, Box<Workflow>),
     /// Open the form again as it was.
     GoOnWithWorkflow(Box<WorkflowForm>),
+    /// The same for a smart collection, which may not be there yet.
+    GoOnWithRules(Option<CollectionId>, String, Rules),
     TryAgain(Box<Again>),
     /// Go on with what was cut short when the app was closed.
     GoOn(Vec<Again>),
+    /// Make the files that an export was stopped before.
+    ExportRest(Vec<Again>),
+    /// Show the photos of an import by its number.
+    ShowImport(i64),
     /// Tell what went wrong.
     Report(Report),
     PutBackSnapshot(PhotoId, usize, Box<Snapshot>),
     PutBackPreset(Box<Entry>),
     ShowExported,
+    /// Point out where a folder is now.
+    FindFolder(PathBuf),
     /// Ask for a model that the photo needs.
     GetModel,
     /// Show what was found in the photos.
@@ -497,6 +505,8 @@ pub struct Model {
 
     /// Move on after rating or flagging a photo.
     pub auto_advance: bool,
+    /// The survey has chosen its photos itself, as only one was selected.
+    survey_chose: bool,
     /// Number keys change sliders while they are held.
     pub speed_edit: bool,
     speed: Option<Speed>,
@@ -506,6 +516,9 @@ pub struct Model {
     pub collect_selected: bool,
     /// The rules being written for a smart collection.
     pub rules: Rules,
+    pub rules_name: String,
+    /// The name and the rules when the form was opened.
+    rules_were: (String, Rules),
     pub keyword_search: String,
     /// The last one used comes first.
     pub recent_keywords: Vec<KeywordId>,
@@ -681,11 +694,14 @@ impl Model {
             noise_seconds: 25.0,
             show_activity: false,
             auto_advance: false,
+            survey_chose: false,
             speed_edit: true,
             speed: None,
             glide: None,
             collect_selected: true,
             rules: Rules::default(),
+            rules_name: String::new(),
+            rules_were: Default::default(),
             keyword_search: String::new(),
             recent_keywords: Vec::new(),
             draft: None,

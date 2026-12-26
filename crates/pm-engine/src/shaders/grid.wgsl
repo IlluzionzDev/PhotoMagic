@@ -290,7 +290,8 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     if flag == 2u {
         let cross = min(line(at_flag, vec2f(-3.2, -3.2) * unit, vec2f(3.2, 3.2) * unit, 0.95 * unit),
             line(at_flag, vec2f(-3.2, 3.2) * unit, vec2f(3.2, -3.2) * unit, 0.95 * unit));
-        colour = over(colour, mark_ink, cover(cross));
+        // The photo is faded already, so this need not shout.
+        colour = over(colour, mark_ink, cover(cross) * select(0.6, 1.0, compact));
     } else if flag == 1u || (open && !compact) {
         let pole = line(at_flag, vec2f(-3.5, -4.8) * unit, vec2f(-3.5, 4.8) * unit, 0.8 * unit);
         let cloth = triangle_right(at_flag - vec2f(-3.0, -1.7) * unit, 8.0 * unit, 3.4 * unit);

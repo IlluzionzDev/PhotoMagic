@@ -112,9 +112,10 @@ commands! {
     Green "Rate" "Green Label" ["8"];
     Blue "Rate" "Blue Label" ["9"];
     Purple "Rate" "Purple Label" [];
-    AutoAdvance "Rate" "Move On After Rating" [];
+    AutoAdvance "Rate" "Move On After Rating" ["Alt+A"];
     Keywords "Photo" "Add Keywords…" ["Cmd+K"];
     Collect "Photo" "Add to or Remove from Target Collection" ["B"];
+    TakeOut "Photo" "Take Out of the Survey" ["/"] Library;
     VirtualCopy "Photo" "Make Virtual Copy" ["Cmd+'"];
     Stack "Photo" "Stack Selected Photos" ["Cmd+G"];
     MergeHdr "Photo" "Merge to HDR…" ["Cmd+Shift+H"];
@@ -249,6 +250,23 @@ impl Command {
     pub fn offered() -> impl Iterator<Item = Self> {
         let has_home = !crate::updates::HOME.is_empty();
         Self::ALL.iter().copied().filter(move |c| has_home || *c != Self::LookForUpdate)
+    }
+
+    /// Whether it only makes sense in Develop, and goes there by itself.
+    pub fn needs_develop(self) -> bool {
+        use Command as C;
+        matches!(
+            self,
+            C::PickWhite
+                | C::PickFocus
+                | C::PickColour
+                | C::GuidedUpright
+                | C::SideBySide
+                | C::Before
+                | C::Reference
+                | C::Clipping
+                | C::SoftProof
+        )
     }
 
     /// Its name inside the window, where only the first word has a capital.

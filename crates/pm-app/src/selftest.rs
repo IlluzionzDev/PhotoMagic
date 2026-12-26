@@ -790,7 +790,7 @@ fn export(app: &mut App, folder: &Path) -> Result<()> {
     let exporting = || app.ui.global::<ui::Exporting>();
     exporting().invoke_choose_preset(1);
     exporting().invoke_tick_preset(1);
-    exporting().invoke_tick_preset(3);
+    exporting().invoke_tick_preset(4);
     app.act()?;
     screenshot(app, folder, "28b-export-presets")?;
     app.pause_exports();
