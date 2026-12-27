@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Nothing that is built or tested reads these.
+    paths-ignore: [README.md, "docs/**"]
   pull_request:
 
 permissions:

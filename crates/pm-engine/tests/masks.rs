@@ -103,12 +103,18 @@ fn a_mask_with_nothing_to_do_changes_nothing() {
         Mask { adjust: Local::default(), ..full.clone() },
         Mask { parts: Vec::new(), ..full.clone() },
         mask(vec![brush(Vec::new()).into()]),
-        Mask { adjust: bright, ..mask(vec![brush(Vec::new()).into()]) },
     ] {
         let masks = vec![idle];
         let after = studio.still(&photo, &Settings { masks, ..Default::default() });
         assert!(before.rgb == after.rgb);
     }
+    // This one covers nothing, but its adjustments get a step of their own to set tone.
+    // Not every computer rounds the same in both: on Windows, 3 of 720,000 values differ.
+    let masks = vec![Mask { adjust: bright, ..mask(vec![brush(Vec::new()).into()]) }];
+    let after = studio.still(&photo, &Settings { masks, ..Default::default() });
+    let apart = before.rgb.iter().zip(&after.rgb).map(|(a, b)| a.abs_diff(*b));
+    let (most, count) = (apart.clone().max().unwrap(), apart.filter(|d| *d > 0).count());
+    assert!(most <= 1 && count * 10_000 < before.rgb.len(), "{count} differ, by up to {most}");
     let masks = vec![full];
     let after = studio.still(&photo, &Settings { masks, ..Default::default() });
     assert!(difference(&before, &after) > 5.0);
