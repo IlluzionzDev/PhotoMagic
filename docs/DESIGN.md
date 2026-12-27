@@ -94,8 +94,9 @@ After each round, two AI reviewers went through them and through the code. One l
 | After stopped work could go on | 8 | 7.5 | 7.5 | 7 | 7 | 7 |
 | After undo said what it takes back | 8 | 8 | 7.5 | 6.5 | 7 | 7 |
 | After names, files and hints | 8.5 | 8.5 | 8 | 7.5 | 7.5 | 7 |
+| After files could be brought up to date | 9 | 8.5 | 8.5 | 8.5 | 8.5 | 8.5 |
 
-They go down as well as up: when a reviewer finds an old fault, the score drops although nothing got worse.
+They go down as well as up: when a reviewer finds an old fault, the score drops although nothing got worse. The last one for trust depended on one more fault being fixed. That is done and has a test, but nobody has scored it again.
 
 ## What could still be better
 

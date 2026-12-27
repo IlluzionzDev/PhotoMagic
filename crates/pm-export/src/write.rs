@@ -9,7 +9,7 @@ use pm_raw::PhotoInfo;
 use crate::exif::{self, Details};
 use crate::formats::{self, Extras, Pixels};
 use crate::picture::{self, Picture};
-use crate::{About, ColourSpace, Existing, ExportOptions, Format, watermark};
+use crate::{About, ColourSpace, Existing, ExportOptions, Format, Output, watermark};
 
 /// What came of one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,34 +125,36 @@ fn worked_on(
     Ok(picture)
 }
 
-/// Copies the photo itself, or turns it into a DNG, with its edit next to it.
+/// Copies the photo itself, or turns it into a DNG, with its edit next to it. Also
+/// returns where that edit is, if it was written.
 pub(crate) fn copy(
     source: &Path,
-    name: &str,
+    output: &Output,
     sidecar: Option<&Sidecar>,
-    options: &ExportOptions,
-) -> Result<Made> {
+) -> Result<(Made, Option<PathBuf>)> {
+    let options = &output.options;
     let extension = source.extension().and_then(|e| e.to_str()).unwrap_or_default();
     let is_dng = extension.eq_ignore_ascii_case("dng");
     let made = if options.format == Format::Dng && !is_dng {
         let file = pm_raw::to_dng(source)?;
-        store(source, name, options, |out| Ok(out.write_all(&file)?))?
+        store(source, output, |out| Ok(out.write_all(&file)?))?
     } else {
-        store(source, name, options, |out| {
+        store(source, output, |out| {
             let mut from = std::fs::File::open(source).context("the file is not there")?;
             std::io::copy(&mut from, out)?;
             Ok(())
         })?
     };
-    if let (Made::File(path), Some(sidecar)) = (&made, sidecar) {
-        let beside = (sidecar.name)(path);
-        // Never over someone's notes. A free name for the photo has a free name here.
-        if options.existing == Existing::Overwrite || !beside.exists() {
-            std::fs::write(&beside, &sidecar.text)
-                .with_context(|| format!("cannot write {}", beside.display()))?;
-        }
+    let (Made::File(path), Some(sidecar)) = (&made, sidecar) else { return Ok((made, None)) };
+    let beside = (sidecar.name)(path);
+    // Never over someone's notes. Those of the photo itself could be meant as well.
+    let is_own = output.check.is_none() && same_file(&beside, &(sidecar.name)(source));
+    if beside.exists() && (is_own || !output.may_replace(&beside)) {
+        return Ok((made, None));
     }
-    Ok(made)
+    std::fs::write(&beside, &sidecar.text)
+        .with_context(|| format!("cannot write {}", beside.display()))?;
+    Ok((made, Some(beside)))
 }
 
 /// The file a photo is going to be, before looking for a free name.
@@ -178,10 +180,10 @@ fn free(wanted: &Path) -> PathBuf {
 /// Writes a file under its final name, or not at all.
 pub(crate) fn store(
     source: &Path,
-    name: &str,
-    options: &ExportOptions,
+    output: &Output,
     write: impl FnOnce(&mut std::fs::File) -> Result<()>,
 ) -> Result<Made> {
+    let Output { name, options, .. } = output;
     let folder = options.target().context("no export folder has been chosen")?;
     let wanted = wanted_path(source, name, options).context("no export folder has been chosen")?;
     if options.existing == Existing::Skip && wanted.exists() {
@@ -198,10 +200,8 @@ pub(crate) fn store(
         drop(file);
         // The photo itself is never replaced, whatever was asked for.
         let is_source = same_file(&wanted, source);
-        let path = match options.existing {
-            Existing::Overwrite if !is_source => wanted.clone(),
-            _ => free(&wanted),
-        };
+        let replaces = wanted.exists() && !is_source && output.may_replace(&wanted);
+        let path = if replaces { wanted.clone() } else { free(&wanted) };
         std::fs::rename(&temporary, &path)?;
         Ok(path)
     };
@@ -220,13 +220,59 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::Check;
 
     fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("pm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         folder
+    }
+
+    fn output(name: &str, options: ExportOptions) -> Output {
+        Output { name: name.into(), options: Arc::new(options), check: None }
+    }
+
+    #[test]
+    fn nothing_is_replaced_that_has_changed_in_the_meantime() {
+        let (folder, from) = (scratch("changed"), scratch("changed-from"));
+        let source = from.join("a.cr3");
+        std::fs::write(&source, b"raw data").unwrap();
+        let sidecar = Sidecar { text: "<new/>".into(), name: |p| p.with_extension("xmp") };
+        let options = ExportOptions {
+            folder: Some(folder.clone()),
+            format: Format::Original,
+            existing: Existing::Overwrite,
+            ..Default::default()
+        };
+        let copied = |mine: &'static [&'static str]| {
+            for name in ["a.cr3", "a.xmp"] {
+                std::fs::write(folder.join(name), "old").unwrap();
+            }
+            let check: Check = Arc::new(move |p| mine.iter().any(|name| p.ends_with(name)));
+            let output = Output { check: Some(check), ..output("a", options.clone()) };
+            copy(&source, &output, Some(&sidecar)).unwrap()
+        };
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        // Both are as they were left.
+        let (made, beside) = copied(&["a.cr3", "a.xmp"]);
+        assert_eq!(made, Made::File(folder.join("a.cr3")));
+        assert_eq!(beside, Some(folder.join("a.xmp")));
+        assert_eq!((&*read("a.cr3"), &*read("a.xmp")), ("raw data", "<new/>"));
+        // These notes are somebody else's.
+        let (made, beside) = copied(&["a.cr3"]);
+        assert_eq!((made, beside), (Made::File(folder.join("a.cr3")), None));
+        assert_eq!((&*read("a.cr3"), &*read("a.xmp")), ("raw data", "old"));
+        // And this is another file by now.
+        let (made, beside) = copied(&[]);
+        assert_eq!(made, Made::File(folder.join("a-2.cr3")));
+        assert_eq!(beside, Some(folder.join("a-2.xmp")));
+        assert_eq!((&*read("a.cr3"), &*read("a.xmp")), ("old", "old"));
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::remove_dir_all(&from).unwrap();
     }
 
     #[test]
@@ -237,8 +283,7 @@ mod tests {
         let put = |existing: Existing, text: &str| {
             let options =
                 ExportOptions { folder: Some(folder.clone()), existing, ..Default::default() };
-            let made = store(&source, "a", &options, |f| Ok(f.write_all(text.as_bytes())?));
-            made.unwrap()
+            store(&source, &output("a", options), |f| Ok(f.write_all(text.as_bytes())?)).unwrap()
         };
         let named = |n: &str| Made::File(folder.join(n));
         assert_eq!(put(Existing::Rename, "2"), named("a-2.jpg"));
@@ -253,10 +298,11 @@ mod tests {
             existing: Existing::Overwrite,
             ..Default::default()
         };
-        store(&source, "a-2", &options, |f| Ok(f.write_all(b"new")?)).unwrap();
+        let two = output("a-2", options.clone());
+        store(&source, &two, |f| Ok(f.write_all(b"new")?)).unwrap();
         assert_eq!(std::fs::read(folder.join("a-2.jpg")).unwrap(), b"new");
         // Nothing half done is left behind.
-        let failed = store(&source, "b", &options, |_| anyhow::bail!("no more room"));
+        let failed = store(&source, &output("b", options), |_| anyhow::bail!("no more room"));
         assert!(format!("{:#}", failed.unwrap_err()).contains("no more room"));
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 4);
         std::fs::remove_dir_all(&folder).unwrap();
@@ -274,11 +320,22 @@ mod tests {
         };
         let sidecar = Sidecar { text: "<edit/>".into(), name: |p| p.with_extension("xmp") };
         for expected in ["a", "a-2"] {
-            copy(&source, "a", Some(&sidecar), &options).unwrap();
+            copy(&source, &output("a", options.clone()), Some(&sidecar)).unwrap();
             let made = folder.join(format!("{expected}.cr3"));
             assert_eq!(std::fs::read(&made).unwrap(), b"raw data");
             assert_eq!(std::fs::read(made.with_extension("xmp")).unwrap(), b"<edit/>");
         }
+        // The notes of the photo itself are not those of a copy next to it.
+        std::fs::write(from.join("a.xmp"), "<notes/>").unwrap();
+        let shared = Sidecar { name: |p| p.with_file_name("a.xmp"), ..sidecar };
+        let there = ExportOptions {
+            folder: Some(from.clone()),
+            existing: Existing::Overwrite,
+            ..options.clone()
+        };
+        let (made, beside) = copy(&source, &output("b", there), Some(&shared)).unwrap();
+        assert_eq!((made, beside), (Made::File(from.join("b.cr3")), None));
+        assert_eq!(std::fs::read(from.join("a.xmp")).unwrap(), b"<notes/>");
         std::fs::remove_dir_all(&folder).unwrap();
         std::fs::remove_dir_all(&from).unwrap();
     }

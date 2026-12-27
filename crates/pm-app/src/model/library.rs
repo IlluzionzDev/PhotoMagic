@@ -305,6 +305,7 @@ impl Model {
         if let Source::Folder(folder) = &self.query.source {
             self.actions.push(Action::CheckFolder(folder.clone()));
         }
+        self.mention_unseen();
     }
 
     pub fn folder(&self) -> Option<PathBuf> {

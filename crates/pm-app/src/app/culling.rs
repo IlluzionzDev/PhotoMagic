@@ -151,17 +151,17 @@ impl App {
                 self.stop_culling();
                 let name = "Cull".into();
                 self.ended(CULLING, Picture::Cull, name, text.clone(), true, None);
-                self.say(format!("Looking at the photos did not work: {text}"), true);
+                self.say(format!("Analysing the photos did not work: {text}"), true);
             }
             CullEvent::Done => {
                 let total = self.culling.as_ref().map_or(0, |c| c.total);
                 self.stop_culling();
-                let about = format!("{} looked at", count(total, "photo"));
+                let about = format!("{} analysed", count(total, "photo"));
                 let (name, offer) = ("Cull".into(), Some(Offer::Culling));
                 self.ended(CULLING, Picture::Cull, name, about, false, offer);
                 if self.model.borrow().dialog != Some(Dialog::Culling) {
                     let photos = if total == 1 { "photo was" } else { "photos were" };
-                    self.say(format!("{total} {photos} looked at"), false);
+                    self.say(format!("{total} {photos} analysed"), false);
                     if let Some(status) = &mut self.status {
                         (status.offer, status.until) = (Some(Offer::Culling), None);
                     }

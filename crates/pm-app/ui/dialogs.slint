@@ -226,6 +226,7 @@ component Palette inherits Sheet {
                 height: root.line;
                 border-radius: Theme.corner;
                 background: chosen ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
                 accessible-role: list-item;
                 accessible-label: item.label;
                 Icon {

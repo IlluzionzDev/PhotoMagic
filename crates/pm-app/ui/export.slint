@@ -41,6 +41,17 @@ export struct ExportForm {
 export struct ExportPresetRow { name: string, ticked: bool, chosen: bool }
 // What a ticked preset makes.
 export struct ExportKind { name: string, about: string, folder: string }
+// Files in one folder that are out of date, and whether they are made again or stay as
+// they are. `at` stands for them in callbacks.
+export struct OldFilesRow {
+    at: int,
+    name: string,
+    about: string,
+    folder: string,
+    on: bool,
+    kept: bool,
+    can: bool,
+}
 
 export global Exporting {
     // How far the form is scrolled.
@@ -87,8 +98,12 @@ export global Exporting {
     in property <bool> skips;
     in property <string> rejected;
     callback toggle-skips;
-    // Where there are files that are out of date, if that is what is chosen.
-    in property <string> old-files;
+    // In place of the form: files that are out of date are made again as they were.
+    in property <bool> updates;
+    in property <[OldFilesRow]> old-files;
+    callback toggle-old-files(int);
+    // Says that they stay as they are, or takes that back.
+    callback keep-old-files(int);
     // What the main button says.
     in property <string> button;
     callback choose-folder;
@@ -540,6 +555,50 @@ component Kinds inherits VerticalLayout {
     }
 }
 
+// In place of the form, for files that are out of date.
+component OldFiles inherits VerticalLayout {
+    alignment: start;
+    padding-right: 14px;
+    spacing: 8px;
+    for files in Exporting.old-files: Rectangle {
+        height: 62px;
+        border-radius: Theme.corner;
+        background: Theme.hover;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            Tick {
+                width: 16px;
+                text: "";
+                name: files.name;
+                on: files.on;
+                enabled: files.can && !files.kept;
+                toggled => { Exporting.toggle-old-files(files.at); }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text { text: files.name; color: files.kept ? Theme.quiet : Theme.bright; overflow: elide; }
+                Text { text: files.about; color: Theme.quiet; font-size: Theme.small; overflow: elide; }
+                Text { text: files.folder; color: Theme.quiet; font-size: Theme.small; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                TextButton {
+                    text: files.kept ? "Undo" : "Leave as they are";
+                    compact: true;
+                    filled: true;
+                    tip: files.kept ? "" : "Leave these files as they are";
+                    about: files.kept ? "" : "They are finished. Their photos no longer count as changed because of them.";
+                    clicked => { Exporting.keep-old-files(files.at); }
+                }
+            }
+        }
+    }
+}
+
 export component ExportDialog inherits Sheet {
     in property <length> room;
     private property <ExportForm> now: Exporting.form;
@@ -553,7 +612,19 @@ export component ExportDialog inherits Sheet {
         HorizontalLayout {
             vertical-stretch: 1;
             spacing: 18px;
-            Presets { }
+            if !Exporting.updates: Presets { }
+            if Exporting.updates: VerticalLayout {
+                width: 200px;
+                alignment: start;
+                spacing: 6px;
+                // As high as the row of buttons that is there otherwise.
+                Heading { height: 24px; text: "Bring files up to date"; vertical-alignment: center; }
+                Text {
+                    text: "These photos have changed since their files were made. Ticked files are made again at the same place, with the same names and settings.";
+                    color: Theme.quiet;
+                    wrap: word-wrap;
+                }
+            }
             Rectangle { width: 1px; background: Theme.edge; }
             VerticalLayout {
                 horizontal-stretch: 1;
@@ -569,17 +640,6 @@ export component ExportDialog inherits Sheet {
                             current: Exporting.scope;
                             chosen(index) => { Exporting.set-scope(index); }
                         }
-                    }
-                }
-                if Exporting.old-files != "": HorizontalLayout {
-                    padding-left: 82px;
-                    padding-right: 14px;
-                    Text {
-                        horizontal-stretch: 1;
-                        text: Exporting.old-files;
-                        color: Theme.quiet;
-                        font-size: Theme.small;
-                        wrap: word-wrap;
                     }
                 }
                 if Exporting.rejected != "": HorizontalLayout {
@@ -602,8 +662,9 @@ export component ExportDialog inherits Sheet {
                         // Only what is always there counts for how far it scrolls.
                         VerticalLayout {
                             alignment: start;
-                            if Exporting.ticked == 0: Form { }
-                            if Exporting.ticked != 0: Kinds { }
+                            if Exporting.ticked == 0 && !Exporting.updates: Form { }
+                            if Exporting.ticked != 0 && !Exporting.updates: Kinds { }
+                            if Exporting.updates: OldFiles { }
                         }
                     }
                 }
@@ -618,6 +679,9 @@ export component ExportDialog inherits Sheet {
                 color: Exporting.has-problem ? Theme.problem : Theme.quiet;
                 font-size: Theme.small;
                 vertical-alignment: center;
+                // Two lines are as high as the buttons.
+                max-height: 30px;
+                wrap: word-wrap;
                 overflow: elide;
             }
             TextButton { text: "Cancel"; clicked => { Exporting.close(); } }

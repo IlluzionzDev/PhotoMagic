@@ -465,7 +465,7 @@ fn export_all(args: &[String]) -> Result<()> {
                 settings: edit.settings,
                 about: About::default(),
                 sidecar: None,
-                outputs: vec![Output { name, options: options.clone() }],
+                outputs: vec![Output { name, options: options.clone(), check: None }],
             });
             Ok(())
         };

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use pm_catalog::{ExportState, Naming, PhotoId};
+use pm_catalog::{Naming, PhotoId};
 use pm_edit::Canvas;
 use pm_export::{
     About, Afterwards, ColourSpace, Existing, ExportOptions, ExportPreset, MarkKind, Size,
@@ -13,7 +13,7 @@ use pm_export::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Change, Dialog, ExportFile, ExportScope, Model};
+use super::{Action, Change, Dialog, ExportFile, ExportScope, Model};
 
 /// Saved export settings, and which of them are ticked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +130,9 @@ pub struct ExportBatch {
     pub outputs: Vec<Arc<ExportOptions>>,
     /// A name for each output.
     pub names: HashMap<PhotoId, Vec<String>>,
+    /// They take the place of files that are out of date, unless something else has
+    /// changed those since.
+    pub updates: bool,
 }
 
 /// Files that are still to come of an export, under the names that they were given
@@ -138,6 +141,8 @@ pub struct ExportBatch {
 pub struct Planned {
     pub outputs: Vec<ExportOptions>,
     pub names: Vec<(PhotoId, Vec<String>)>,
+    #[serde(default)]
+    pub updates: bool,
 }
 
 impl Planned {
@@ -145,6 +150,7 @@ impl Planned {
         ExportBatch {
             outputs: self.outputs.iter().cloned().map(Arc::new).collect(),
             names: self.names.iter().cloned().collect(),
+            updates: self.updates,
         }
     }
 }
@@ -179,19 +185,25 @@ pub fn describe(options: &ExportOptions) -> String {
     parts.join(", ")
 }
 
+/// Whether something is missing that an export needs, or was never filled in.
+pub(super) fn what_is_wrong(options: &ExportOptions) -> Option<&'static str> {
+    if matches!(&options.space, ColourSpace::Profile(p) if !p.is_file()) {
+        return Some("The colour profile is not there any more");
+    }
+    match &options.watermark.as_ref()?.kind {
+        MarkKind::Image(path) if !path.is_file() => Some("Choose a picture for the watermark"),
+        MarkKind::Text(text) if text.trim().is_empty() => Some("The watermark has no text yet"),
+        _ => None,
+    }
+}
+
 impl Model {
     pub fn photos_of(&self, scope: ExportScope) -> Vec<PhotoId> {
         match scope {
             ExportScope::ThisPhoto => self.current().into_iter().collect(),
             ExportScope::SelectedPhotos => self.selected(),
             ExportScope::EditedPhotos => self.edited(),
-            ExportScope::ChangedSince => {
-                let is_outdated = |id: &PhotoId| {
-                    let photo = self.library.photo(*id);
-                    photo.is_some_and(|p| self.library.export_state(p) == ExportState::Outdated)
-                };
-                self.photos.iter().copied().filter(is_outdated).collect()
-            }
+            ExportScope::ChangedSince => self.photos_with_old_files(),
             ExportScope::Targets => self.targets(),
         }
     }
@@ -212,8 +224,7 @@ impl Model {
         };
         self.skip_rejected = true;
         self.exports.before = None;
-        let changed = self.photos_of(ExportScope::ChangedSince);
-        self.library.look_for_old_files(&changed);
+        self.find_old_files();
         self.dialog = Some(Dialog::Export);
         self.export_form += 1;
     }
@@ -229,46 +240,18 @@ impl Model {
             0 => {}
             edited => scopes.push((ExportScope::EditedPhotos, format!("{edited} edited"))),
         }
-        match self.photos_of(ExportScope::ChangedSince).len() {
-            0 => {}
-            n => scopes.push((ExportScope::ChangedSince, format!("{n} changed since export"))),
+        // How many of them there are to make again is said with each folder.
+        if !self.old_files.is_empty() {
+            scopes.push((ExportScope::ChangedSince, "Changed since export".into()));
         }
         scopes
     }
 
-    /// Where the files are that show photos as they were before they changed. Someone who
-    /// makes only one kind of them again should know of the others.
-    pub fn old_files_text(&self) -> String {
-        if self.export_scope != ExportScope::ChangedSince {
-            return String::new();
-        }
-        let mut folders: Vec<(PathBuf, usize)> = Vec::new();
-        for id in self.photos_to_export(self.export_scope) {
-            let Some(photo) = self.library.photo(id) else { continue };
-            for made in self.library.old_files(photo) {
-                let folder = Path::new(&*made.path).parent().unwrap_or(Path::new(""));
-                match folders.iter_mut().find(|(f, _)| f == folder) {
-                    Some((_, count)) => *count += 1,
-                    None => folders.push((folder.to_owned(), 1)),
-                }
-            }
-        }
-        folders.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let part =
-            |(folder, n): &(PathBuf, usize)| format!("{n} in “{}”", crate::folders::name(folder));
-        let mut parts: Vec<String> = folders.iter().take(3).map(part).collect();
-        if folders.len() > 3 {
-            let more: usize = folders[3..].iter().map(|(_, n)| n).sum();
-            parts.push(format!("{more} elsewhere"));
-        }
-        if parts.is_empty() {
-            return String::new();
-        }
-        format!("Files that are out of date: {}", parts.join(", "))
-    }
-
     /// What the main button says: how many files there will be, or photos if that is the same.
     pub fn export_button(&self) -> String {
+        if self.export_scope == ExportScope::ChangedSince {
+            return self.update_button();
+        }
         let (photos, kinds) =
             (self.photos_to_export(self.export_scope).len(), self.exports.ticked.len().max(1));
         match (photos, kinds) {
@@ -422,7 +405,8 @@ impl Model {
             };
             names.insert(*id, outputs.iter().enumerate().map(&mut name).collect());
         }
-        ExportBatch { outputs: outputs.into_iter().map(Arc::new).collect(), names }
+        let outputs = outputs.into_iter().map(Arc::new).collect();
+        ExportBatch { outputs, names, updates: false }
     }
 
     /// The name of the first file that was made from a photo in the same way and at the
@@ -478,17 +462,23 @@ impl Model {
         self.change_many(photos, &Change::Export(batch));
     }
 
-    /// Photos whose edits have to be read before they can be exported.
+    /// Files that are wanted, but not handed over yet. The edits of some photos have to be
+    /// read before that.
     pub fn exports_pending(&self) -> usize {
         let files = |change: &Change| match change {
             Change::Export(batch) => batch.outputs.len(),
             _ => 0,
         };
-        self.pending.iter().map(|(_, _, change)| files(change)).sum()
+        let ready = self.actions.iter().map(|action| match action {
+            Action::ExportPhoto(_, batch) => batch.outputs.len(),
+            _ => 0,
+        });
+        self.pending.iter().map(|(_, _, change)| files(change)).chain(ready).sum()
     }
 
     pub fn drop_pending_exports(&mut self) {
         self.pending.retain(|(_, _, change)| !matches!(change, Change::Export(_)));
+        self.actions.retain(|action| !matches!(action, Action::ExportPhoto(..)));
     }
 
     /// What has been written about a photo.
@@ -509,20 +499,12 @@ impl Model {
 
     /// What the form makes of the current photo, or what is wrong with it.
     pub fn export_example(&self) -> Result<String, String> {
-        let outputs = self.export_outputs();
-        if outputs.iter().any(|o| matches!(&o.space, ColourSpace::Profile(p) if !p.is_file())) {
-            return Err("The colour profile is not there any more".into());
+        if self.export_scope == ExportScope::ChangedSince {
+            return self.about_old_files();
         }
-        for mark in outputs.iter().filter_map(|o| o.watermark.as_ref()) {
-            match &mark.kind {
-                MarkKind::Image(path) if !path.is_file() => {
-                    return Err("Choose a picture for the watermark".into());
-                }
-                MarkKind::Text(text) if text.trim().is_empty() => {
-                    return Err("The watermark has no text yet".into());
-                }
-                _ => {}
-            }
+        let outputs = self.export_outputs();
+        if let Some(problem) = outputs.iter().find_map(what_is_wrong) {
+            return Err(problem.into());
         }
         let Some(photo) = self.current() else { return Ok(String::new()) };
         if outputs.len() > 1 {

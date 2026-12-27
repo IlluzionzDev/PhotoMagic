@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -12,7 +12,10 @@ use pm_raw::{PhotoInfo, RawPhoto};
 
 use crate::formats::Pixels;
 use crate::write::{copy, draw, encode, store};
-use crate::{About, ExportOptions, Made, Sidecar};
+use crate::{About, Existing, ExportOptions, Made, Sidecar};
+
+/// Whether the file at a place may still be replaced.
+pub type Check = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 /// One file to make of a photo.
 #[derive(Clone)]
@@ -20,6 +23,16 @@ pub struct Output {
     /// The new file's name, without its extension.
     pub name: String,
     pub options: Arc<ExportOptions>,
+    /// Asked right before anything is replaced, if the options allow that at all. What has
+    /// to stay does so, and the new file gets a number.
+    pub check: Option<Check>,
+}
+
+impl Output {
+    pub(crate) fn may_replace(&self, path: &Path) -> bool {
+        self.options.existing == Existing::Overwrite
+            && self.check.as_ref().is_none_or(|check| check(path))
+    }
 }
 
 /// Adds to a photo what its settings ask for and the engine cannot do itself.
@@ -45,6 +58,10 @@ pub struct Outcome {
     pub source: PathBuf,
     pub options: Arc<ExportOptions>,
     pub result: Result<Made>,
+    /// The edit that was written next to it.
+    pub beside: Option<PathBuf>,
+    /// It got a number, as there is a file already that had to stay.
+    pub is_numbered: bool,
     /// Made from a smart preview, so it may be smaller than the original.
     pub reduced: bool,
 }
@@ -339,15 +356,22 @@ fn draw_all(renderer: &StillRenderer, job: Opened, pool: &Pool, send: &SyncSende
 fn write_all(receive: &Receiver<Drawn>, pool: &Pool, done: &dyn Fn(Outcome)) {
     for drawn in receive {
         let Drawn { tag, source, info, about, sidecar, output, pixels, reduced } = drawn;
-        let Output { name, options } = output;
         let result = pool.run(|| match pixels? {
-            None => copy(&source, &name, sidecar.as_ref(), &options),
+            None => copy(&source, &output, sidecar.as_ref()),
             Some(pixels) => {
-                let file = encode(pixels, &info, &about, &options)?;
-                store(&source, &name, &options, |out| Ok(std::io::Write::write_all(out, &file)?))
+                let file = encode(pixels, &info, &about, &output.options)?;
+                let write = |out: &mut std::fs::File| Ok(std::io::Write::write_all(out, &file)?);
+                Ok((store(&source, &output, write)?, None))
             }
         });
         release_freed_memory();
-        done(Outcome { tag, source, options, result, reduced });
+        let (result, beside) = match result {
+            Ok((made, beside)) => (Ok(made), beside),
+            Err(e) => (Err(e), None),
+        };
+        let Output { name, options, .. } = output;
+        let is_numbered = matches!(&result, Ok(Made::File(path))
+            if path.file_stem().is_some_and(|stem| *stem != *name));
+        done(Outcome { tag, source, options, result, beside, is_numbered, reduced });
     }
 }

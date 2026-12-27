@@ -106,6 +106,7 @@ component Way inherits Rectangle {
     border-color: Theme.accent;
     background: root.first ? (touch.has-hover ? Theme.accent-soft.with-alpha(0.26) : Theme.accent-soft)
         : touch.has-hover ? Theme.strong : Theme.hover;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.title;
     accessible-description: root.about;

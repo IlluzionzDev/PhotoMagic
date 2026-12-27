@@ -1,17 +1,18 @@
 //! Exports photos in the background, and says how that went.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::ensure;
 use pm_ai::needed;
-use pm_catalog::{Notes, PhotoId, open_either};
+use pm_catalog::{Notes, PhotoId, Stamp, is_same_file, open_either, sidecar_of};
 use pm_engine::{Develop, Photo};
 use pm_export::{
-    Afterwards, Complete, Existing, ExportOptions, Exporter, Job, Made, Outcome, Output, Sidecar,
+    Afterwards, Check, Complete, Existing, ExportOptions, Exporter, Job, Made, Outcome, Output,
+    Sidecar, wanted_path,
 };
 
 use pm_raw::RawPhoto;
@@ -24,8 +25,27 @@ use crate::folders;
 use crate::helpers::Helped;
 use crate::model::{
     Again, ExportBatch, ExportFile, ExportScope, Offer, Planned, Report, Run, Spared, Wish,
-    describe, pattern,
+    made_with,
 };
+
+/// Files that were made since the app was started, with the photo that each shows and by
+/// what to recognise it. Noted before the next one is made, which may take its place.
+#[derive(Clone, Default)]
+pub(super) struct Written(Arc<Mutex<HashMap<PathBuf, (PhotoId, Stamp)>>>);
+
+impl Written {
+    fn note(&self, outcome: &Outcome) {
+        if let Ok(Made::File(path)) = &outcome.result {
+            let stamp = Stamp::of(path, outcome.beside.as_deref());
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            all.insert(path.clone(), (PhotoId(outcome.tag), stamp));
+        }
+    }
+
+    fn get(&self, path: &Path) -> Option<(PhotoId, Stamp)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(path).copied()
+    }
+}
 
 /// How the current batch of exports is going. Counted in files, of which there
 /// can be several from each photo.
@@ -38,13 +58,15 @@ pub(super) struct Exports {
     failed: Vec<PhotoId>,
     spared: Spared,
     skipped: usize,
+    /// They have a number, as what was there had to stay.
+    numbered: usize,
+    /// Copies of photos without their edit, as somebody else's is there.
+    bare: usize,
     several: bool,
     /// Made from smart previews.
     reduced: usize,
     /// The user has stopped them.
     stopped: bool,
-    /// How each photo looked when it was sent off.
-    looks: HashMap<PhotoId, u64>,
     /// What to do with new files once all are there.
     to_show: Option<PathBuf>,
     to_open: Vec<(PathBuf, Vec<PathBuf>)>,
@@ -65,6 +87,8 @@ struct Due {
     /// Which of its files each photo is without, also if that is because they could
     /// not be made.
     left: HashMap<PhotoId, Vec<usize>>,
+    /// How each photo looked when it was sent off.
+    looks: HashMap<PhotoId, u64>,
     /// Rejected photos are not wanted.
     skip_rejected: bool,
 }
@@ -80,7 +104,7 @@ impl Due {
             photos.iter().copied().filter(|id| batch.names.contains_key(id)).collect();
         let all: Vec<usize> = (0..batch.outputs.len()).collect();
         let left = photos.iter().map(|id| (*id, all.clone())).collect();
-        Self { batch, run, photos, left, skip_rejected }
+        Self { batch, run, photos, left, looks: HashMap::new(), skip_rejected }
     }
 
     /// What it takes to make the files that are missing. Photos that are without the
@@ -102,6 +126,7 @@ impl Due {
             let planned = Planned {
                 outputs: left.iter().map(|at| (*self.batch.outputs[*at]).clone()).collect(),
                 names: photos.iter().map(names).collect(),
+                updates: self.batch.updates,
             };
             let run = self.run.as_ref();
             let name = run.map_or("Export".into(), |run| run.name.clone());
@@ -130,14 +155,18 @@ impl Exports {
         self.due.iter().flat_map(Due::rest).collect()
     }
 
+    /// What asked for files like this, and which of its files they are.
+    fn due_of(&mut self, options: &Arc<ExportOptions>) -> Option<(&mut Due, usize)> {
+        self.due.iter_mut().find_map(|due| {
+            let at = due.batch.outputs.iter().position(|o| Arc::ptr_eq(o, options))?;
+            Some((due, at))
+        })
+    }
+
     /// A file is there. Returns the photo's workflow once that was the last of its
     /// files, if it still has something to do then.
     fn arrived(&mut self, photo: PhotoId, options: &Arc<ExportOptions>) -> Option<Arc<Run>> {
-        let mut found = self.due.iter_mut().filter_map(|due| {
-            let at = due.batch.outputs.iter().position(|o| Arc::ptr_eq(o, options))?;
-            Some((due, at))
-        });
-        let (due, at) = found.next()?;
+        let (due, at) = self.due_of(options)?;
         let left = due.left.get_mut(&photo)?;
         left.retain(|o| *o != at);
         if !left.is_empty() {
@@ -243,7 +272,40 @@ impl App {
         true
     }
 
+    /// Makes files again that show their photos as they were before they changed.
+    fn update_old_files(&mut self) {
+        let (batches, rejected) = {
+            let model = self.model.borrow();
+            if let Err(problem) = model.export_example() {
+                drop(model);
+                return self.say(problem, true);
+            }
+            let all = model.photos_of(ExportScope::ChangedSince).len();
+            let wanted = model.photos_to_export(ExportScope::ChangedSince).len();
+            (model.old_files_again(), all - wanted)
+        };
+        if batches.is_empty() {
+            return;
+        }
+        self.model.borrow_mut().update_ticked();
+        self.start_batch();
+        self.exports.spared.rejected += rejected;
+        self.exports.several |= batches.len() > 1;
+        self.model.borrow_mut().close_dialog();
+        for (photos, batch) in batches {
+            let batch = Arc::new(batch);
+            let skips = !photos.iter().any(|id| self.model.borrow().is_rejected(*id));
+            self.exports.due.push(Due::new(batch.clone(), &photos, None, skips));
+            self.model.borrow_mut().export_photos(&photos, batch);
+        }
+        self.work_changed();
+        self.save_session();
+    }
+
     pub(super) fn export(&mut self, scope: ExportScope) {
+        if scope == ExportScope::ChangedSince {
+            return self.update_old_files();
+        }
         if self.model.borrow().export.folder.is_none() {
             let needed = self.model.borrow().export_outputs().iter().any(|o| o.folder.is_none());
             if needed && !self.choose_export_folder() {
@@ -337,10 +399,28 @@ impl App {
             drop(model);
             return self.not_exported(photo, names.len(), "it is not in the library any more");
         };
-        let outputs = batch.outputs.iter().zip(names);
-        let outputs: Vec<_> = outputs
-            .map(|(options, name)| Output { name: name.clone(), options: options.clone() })
-            .collect();
+        // It may take a while until it is their turn, and somebody may change them until then.
+        let updates = batch.updates;
+        let check = |options: &ExportOptions, name: &str| -> Option<Check> {
+            let file = wanted_path(&source, name, options)?;
+            let made = model.library.made_as(&file).map(|made| (made.photo, made.stamp));
+            let (written, source) = (self.written.clone(), source.clone());
+            Some(Arc::new(move |place| {
+                let now = written.get(&file);
+                // What shows another photo is never replaced.
+                if now.or(made).is_some_and(|(of, _)| of != photo) {
+                    return false;
+                }
+                let mut all = made.into_iter().chain(now).filter(|(of, _)| *of == photo);
+                all.any(|(_, stamp)| stamp.may_replace(&file, place, &source))
+                    || !updates && !is_same_file(place, &sidecar_of(&source))
+            }))
+        };
+        let output = |(options, name): (&Arc<ExportOptions>, &String)| {
+            let check = check(options, name);
+            Output { name: name.clone(), options: options.clone(), check }
+        };
+        let outputs: Vec<_> = batch.outputs.iter().zip(names).map(output).collect();
         let about = model.about(photo);
         let look = model.library.photo(photo).map_or(0, |p| p.look);
         drop(model);
@@ -361,17 +441,28 @@ impl App {
                 copy_name: Default::default(),
             };
             let notes = Notes { words, keywords: allowed.keywords, ..notes };
-            Some(Sidecar { text: notes.write_into(None).ok()?, name: pm_catalog::sidecar_of })
+            Some(Sidecar { text: notes.write_into(None).ok()?, name: sidecar_of })
         });
         let (path, smart) = (source.clone(), self.smart.clone());
-        let read = Box::new(move || Ok(open_either(&path, content, &smart)?.0));
+        let read = Box::new(move || {
+            let (raw, is_smart) = open_either(&path, content, &smart)?;
+            // A smaller file must not take the place of a better one.
+            ensure!(!(updates && is_smart), "the photo itself is not there");
+            Ok(raw)
+        });
         self.exports.total += outputs.len();
-        self.exports.looks.insert(photo, look);
+        if let Some((due, _)) = batch.outputs.first().and_then(|o| self.exports.due_of(o)) {
+            due.looks.insert(photo, look);
+        }
         self.exports.began.get_or_insert_with(Instant::now);
         self.exports.several |= outputs.len() > 1;
         let exporter = self.exporter.get_or_insert_with(|| {
             let send = self.send.clone();
-            let done = move |outcome| send(Message::Exported(outcome));
+            let written = self.written.clone();
+            let done = move |outcome| {
+                written.note(&outcome);
+                send(Message::Exported(outcome));
+            };
             Exporter::new(&self.gpu, self.develop.clone(), done)
         });
         let complete = (!needed(&settings).is_empty()).then(|| {
@@ -424,15 +515,34 @@ impl App {
         match outcome.result {
             Ok(Made::File(path)) => {
                 self.exports.reduced += usize::from(outcome.reduced);
+                let replaces = outcome.options.existing == Existing::Overwrite;
+                self.exports.numbered += usize::from(replaces && outcome.is_numbered);
                 match handed {
                     Some(photo) => self.add_made(&path, &[photo], None),
                     None => {
-                        let look = self.exports.looks.get(&photo).copied().unwrap_or_default();
+                        let due = self.exports.due_of(&outcome.options);
+                        let look = due.and_then(|(due, _)| due.looks.get(&photo).copied());
+                        let look = look.unwrap_or_default();
+                        // Next to the photo itself, both have the same edit, which is kept up
+                        // to date if that is asked for.
+                        let is_original = {
+                            let model = self.model.borrow();
+                            model.library.photo(photo).is_some_and(|photo| photo.copy == 0)
+                        };
+                        let is_bare = !outcome.options.format.is_drawn()
+                            && outcome.beside.is_none()
+                            && !(is_original
+                                && self.writes_sidecars()
+                                && is_same_file(&sidecar_of(&path), &sidecar_of(&outcome.source)));
+                        self.exports.bare += usize::from(is_bare);
                         let library = &mut self.model.borrow_mut().library;
                         // So that it is not taken for a new photo in the library.
                         library.note_export(&path);
-                        let made = (pattern(&outcome.options), &*describe(&outcome.options));
-                        library.note_made(&path, photo, look, made);
+                        let (naming, kind, options) = made_with(&outcome.options);
+                        library.note_made(&path, photo, look, (&naming, &kind, &options));
+                        if let Some((_, stamp)) = self.written.get(&path) {
+                            library.note_stamp(&path, stamp);
+                        }
                     }
                 }
                 match &outcome.options.afterwards {
@@ -511,13 +621,20 @@ impl App {
             return;
         }
         self.work_changed();
-        let Exports { done, failures, skipped, reduced, .. } = &self.exports;
+        self.model.borrow_mut().updating.clear();
+        let Exports { done, failures, skipped, reduced, numbered, bare, .. } = &self.exports;
         let (done, skipped, reduced) = (*done, *skipped, *reduced);
         let made = done - failures.len() - skipped;
         let mut there = match skipped {
             0 => String::new(),
             n => format!(", {n} skipped as they were there already"),
         };
+        if *numbered > 0 {
+            there += &format!(", {numbered} got a number to keep what was there");
+        }
+        if *bare > 0 {
+            there += &format!(", {bare} without the edit, as another XMP file is there");
+        }
         there += &self.exports.spared.text();
         // With several files from each photo, those are what was counted.
         let what = if self.exports.several { files } else { photos };
@@ -599,6 +716,7 @@ mod tests {
         let batch = Arc::new(ExportBatch {
             outputs: vec![Arc::default(), Arc::default()],
             names: photos.iter().map(names).collect(),
+            updates: true,
         });
         let due = vec![Due::new(batch.clone(), &photos, None, true)];
         (Exports { due, ..Exports::default() }, batch)

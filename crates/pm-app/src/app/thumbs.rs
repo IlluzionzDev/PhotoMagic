@@ -305,6 +305,14 @@ impl App {
         self.thumbs.survey.as_ref().is_some_and(ThumbnailGrid::is_fading)
     }
 
+    /// Whether all photos next to each other are shown as they are edited.
+    pub fn survey_is_drawn(&self) -> bool {
+        let model = self.model.borrow();
+        let Some(survey) = &self.thumbs.survey else { return false };
+        let shown = model.survey_rects().into_iter().map(|(i, _)| model.photos[i]);
+        shown.into_iter().all(|id| survey.has(id.0, model.look(id))) && !survey.is_fading()
+    }
+
     /// Draws the filmstrip if anything in it has changed.
     pub(super) fn draw_strip(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
         let [_, _, width, height] = self.strip_rect();

@@ -277,6 +277,8 @@ export component TextButton inherits Rectangle {
 // A box to tick, with its text beside it.
 export component Tick inherits Rectangle {
     in property <string> text;
+    // Read aloud, where the text is somewhere else.
+    in property <string> name: root.text;
     in property <bool> on;
     in property <bool> enabled: true;
     in property <bool> in-dialog;
@@ -288,7 +290,7 @@ export component Tick inherits Rectangle {
     vertical-stretch: 0;
     min-width: label.preferred-width + 24px;
     accessible-role: checkbox;
-    accessible-label: root.text;
+    accessible-label: root.name;
     accessible-checked: root.on;
     accessible-action-default => { root.toggled(); }
     Rectangle {

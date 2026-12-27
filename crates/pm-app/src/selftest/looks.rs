@@ -33,6 +33,13 @@ pub fn both(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Shows the selected photos next to each other, all of them drawn.
+pub fn survey(app: &mut App) -> Result<()> {
+    command(app, Command::Survey)?;
+    wait_until(app, "drawing the photos", App::survey_is_drawn)?;
+    Ok(())
+}
+
 pub fn dialog(app: &mut App, folder: &Path, which: Command, name: &str) -> Result<()> {
     command(app, which)?;
     look(app, folder, name)?;
@@ -84,7 +91,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     dialog(app, folder, Command::Keywords, "b8-keywords")?;
     dialog(app, folder, Command::NewSmartCollection, "b9-rules")?;
     dialog(app, folder, Command::CopySettings, "c1-groups")?;
-    command(app, Command::Survey)?;
+    survey(app)?;
     look(app, folder, "c2-survey")?;
     command(app, Command::Library)?;
     command(app, Command::SelectNone)?;

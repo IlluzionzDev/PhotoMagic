@@ -130,6 +130,7 @@ component Sign inherits Rectangle {
     height: 18px;
     border-radius: Theme.small-corner;
     background: root.enabled && touch.has-hover ? Theme.strong : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.how == 0 ? "Added" : root.how == 1 ? "Subtracted" : "Intersected";
     accessible-action-default => { root.clicked(); }
@@ -162,6 +163,7 @@ component RowButton inherits Rectangle {
     height: 20px;
     border-radius: Theme.small-corner;
     background: touch.has-hover ? Theme.strong : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { root.clicked(); }
@@ -476,7 +478,7 @@ export component MaskPanel inherits VerticalLayout {
                     toggled => { Commands.run("InvertMask"); }
                 }
                 CommandButton { text: "Show"; compact: true; filled: true; active: Retouch.overlay; command: "ShowMask"; }
-                TextButton { icon: Icons.copy; compact: true; filled: true; tip: "Duplicate this mask"; clicked => { Retouch.duplicate-mask(); } }
+                TextButton { icon: Icons.duplicate; compact: true; filled: true; tip: "Duplicate this mask"; clicked => { Retouch.duplicate-mask(); } }
                 TextButton { text: "Reset mask"; compact: true; filled: true; clicked => { Retouch.reset-mask(); } }
             }
         }

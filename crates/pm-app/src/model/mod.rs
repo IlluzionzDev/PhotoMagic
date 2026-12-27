@@ -16,6 +16,7 @@ mod marks;
 mod masks;
 mod menus;
 mod merges;
+mod outdated;
 mod presets;
 mod rows;
 mod sections;
@@ -64,6 +65,7 @@ pub use lightroom::TakeOver;
 pub use masks::{Brush, MaskTool, ShapeKind};
 pub use menus::Menu;
 pub use merges::{GHOSTS, MergeForm, MergeOptions, PROJECTIONS};
+pub use outdated::{OldFiles, made_with};
 use presets::{Applied, Given, Preview};
 pub use presets::{Browse, Change, Choice, PresetRow, Purpose, group_name};
 use rows::{Channel, Grabbed};
@@ -625,6 +627,10 @@ pub struct Model {
     /// Exporting and removing noise leave out rejected photos, if there are others.
     pub skip_rejected: bool,
     pub exports: ExportList,
+    /// What the export dialog found to be out of date.
+    pub old_files: Vec<OldFiles>,
+    /// Files that are being made again, and how the photo of each looked when that began.
+    pub updating: HashMap<Box<str>, u64>,
     pub proof: ProofView,
     pub proofing: bool,
     /// How much brighter than white the photo may be drawn, in stops.
@@ -786,6 +792,8 @@ impl Model {
             export_form: 0,
             export_scope: ExportScope::ThisPhoto,
             skip_rejected: true,
+            old_files: Vec::new(),
+            updating: HashMap::new(),
             exports: ExportList::default(),
             proof: ProofView::default(),
             proofing: false,

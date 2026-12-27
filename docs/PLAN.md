@@ -216,7 +216,7 @@ The sliders can share names, ranges and general behaviour. They will not be pixe
 | `keywords`, `photo_keywords` | Hierarchical keywords with synonyms |
 | `search` | Full-text index of filenames, captions, keywords, camera and lens |
 | `import_sessions` | What came in, when, and from where |
-| `exported` | Which file was made of which photo, with which settings and which kind of export. This is how the app knows what has changed since it was exported |
+| `exported` | Which file was made of which photo, with which settings and which kind of export. This is how the app knows what has changed since it was exported, and makes the same file again |
 
 Previews live in a separate cache database, so the catalog stays small to back up and the cache can be deleted safely. The catalog is backed up on a schedule, with an integrity check.
 

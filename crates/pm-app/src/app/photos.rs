@@ -184,9 +184,9 @@ impl App {
                 match elsewhere {
                     _ if unseen > 0 => {
                         let text = match unseen {
-                            1 => "One photo here has not been looked at yet, so it may".to_owned(),
+                            1 => "One photo here has not been analysed yet, so it may".to_owned(),
                             n => {
-                                format!("{n} photos here have not been looked at yet, so they may")
+                                format!("{n} photos here have not been analysed yet, so they may")
                             }
                         };
                         format!("{text} still have such flaws.")

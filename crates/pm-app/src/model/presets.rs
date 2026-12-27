@@ -467,6 +467,25 @@ impl Model {
         (kept.len(), left_out)
     }
 
+    /// Which photos the next changes go to.
+    pub(super) fn sync_text(&self) -> String {
+        let left_out = |n: usize| match n {
+            0 => String::new(),
+            n => format!(", {n} rejected left out"),
+        };
+        match (self.auto_sync, self.others_to_edit()) {
+            (false, _) => "Changes go only to the photo on screen".into(),
+            (true, (0, 0)) => {
+                "Changes go to all selected photos, as soon as there are several".into()
+            }
+            (true, (0, _)) => {
+                "The other photos are rejected, so changes go only to the one on screen".into()
+            }
+            (true, (1, n)) => format!("Changes also go to the other photo{}", left_out(n)),
+            (true, (others, n)) => format!("Changes also go to {others} others{}", left_out(n)),
+        }
+    }
+
     fn kept_of(&self, all: Vec<PhotoId>) -> (Vec<PhotoId>, usize) {
         let kept = self.to_edit(&all);
         let left_out = all.len() - kept.len();
@@ -700,7 +719,8 @@ impl Model {
     /// Repeats a finished change on the other selected photos.
     pub(super) fn sync_change(&mut self, before: &Settings, label: &str) {
         let others = self.others();
-        if !self.syncs() || others.is_empty() {
+        // The switch says so if all others are rejected.
+        if !self.syncs() || self.to_edit(&others).is_empty() {
             return;
         }
         let patch = Patch::difference(before, &self.settings());
@@ -806,6 +826,9 @@ impl Model {
         }
         if purpose == Purpose::Sync && self.others().is_empty() {
             return self.say("Select several photos in the library first (Shift or Cmd and click)");
+        }
+        if purpose == Purpose::Sync && self.others_to_edit().0 == 0 {
+            return self.say("The other photos are rejected, so there is nothing to sync");
         }
         self.finish_drag();
         self.chosen_groups = match purpose {

@@ -208,6 +208,7 @@ pub struct App {
     /// What the presenter's proof was made from.
     proof_of: Option<ProofView>,
     exporter: Option<Exporter>,
+    written: exports::Written,
     exports: Exports,
     handed: Vec<editors::Handed>,
     merging: Option<merges::Merging>,
@@ -423,6 +424,7 @@ impl App {
             relisted: Instant::now(),
             proof_of: None,
             exporter: None,
+            written: exports::Written::default(),
             exports: Exports::default(),
             handed: Vec::new(),
             merging: None,
@@ -1178,9 +1180,7 @@ impl App {
                 Message::Job(number, event) => self.job_event(number, event),
                 Message::Changed(files) => self.files_changed(files),
                 Message::FolderRead(read) => self.folder_read(*read),
-                Message::FoldersChecked(missing) => {
-                    self.model.borrow_mut().folders_checked(missing);
-                }
+                Message::FoldersChecked(missing) => self.folders_checked(missing),
                 Message::SearchFound(round, found) => self.search_found(round, found),
                 Message::SearchDone(done) => self.search_done(*done),
                 Message::Sidecars(written) => self.sidecars_written(written),

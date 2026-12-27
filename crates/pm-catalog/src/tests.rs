@@ -696,8 +696,8 @@ fn numbers_go_on_with_the_next_card_of_a_job() {
         "2026-12-23/Smith_Lee-0001.DNG",
         "2026-12-23/Smith_Lee-0002.DNG",
         "2026-12-23/Smith_Lee-0003.DNG",
+        "2026-12-24/Smith_Lee-0004.DNG",
         "2026-12-24/Smith_Lee-0005.DNG",
-        "2026-12-24/Smith_Lee-0006.DNG",
     ];
     assert_eq!(names, expected.map(PathBuf::from));
 }
@@ -716,6 +716,64 @@ fn numbers_are_set_aside_only_while_a_job_is_being_copied() {
     drop(two);
     // Whatever else is going on, only what is on disk counts from here.
     assert_eq!(SetAside::default().take(around("Smith"), 4, 1), 4);
+}
+
+#[test]
+fn numbers_of_a_card_run_on_from_day_to_day() {
+    let scratch = Scratch::new("two-days");
+    let photo = |n: u32| {
+        let taken = format!("2026:12:{} 12:00:{n:02}", if n < 4 { 24 } else { 25 });
+        let sample = Sample { seed: n as _, taken, ..Default::default() };
+        scratch.file(&format!("card/IMG_{n:04}.DNG"), &sample.dng())
+    };
+    let files: Vec<PathBuf> = (1..=6).map(photo).collect();
+    for (round, taken) in [None, Some("Lee-0005.DNG"), Some("")].into_iter().enumerate() {
+        let into = scratch.0.join(format!("Photos {round}"));
+        // As if another card had put one there just now.
+        match taken {
+            None => {}
+            // Or this one had copied two, and was cut short before the catalog knew.
+            Some("") => (2..4).for_each(|n| {
+                let copy = format!("Photos {round}/2026-12-24/Lee-{n:04}.DNG");
+                scratch.file(&copy, &std::fs::read(&files[n - 1]).unwrap());
+            }),
+            Some(name) => {
+                scratch.file(&format!("Photos {round}/2026-12-25/{name}"), b"another");
+            }
+        }
+        let files = if round == 2 { files[1..].to_vec() } else { files.clone() };
+        let plan = ImportPlan {
+            id: round as i64 + 40,
+            files,
+            into,
+            layout: Layout::Day,
+            naming: "{job}-{number}".into(),
+            job: "Lee".into(),
+            first: 1,
+            ..Default::default()
+        };
+        let (library, _) = library(0);
+        let (_, events) = start(plan, &scratch.0, &library);
+        let mut names = Vec::new();
+        loop {
+            match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                ImportEvent::Arrived(arrivals, _) => names.extend(
+                    arrivals
+                        .iter()
+                        .map(|a| a.path.file_stem().unwrap().to_str().unwrap().to_owned()),
+                ),
+                ImportEvent::Finished { problems, .. } => break assert!(problems.is_empty()),
+                ImportEvent::Progress { .. } | ImportEvent::Arranged(_) => {}
+            }
+        }
+        let expected = match round {
+            0 => vec![1, 2, 3, 4, 5, 6],
+            1 => vec![1, 2, 3, 4, 6, 7],
+            _ => vec![2, 3, 4, 5, 6],
+        };
+        let expected: Vec<_> = expected.iter().map(|n| format!("Lee-{n:04}")).collect();
+        assert_eq!(names, expected);
+    }
 }
 
 #[test]
@@ -957,12 +1015,12 @@ fn it_is_known_what_was_exported_and_what_has_changed_since() {
     brighter(&mut l, photos[1], 1.0);
     for (i, name) in ["One.jpg", "two.jpg", "three.jpg"].into_iter().enumerate() {
         let look = l.photo(photos[i]).unwrap().look;
-        l.note_made(&Path::new("/out").join(name), photos[i], look, ("{name}", "JPEG"));
+        l.note_made(&Path::new("/out").join(name), photos[i], look, ("{name}", "JPEG", ""));
     }
     brighter(&mut l, photos[1], 2.0);
     // This file took the place of the first one.
     let look = l.photo(photos[3]).unwrap().look;
-    l.note_made(Path::new("/out/one.jpg"), photos[3], look, ("{name}", "JPEG"));
+    l.note_made(Path::new("/out/one.jpg"), photos[3], look, ("{name}", "JPEG", ""));
     let opened = open(&scratch.0);
     opened.catalog.write(std::mem::take(&mut l.writes));
     drop(opened);
@@ -992,7 +1050,7 @@ fn a_photo_is_up_to_date_once_all_of_its_files_are() {
     let (full, web) = (scratch.file("Full/one.jpg", b"1"), scratch.file("Web/one.jpg", b"1"));
     let export = |l: &mut Library, path: &Path, kind: &str| {
         let look = l.photo(id).unwrap().look;
-        l.note_made(path, id, look, ("{name}", kind));
+        l.note_made(path, id, look, ("{name}", kind, "how"));
     };
     let brighter = |l: &mut Library, exposure: f32| {
         let settings = Settings { exposure, ..Settings::default() };
@@ -1027,11 +1085,151 @@ fn a_photo_is_up_to_date_once_all_of_its_files_are() {
     std::fs::remove_file(&full).unwrap();
     l.look_for_old_files(&[id]);
     assert_eq!((state(&l), old(&l)), (ExportState::Done, vec![]));
-    // Its folder may only be out of reach.
-    let mut far = open(&scratch.0).library;
+    // That is known the next time, also if the whole folder went.
+    let mut opened = open(&scratch.0);
     std::fs::remove_dir_all(full.parent().unwrap()).unwrap();
-    far.look_for_old_files(&[id]);
-    assert_eq!(state(&far), ExportState::Outdated);
+    opened.library.look_for_old_files(&[id]);
+    opened.catalog.write(std::mem::take(&mut opened.library.writes));
+    drop(opened);
+    let mut l = open(&scratch.0).library;
+    assert_eq!(state(&l), ExportState::Done);
+    // Somebody may have got it before, so it still says what has changed.
+    std::fs::remove_file(&web).unwrap();
+    brighter(&mut l, 2.0);
+    l.look_for_old_files(&[id]);
+    assert_eq!((state(&l), old(&l)), (ExportState::Outdated, vec![]));
+    // It was only moved for a while.
+    scratch.file("Full/one.jpg", b"1");
+    l.look_for_old_files(&[id]);
+    assert_eq!(old(&l), [full]);
+}
+
+#[test]
+fn a_folder_of_exports_can_be_finished() {
+    let scratch = Scratch::new("finished");
+    let (mut l, photos) = library(3);
+    let (proofs, finals) = (scratch.0.join("Proofs"), scratch.0.join("Finals"));
+    let export = |l: &mut Library, folder: &Path, photos: &[PhotoId]| {
+        for id in photos {
+            let look = l.photo(*id).unwrap().look;
+            l.note_made(&folder.join(format!("{}.jpg", id.0)), *id, look, ("{name}", "JPEG", ""));
+        }
+    };
+    let edit = |l: &mut Library, photos: &[PhotoId], exposure: f32| {
+        for id in photos {
+            let settings = Settings { exposure, ..Settings::default() };
+            let look = look_of(&settings, false);
+            l.save_edit(*id, look, Edit { settings, ..Edit::default() }, Default::default());
+        }
+    };
+    let changed = |l: &Library| {
+        let is_old =
+            |id: &&PhotoId| l.export_state(l.photo(**id).unwrap()) == ExportState::Outdated;
+        photos.iter().filter(is_old).count()
+    };
+    export(&mut l, &proofs, &photos);
+    edit(&mut l, &photos, 1.0);
+    export(&mut l, &finals, &photos);
+    edit(&mut l, &photos[..1], 2.0);
+    assert_eq!(changed(&l), 3, "all proofs are old");
+    let old = |l: &Library| -> Vec<(Box<str>, Upkeep)> {
+        let old = photos.iter().flat_map(|id| l.old_files(l.photo(*id).unwrap()));
+        let old = old.filter(|made| made.folder() == proofs);
+        old.map(|made| (made.path.clone(), Upkeep::Finished)).collect()
+    };
+    let files = old(&l);
+    let step = l.step("Leave them", |l| _ = l.set_upkeep(&files)).unwrap();
+    assert_eq!((files.len(), changed(&l)), (3, 1));
+    let step = l.swap(step);
+    assert_eq!(changed(&l), 3);
+    l.swap(step);
+    assert_eq!(changed(&l), 1);
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    assert_eq!(changed(&open(&scratch.0).library), 1);
+    // What is made there from now on counts again.
+    export(&mut l, &finals, &photos[..1]);
+    export(&mut l, &proofs, &photos[1..2]);
+    assert_eq!(changed(&l), 0);
+    edit(&mut l, &photos[1..2], 3.0);
+    assert_eq!(changed(&l), 1);
+}
+
+#[test]
+fn a_catalog_with_the_third_layout_is_brought_up_to_date() {
+    let scratch = Scratch::new("third");
+    let (mut l, photos) = library(2);
+    l.note_made(Path::new("/out/one.jpg"), photos[0], 7, ("{name}", "JPEG", "{\"quality\": 90}"));
+    let made = l.made_as(Path::new("/out/one.jpg")).unwrap().clone();
+    assert_eq!(l.how_made(&made), Some("{\"quality\": 90}"));
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    let again = open(&scratch.0).library;
+    assert_eq!(again.made_as(Path::new("/out/one.jpg")), Some(&made));
+    assert_eq!(again.how_made(&made), Some("{\"quality\": 90}"));
+    // As it was before exported files had to keep up.
+    let connection = rusqlite::Connection::open(scratch.0.join(CATALOG)).unwrap();
+    let columns = ["upkeep", "options", "size", "modified", "beside_size", "beside_modified"];
+    let drops = columns.map(|c| format!("ALTER TABLE exported DROP COLUMN {c};")).concat();
+    connection.execute_batch(&format!("{drops}PRAGMA user_version = 3;")).unwrap();
+    drop(connection);
+    let old = open(&scratch.0).library;
+    let there = old.made_as(Path::new("/out/one.jpg")).unwrap();
+    assert_eq!((there.look, there.upkeep, there.options), (7, Upkeep::Wanted, 0));
+    assert_eq!(old.how_made(there), None);
+}
+
+#[test]
+fn an_exported_file_is_only_replaced_if_nobody_else_has_changed_it() {
+    let scratch = Scratch::new("replace");
+    let (mut l, photos) = library(1);
+    let (file, notes) = (scratch.0.join("one.cr3"), scratch.0.join("one.xmp"));
+    let write = |path: &Path, text: &str| std::fs::write(path, text).unwrap();
+    let mut export = |with_notes: bool| {
+        write(&file, "raw");
+        l.note_made(&file, photos[0], 7, ("{name}", "Original", "how"));
+        if with_notes {
+            write(&notes, "edit");
+            l.note_stamp(&file, Stamp::of(&file, Some(&notes)));
+        }
+        let opened = open(&scratch.0);
+        opened.catalog.write(std::mem::take(&mut l.writes));
+        drop(opened);
+        open(&scratch.0).library.made_as(&file).unwrap().stamp
+    };
+    let photo = Path::new("/photos/one.cr3");
+    let is_changed = |made: Stamp| made.is_changed(&file, photo);
+    let may_replace = |made: Stamp, place: &Path| made.may_replace(&file, place, photo);
+    // The notes next to it were there before, so they are not ours.
+    write(&notes, "somebody's");
+    let made = export(false);
+    assert!(!is_changed(made) && may_replace(made, &file) && !may_replace(made, &notes));
+    let made = export(true);
+    assert!(!is_changed(made) && may_replace(made, &file) && may_replace(made, &notes));
+    assert!(!may_replace(made, &scratch.0.join("two.cr3")));
+    // Neither goes without the other.
+    write(&notes, "changed in another app");
+    assert!(is_changed(made) && !may_replace(made, &file) && !may_replace(made, &notes));
+    // They are those of the photo itself if it is there too, and nothing is wrong with that.
+    let photo = scratch.0.join("one.nef");
+    assert!(!made.is_changed(&file, &photo) && made.may_replace(&file, &file, &photo));
+    assert!(!made.may_replace(&file, &notes, &photo));
+    let made = export(true);
+    write(&file, "retouched");
+    assert!(is_changed(made) && !may_replace(made, &file));
+    std::fs::remove_file(&file).unwrap();
+    assert!(!is_changed(made), "it is gone");
+}
+
+#[test]
+fn a_drive_that_is_away_is_told_from_a_folder_that_is_gone() {
+    use crate::library::drive_is_there;
+    for away in ["/Volumes/No such drive/a.jpg", "/media/me/none/a.jpg", "/mnt/none/a/b.jpg"] {
+        assert!(cfg!(windows) || !drive_is_there(Path::new(away)), "{away}");
+    }
+    assert!(drive_is_there(&std::env::temp_dir().join("no such folder/a.jpg")));
 }
 
 #[test]

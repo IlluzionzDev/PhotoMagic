@@ -121,7 +121,7 @@ Rest the pointer on a preset to see it on your photo, and click it to use it. Th
 
 {Export} makes finished files of the selected photos. “Use several” lets you tick more than one preset, to make several kinds at once. Exports run in the background, so you can go on editing. If you stop one, “Export the rest” makes the files that are missing.
 
-- “Changed since export” brings files up to date: it takes only the photos that you edited after they were exported.
+- “Changed since export” brings files up to date. It lists the folders with files whose photos you have edited since. Ticked ones are made again at the same place, with the same names and settings. A file that you changed in another app is kept, and the new one gets a number. If the original photo is not there, its file stays as it is. “Leave as they are” is for files that are finished, such as proofs.
 - {ExportAgain} exports with the last settings.
 - {SoftProof} shows how a photo will look in print or in a smaller range of colours.
 - {EditIn} hands the photo to another app, and puts the result next to it.

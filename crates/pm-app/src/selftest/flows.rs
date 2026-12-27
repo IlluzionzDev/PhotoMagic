@@ -74,6 +74,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     alongside(app)?;
     flow(app, folder)?;
     the_rest(app, folder)?;
+    up_to_date(app, folder)?;
     noise(app, folder)
 }
 
@@ -153,8 +154,13 @@ fn pausing(app: &mut App) -> Result<()> {
         }
         Ok(())
     };
-    rest(app, 1500)?;
-    let held = edited(app);
+    let mut held = 0;
+    for _ in 0..8 {
+        rest(app, 1500)?;
+        if std::mem::replace(&mut held, edited(app)) == edited(app) {
+            break;
+        }
+    }
     rest(app, 1000)?;
     ensure!(edited(app) == held && held < 50, "it went on while paused: {held}");
     let about = going(app).context("it is gone from the list")?.about;
@@ -354,6 +360,176 @@ fn the_rest(app: &mut App, folder: &Path) -> Result<()> {
     let again = jobs(app).iter().any(|j| j.offer == "Export the rest");
     ensure!(!again, "the rest would be exported twice");
     println!("the rest of an export: {made} files at first, then the other {}", 12 - made);
+    Ok(())
+}
+
+/// Files whose photos were edited since are made again, and nothing else is.
+fn up_to_date(app: &mut App, folder: &Path) -> Result<()> {
+    let out = folder.join("the-rest");
+    let when = |app: &App, at: usize| -> Result<std::time::SystemTime> {
+        let model = app.model.borrow();
+        let made = model.library.files_made(model.photos[at]).next().context("no file is known")?;
+        Ok(std::fs::metadata(&*made.path)?.modified()?)
+    };
+    let before = [when(app, 40)?, when(app, 43)?];
+    select(app, 40..43)?;
+    command(app, Command::BlackAndWhite)?;
+    finish(app, "black and white")?;
+    let retouch = |app: &App, at: usize| -> Result<std::path::PathBuf> {
+        let model = app.model.borrow();
+        let made = model.library.files_made(model.photos[at]).next().context("no file is known")?;
+        std::fs::write(&*made.path, "retouched")?;
+        Ok(std::path::PathBuf::from(&*made.path))
+    };
+    // One of them is retouched somewhere else.
+    let early = retouch(app, 41)?;
+    // The form is about something else, which must not matter.
+    app.model.borrow_mut().export = pm_export::ExportOptions::default();
+    command(app, Command::Export)?;
+    {
+        let mut model = app.model.borrow_mut();
+        model.export_scope = crate::model::ExportScope::ChangedSince;
+        // What was made of other photos before is another matter.
+        model.old_files.iter_mut().for_each(|old| old.on = old.folder == out);
+        ensure!(model.export_button() == "Update 3 files", "“{}”", model.export_button());
+    }
+    // Another one is retouched while the work has stopped, and nobody is asked again.
+    app.pause_exports();
+    app.ui.global::<ui::Exporting>().invoke_export();
+    app.act()?;
+    settle(app)?;
+    app.model.borrow_mut().actions.push(crate::model::Action::StopActivity);
+    app.act()?;
+    wait_until(app, "stopping", |app| !app.is_exporting())?;
+    settle(app)?;
+    let button = app.ui.get_status_button();
+    ensure!(button == "Export the rest", "the button is “{button}”");
+    let late = retouch(app, 42)?;
+    app.model.borrow_mut().actions.push(crate::model::Action::TakeOffer);
+    app.act()?;
+    app.act()?;
+    wait_until(app, "bringing files up to date", |app| !app.is_exporting())?;
+    let status = app.ui.get_status();
+    let wanted = "3 photos exported, 2 got a number to keep what was there";
+    ensure!(status == wanted, "the message is “{status}”");
+    for file in [&early, &late] {
+        ensure!(std::fs::read(file)? == b"retouched", "{} was replaced", file.display());
+    }
+    ensure!(walk(&out).len() == 14, "there are {} files", walk(&out).len());
+    ensure!(when(app, 40)? > before[0], "the old file is still there");
+    ensure!(when(app, 43)? == before[1], "a file was made again for nothing");
+    let picture = {
+        let model = app.model.borrow();
+        let made = model.library.files_made(model.photos[40]).next().context("no file is known")?;
+        image::open(&*made.path)?.to_rgb8()
+    };
+    ensure!(picture.width().max(picture.height()) == 1200, "it has another size now");
+    let coloured = picture.pixels().filter(|p| p.0.iter().any(|v| v.abs_diff(p.0[0]) > 6)).count();
+    ensure!(coloured * 100 < picture.pixels().len(), "it shows the photo as it was");
+    command(app, Command::Export)?;
+    let is_old = app.model.borrow().old_files.iter().any(|old| old.folder == out);
+    ensure!(!is_old, "something is still out of date");
+    key(app, Key::Escape);
+    settle(app)?;
+    println!("up to date: 1 file replaced, 2 kept next to the new ones");
+    twice(app, &out)
+}
+
+/// Files that are already on their way are not made twice, and one whose photo changes in
+/// the meantime takes the place of the first one.
+fn twice(app: &mut App, out: &Path) -> Result<()> {
+    select(app, 46..48)?;
+    command(app, Command::BlackAndWhite)?;
+    finish(app, "black and white")?;
+    let update = |app: &mut App, wanted: &str| -> Result<()> {
+        command(app, Command::Export)?;
+        {
+            let mut model = app.model.borrow_mut();
+            model.export_scope = crate::model::ExportScope::ChangedSince;
+            model.old_files.iter_mut().for_each(|old| old.on = old.folder == out);
+            ensure!(model.export_button() == wanted, "“{}”", model.export_button());
+        }
+        app.ui.global::<ui::Exporting>().invoke_export();
+        app.act()?;
+        settle(app)
+    };
+    let before = walk(out).len();
+    app.pause_exports();
+    update(app, "Update 2 files")?;
+    select(app, 46..47)?;
+    app.model.borrow_mut().edit("Exposure", "", |s| s.exposure += 1.0);
+    app.act()?;
+    settle(app)?;
+    update(app, "Update 1 file")?;
+    app.pause_exports();
+    wait_until(app, "both updates", |app| !app.is_exporting())?;
+    ensure!(walk(out).len() == before, "there are {} files, not {before}", walk(out).len());
+    command(app, Command::Export)?;
+    let is_old = app.model.borrow().old_files.iter().any(|old| old.folder == out);
+    ensure!(!is_old, "something is still out of date");
+    key(app, Key::Escape);
+    settle(app)?;
+    println!("up to date: twice at once, and nothing was made in vain");
+    two_folders(app, out)
+}
+
+/// Files in two folders are brought up to date, with a stop before the first of them. All
+/// of them are remembered, also if it is stopped once more.
+fn two_folders(app: &mut App, out: &Path) -> Result<()> {
+    let other = out.with_file_name("the-rest-small");
+    let _ = std::fs::remove_dir_all(&other);
+    app.model.borrow_mut().export = pm_export::ExportOptions {
+        folder: Some(other.clone()),
+        size: pm_export::Size::LongEdge(400),
+        ..Default::default()
+    };
+    select(app, 46..48)?;
+    command(app, Command::ExportAgain)?;
+    wait_until(app, "small files", |app| !app.is_exporting())?;
+    let before = (walk(out).len(), walk(&other).len());
+    ensure!(before.1 == 2, "there are {} small files", before.1);
+    for at in 46..48 {
+        select(app, at..at + 1)?;
+        app.model.borrow_mut().edit("Exposure", "", |s| s.exposure -= 0.5);
+        app.act()?;
+    }
+    settle(app)?;
+    let are_ours = |old: &crate::model::OldFiles| old.folder == out || old.folder == other;
+    command(app, Command::Export)?;
+    {
+        let mut model = app.model.borrow_mut();
+        model.export_scope = crate::model::ExportScope::ChangedSince;
+        model.old_files.iter_mut().for_each(|old| old.on = are_ours(old));
+        ensure!(model.export_button() == "Update 4 files", "“{}”", model.export_button());
+    }
+    app.pause_exports();
+    app.ui.global::<ui::Exporting>().invoke_export();
+    for time in ["first", "second"] {
+        app.act()?;
+        settle(app)?;
+        let left = app.left_over().iter().map(crate::model::Again::count).sum::<usize>();
+        ensure!(left == 4, "{left} of 4 files would be left at the {time} stop");
+        app.model.borrow_mut().actions.push(crate::model::Action::StopActivity);
+        app.act()?;
+        wait_until(app, "stopping", |app| !app.is_exporting())?;
+        settle(app)?;
+        let button = app.ui.get_status_button();
+        ensure!(button == "Export the rest", "the button is “{button}”");
+        app.pause_exports();
+        app.model.borrow_mut().actions.push(crate::model::Action::TakeOffer);
+        app.act()?;
+    }
+    app.pause_exports();
+    app.act()?;
+    wait_until(app, "both folders", |app| !app.is_exporting())?;
+    let after = (walk(out).len(), walk(&other).len());
+    ensure!(after == before, "there are {after:?} files, not {before:?}");
+    command(app, Command::Export)?;
+    let is_old = app.model.borrow().old_files.iter().any(are_ours);
+    ensure!(!is_old, "something is still out of date");
+    key(app, Key::Escape);
+    settle(app)?;
+    println!("up to date: 4 files in 2 folders, stopped twice");
     Ok(())
 }
 

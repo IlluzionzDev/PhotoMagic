@@ -311,12 +311,17 @@ impl Model {
                 _ => (None, false),
             };
         });
-        // If nothing is found at all, it says so in place of the photos.
+        self.mention_unseen();
+    }
+
+    /// Says so if a filter for flaws leaves out photos only because nobody has looked at them
+    /// yet. If nothing is found at all, that is written in place of the photos.
+    pub(super) fn mention_unseen(&mut self) {
         let unseen = self.not_looked_at().len();
         if unseen > 0 && !self.photos.is_empty() {
             let text = match unseen {
-                1 => "One photo here has not been looked at yet".into(),
-                n => format!("{n} photos here have not been looked at yet"),
+                1 => "One photo here has not been analysed yet".into(),
+                n => format!("{n} photos here have not been analysed yet"),
             };
             self.actions.push(Action::Say { text, offer: Some(super::Offer::CullUnseen) });
         }

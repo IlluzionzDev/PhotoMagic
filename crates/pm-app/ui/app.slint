@@ -13,7 +13,7 @@ import {
 import {
     ActivityPanel, Flow, JobRow, SelectionBar, StepForm, StepKind, WorkflowRow,
 } from "workflow.slint";
-import { Exporting, ExportForm, ExportKind, ExportPresetRow } from "export.slint";
+import { Exporting, ExportForm, ExportKind, ExportPresetRow, OldFilesRow } from "export.slint";
 import { RootRow, TakingOver } from "lightroom.slint";
 import { Merging } from "merge.slint";
 import { AiModels, AiRow } from "models.slint";
@@ -26,7 +26,7 @@ import { Dialog, DialogLayer, Dialogs, GroupRow, ItemRow, RuleRow, ShortcutRow }
 
 export {
     Adjust, AiModels, AiRow, Browse, Column, Commands, Culling, Details, Dialog, Dialogs, Exporting, ExportForm,
-    ExportKind, ExportPresetRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
+    ExportKind, ExportPresetRow, OldFilesRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
     Keys, MenuLine, Merging, Proofing, Knob, MaskRow, PartRow, PopupMenu, PresetRow, QuickRow, Retouch, RowKind, Rows, RuleRow, RootRow, SectionRow,
     ShortcutRow, SliderRow, SourceRow, Sources, StepForm, StepKind, StepRow, Swatch, Tag, TakingOver, Theme, Tip, ValueRow,
     WorkflowRow,
@@ -234,7 +234,7 @@ component EmptyState inherits VerticalLayout {
             clicked => { Importing.choose-folder(0, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
         if Stage.empty == 3 && Filters.unseen > 0: TextButton {
-            text: "Look at them…";
+            text: "Analyse…";
             primary: true;
             clicked => { Filters.cull-unseen(); }
         }

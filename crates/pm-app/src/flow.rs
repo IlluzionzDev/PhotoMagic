@@ -74,7 +74,7 @@ pub fn offer_text(offer: &Offer) -> &'static str {
         Offer::FindFolder(_) => "Find it…",
         Offer::GetModel => "Download…",
         Offer::Culling => "Suggestions…",
-        Offer::CullUnseen => "Look at them…",
+        Offer::CullUnseen => "Analyse…",
         Offer::Report(..) => "Details…",
         Offer::ShowProblem(_) => "Show report…",
         Offer::OpenPage(_) => "Show it…",

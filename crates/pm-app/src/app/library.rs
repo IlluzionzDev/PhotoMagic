@@ -726,6 +726,16 @@ impl App {
         None
     }
 
+    /// XMP files that had to wait for a drive are written once it is back.
+    pub(super) fn folders_checked(&mut self, missing: Vec<PathBuf>) {
+        let mut model = self.model.borrow_mut();
+        let is_back = model.missing_folders.iter().any(|folder| !missing.contains(folder));
+        if is_back && !self.unwritten.is_empty() {
+            self.sidecars_due = Some(Instant::now() + QUIET);
+        }
+        model.folders_checked(missing);
+    }
+
     /// Remembers which sidecars are still to be written, for the next time.
     pub(super) fn keep_unwritten(&mut self) {
         let left: Vec<String> = self.unwritten.iter().map(|id| id.0.to_string()).collect();

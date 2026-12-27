@@ -362,15 +362,17 @@ struct Numbers {
     /// What was there at the start, for each folder and what is around the number.
     known: HashMap<Around, Numbered>,
     aside: SetAside,
+    /// The numbers below this are for this import only, in whatever folder.
+    until: HashMap<Around, usize>,
 }
 
 struct Numbered {
     /// The first number that nothing has.
     free: usize,
-    /// The numbers below this are for this import only.
-    until: usize,
+    /// Those of files that are there.
+    taken: HashSet<usize>,
     /// The names of files that have one, by their size.
-    names: HashMap<u64, Vec<String>>,
+    names: HashMap<u64, Vec<(String, usize)>>,
 }
 
 impl Numbered {
@@ -382,15 +384,18 @@ impl Numbered {
             digits.parse::<usize>().ok().filter(|_| is_number)
         };
         let mut last = library.iter().filter_map(|path| number(path)).max().unwrap_or(0);
-        let mut names: HashMap<u64, Vec<String>> = HashMap::new();
+        let mut names: HashMap<u64, Vec<(String, usize)>> = HashMap::new();
+        let mut taken = HashSet::new();
         for file in fs::read_dir(folder).into_iter().flatten().flatten() {
             let (Some(number), Ok(about)) = (number(&file.path()), file.metadata()) else {
                 continue;
             };
             last = last.max(number);
-            names.entry(about.len()).or_default().extend(file.file_name().into_string());
+            taken.insert(number);
+            let name = file.file_name().into_string().map(|name| (name, number));
+            names.entry(about.len()).or_default().extend(name);
         }
-        Self { free: last + 1, until: 0, names }
+        Self { free: last + 1, taken, names }
     }
 }
 
@@ -677,17 +682,25 @@ impl Work {
                 Numbered::new(folder, (before, after), &self.known.paths)
             });
             // Left over from an import that was cut short.
-            let same = |name: &&String| {
+            let same = |(name, _): &&(String, usize)| {
                 ContentId::of(&folder.join(name)).is_ok_and(|id| id == facts.content)
             };
-            if let Some(name) = known.names.get(&facts.size).and_then(|n| n.iter().find(same)) {
+            let left_over = known.names.get(&facts.size).and_then(|n| n.iter().find(same));
+            if let Some((name, number)) = left_over {
+                self.numbers.next = self.numbers.next.max(number + 1);
                 return name.clone();
             }
-            number = number.max(self.numbers.next).max(known.free);
-            if number >= known.until {
+            number = number.max(self.numbers.next);
+            // Another card of the job may have filled this folder. That says nothing about
+            // the numbers that this one has already.
+            let until = self.numbers.until.entry(around.clone()).or_default();
+            while number < *until && known.taken.contains(&number) {
+                number += 1;
+            }
+            if number >= *until {
                 // As many as there are photos left, so that those of one card stay together.
-                number = self.numbers.aside.take(around, number, left);
-                known.until = number + left;
+                number = self.numbers.aside.take(around, number.max(known.free), left);
+                *until = number + left;
             }
             self.numbers.next = number + 1;
         }

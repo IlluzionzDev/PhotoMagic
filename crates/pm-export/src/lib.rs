@@ -15,5 +15,5 @@ pub use options::{
     Metadata, Sharpen, Size, Strength, Watermark, first_presets,
 };
 pub use picture::output_of;
-pub use queue::{Complete, Exporter, Job, Outcome, Output};
+pub use queue::{Check, Complete, Exporter, Job, Outcome, Output};
 pub use write::{Made, Sidecar, draw, encode, wanted_path};

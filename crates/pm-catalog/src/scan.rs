@@ -147,6 +147,11 @@ pub fn size_and_time(path: &Path) -> std::io::Result<(u64, i64)> {
     Ok((about.len(), modified))
 }
 
+/// Whether two paths lead to the same place.
+pub fn is_same_file(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
 /// Everything the catalog keeps about a file.
 pub fn facts_of(path: &Path) -> Result<Facts> {
     let (size, modified) =

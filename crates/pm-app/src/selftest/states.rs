@@ -5,9 +5,9 @@ use pm_catalog::Label;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 
-use super::looks::{both, choose, dialog, look};
+use super::looks::{both, choose, dialog, look, survey};
 use super::*;
-use crate::model::{Held, Offer, Report};
+use crate::model::{ExportScope, Held, Model, Offer, Report};
 
 /// Gives the window another size, as if somebody had dragged its corner.
 fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
@@ -20,6 +20,60 @@ fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
 fn point_at(app: &mut App, x: f32, y: f32) {
     app.ui.global::<ui::Tip>().set_held(false);
     app.ui_window.send(UiEvent::PointerMoved { position: at(x, y) });
+}
+
+/// The export form when files in several folders are out of date.
+fn old_files(app: &mut App, folder: &Path) -> Result<()> {
+    let all: Vec<_> = app.model.borrow().photos[..12].to_vec();
+    let logo = pm_export::MarkKind::Image(folder.join("no such logo.png"));
+    let logo = pm_export::Watermark { kind: logo, ..Default::default() };
+    for (name, count) in [("Finals", 5), ("Web", 8), ("Proofs", 12), ("Print", 4)] {
+        let to = folder.join("Smith wedding").join(name);
+        std::fs::create_dir_all(&to)?;
+        let options = pm_export::ExportOptions {
+            folder: Some(to.clone()),
+            watermark: (name == "Print").then(|| logo.clone()),
+            ..Default::default()
+        };
+        let (naming, kind, how) = crate::model::made_with(&options);
+        let mut model = app.model.borrow_mut();
+        for id in &all[..count] {
+            let file = to.join(format!("{}.jpg", id.0));
+            std::fs::write(&file, "")?;
+            // As if each had looked different then.
+            let look = model.look(*id) ^ 1;
+            model.library.note_made(&file, *id, look, (&naming, &kind, &how));
+        }
+    }
+    // One was retouched since, and the original of another is on a drive that is away.
+    let wanted: Vec<_> = {
+        let model = app.model.borrow();
+        all.iter().copied().filter(|id| !model.is_rejected(*id)).take(2).collect()
+    };
+    let retouched = folder.join("Smith wedding/Finals").join(format!("{}.jpg", wanted[0].0));
+    std::fs::write(retouched, "retouched")?;
+    let away = app.model.borrow().library.photo(wanted[1]).map(|p| p.file);
+    app.model.borrow_mut().library.set_missing(away, true);
+    settle(app)?;
+    command(app, Command::Export)?;
+    {
+        let mut model = app.model.borrow_mut();
+        model.library.set_missing(away, false);
+        model.export_scope = ExportScope::ChangedSince;
+        let place = |model: &Model, name: &str| {
+            let at = model.old_files.iter().position(|old| old.folder.ends_with(name));
+            at.with_context(|| format!("nothing is known of “{name}”"))
+        };
+        let (web, proofs) = (place(&model, "Web")?, place(&model, "Proofs")?);
+        model.old_files[web].on = false;
+        model.keep_old_files(proofs);
+        model.dirty = true;
+    }
+    let button = app.model.borrow().export_button();
+    ensure!(button.starts_with("Update "), "the button is “{button}”");
+    look(app, folder, "s18-export-changed")?;
+    key(app, Key::Escape);
+    settle(app)
 }
 
 /// Rests on something until it explains itself.
@@ -200,11 +254,11 @@ fn menus(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(hint(app).is_empty(), "a hint stays although its button is gone");
     both(app)?;
     look(app, folder, "m05-compare")?;
-    command(app, Command::Survey)?;
+    survey(app)?;
     look(app, folder, "m06-survey")?;
     command(app, Command::Library)?;
     choose(app, 1..3)?;
-    command(app, Command::Survey)?;
+    survey(app)?;
     look(app, folder, "m08-survey-of-two")?;
     command(app, Command::Library)?;
     choose(app, 0..8)?;
@@ -282,6 +336,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     // Two of the eight are rejected.
     dialog(app, folder, Command::RemoveNoise, "s16-noise-rejected")?;
     dialog(app, folder, Command::Export, "s17-export-rejected")?;
+    old_files(app, folder)?;
     command(app, Command::Palette)?;
     type_text(app, "zzzz")?;
     look(app, folder, "s07-palette-nothing")?;

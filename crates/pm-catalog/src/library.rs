@@ -3,15 +3,18 @@
 //! to disk collects in `writes`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use pm_edit::HistoryRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
+use crate::ids::{
+    CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId, fingerprint,
+};
 use crate::rules::Rules;
-use crate::{Edit, is_finished, look_of, time};
+use crate::scan::{is_same_file, size_and_time};
+use crate::{Edit, is_finished, look_of, sidecar_of, time};
 
 /// Always there, for gathering photos quickly.
 pub const QUICK: CollectionId = CollectionId(1);
@@ -220,6 +223,87 @@ pub struct Exported {
     /// What was made of it, such as a JPEG of some size, in words.
     pub kind: Arc<str>,
     pub at: i64,
+    pub upkeep: Upkeep,
+    /// Stands for everything that it takes to make it again, see `how_made`. 0 if that is
+    /// not known.
+    pub(crate) options: u64,
+    pub stamp: Stamp,
+}
+
+impl Exported {
+    pub fn folder(&self) -> &Path {
+        Path::new(&*self.path).parent().unwrap_or(Path::new(""))
+    }
+
+    /// See [`Stamp::is_changed`].
+    pub fn is_changed(&self, source: &Path) -> bool {
+        self.stamp.is_changed(Path::new(&*self.path), source)
+    }
+}
+
+/// By what to tell whether something else has changed an exported file since it was made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    /// Its size and time once it was made.
+    pub(crate) file: (u64, i64),
+    /// The same for the edit that was written next to it, or nothing.
+    pub(crate) beside: (u64, i64),
+}
+
+impl Stamp {
+    pub fn of(file: &Path, beside: Option<&Path>) -> Self {
+        let of = |path: &Path| size_and_time(path).unwrap_or_default();
+        Self { file: of(file), beside: beside.map(of).unwrap_or_default() }
+    }
+
+    /// Whether something else has changed the file, or the edit next to it. If that is also
+    /// the one next to `source`, the photo itself, it changes all the time and says nothing.
+    pub fn is_changed(self, file: &Path, source: &Path) -> bool {
+        let beside = sidecar_of(file);
+        is_other(file, self.file)
+            || self.beside != (0, 0)
+                && is_other(&beside, self.beside)
+                && !is_same_file(&beside, &sidecar_of(source))
+    }
+
+    /// Whether nobody loses anything if what is at `place` is replaced: the file, or the
+    /// edit next to it.
+    pub fn may_replace(self, file: &Path, place: &Path, source: &Path) -> bool {
+        if *place == *sidecar_of(file) {
+            return !is_other(place, self.beside);
+        }
+        place == file && !self.is_changed(file, source)
+    }
+}
+
+/// Whether a file is there, but not the one that had this size and time.
+fn is_other(path: &Path, stamp: (u64, i64)) -> bool {
+    size_and_time(path).is_ok_and(|now| now != stamp)
+}
+
+/// Whether a file that was exported has to be made again when its photo changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upkeep {
+    #[default]
+    Wanted,
+    /// It was deleted or moved away.
+    Gone,
+    /// It stays as it is, as somebody has said.
+    Finished,
+}
+
+impl Upkeep {
+    pub(crate) fn number(self) -> i64 {
+        self as i64
+    }
+
+    pub(crate) fn from_number(number: i64) -> Self {
+        match number {
+            1 => Self::Gone,
+            2 => Self::Finished,
+            _ => Self::Wanted,
+        }
+    }
 }
 
 /// Whether a photo was exported, as far as that is known.
@@ -330,6 +414,8 @@ enum Row {
     Collection(CollectionId, Option<Box<Collection>>),
     Keyword(KeywordId, Option<Box<Keyword>>),
     Stack(StackId, bool),
+    /// How it was for an exported file.
+    Upkeep(Box<str>, Upkeep),
 }
 
 impl Step {
@@ -389,8 +475,6 @@ pub struct Library {
     exported_from: HashMap<PhotoId, Vec<Box<str>>>,
     /// How each photo looks in the files that were made from it, see `see_exports`.
     exported_looks: HashMap<PhotoId, Vec<u64>>,
-    /// Exported files that are not there any more, as far as anyone has looked.
-    gone: HashSet<Box<str>>,
     last_id: i64,
 
     recording: Option<Vec<Row>>,
@@ -537,6 +621,29 @@ pub(crate) fn state_after(looks: Option<&Vec<u64>>, look: u64) -> ExportState {
     }
 }
 
+/// Whether a file was deleted or moved away. A drive that is not connected may be back later.
+fn is_gone(path: &Path) -> bool {
+    path.try_exists().is_ok_and(|there| !there) && drive_is_there(path)
+}
+
+/// Whether the drive is connected that a path leads to, as far as the path says which.
+pub fn drive_is_there(path: &Path) -> bool {
+    let parts: Vec<Component<'_>> = path.components().collect();
+    let part = |at: usize| parts.get(at).and_then(|p| p.as_os_str().to_str()).unwrap_or_default();
+    // How much of the path is where the drive is.
+    let drive = match (part(1), part(2)) {
+        _ if matches!(parts.first(), Some(Component::Prefix(_))) => 2,
+        ("Volumes" | "mnt", _) => 3,
+        ("media", _) => 4,
+        ("run", "media") => 5,
+        _ => return true,
+    };
+    let drive: PathBuf = parts.iter().take(drive).collect();
+    // The folder for it can stay behind when it is taken away.
+    let is_empty = || std::fs::read_dir(&drive).is_ok_and(|mut inside| inside.next().is_none());
+    drive.is_dir() && !is_empty()
+}
+
 // Files that were exported from here. They are not taken for new photos when they
 // turn up in a folder of the library.
 impl Library {
@@ -556,42 +663,72 @@ impl Library {
         }
     }
 
-    /// Remembers which photo a file was made from, how it looked then, and by which
-    /// pattern and as what the file was made.
-    pub fn note_made(&mut self, path: &Path, photo: PhotoId, look: u64, made: (&str, &str)) {
+    /// Remembers which photo a file was made from and how it looked then. `made` is the
+    /// pattern of its name, what was made of the photo in words, and all it takes to do
+    /// that again.
+    pub fn note_made(&mut self, path: &Path, photo: PhotoId, look: u64, made: (&str, &str, &str)) {
+        let stamp = Stamp::of(path, None);
         let path = path.to_string_lossy().into();
         let (naming, kind) = (self.name(made.0), self.name(made.1));
-        let exported = Exported { path, photo, look, naming, kind, at: time::now() };
+        let options = if made.2.is_empty() { 0 } else { fingerprint(made.2.as_bytes()) };
+        if options != 0 {
+            // The same for thousands of files, so it is only kept once.
+            self.set_setting(&Self::how_key(options), made.2);
+        }
+        let (at, upkeep) = (time::now(), Upkeep::Wanted);
+        let exported = Exported { path, photo, look, naming, kind, at, upkeep, options, stamp };
         self.writes.push(Write::Exported(exported.clone()));
         self.load_exported(exported);
         self.revision += 1;
     }
 
+    /// Remembers by what to recognise such a file, if that was found out when it was made.
+    pub fn note_stamp(&mut self, path: &Path, stamp: Stamp) {
+        let key = path.to_string_lossy().to_lowercase();
+        if let Some(made) = self.exported.get_mut(&*key).filter(|made| made.stamp != stamp) {
+            made.stamp = stamp;
+            self.writes.push(Write::Exported(made.clone()));
+        }
+    }
+
+    fn how_key(options: u64) -> String {
+        format!("export settings: {options:016x}")
+    }
+
+    /// All it takes to make a file again, as it was given to `note_made`.
+    pub fn how_made(&self, made: &Exported) -> Option<&str> {
+        self.setting(&Self::how_key(made.options))
+    }
+
     pub(crate) fn load_exported(&mut self, exported: Exported) {
         let key: Box<str> = exported.path.to_lowercase().into();
-        let (photo, look) = (exported.photo, exported.look);
-        self.gone.remove(&key);
+        let photo = exported.photo;
         let old = self.exported.insert(key.clone(), exported);
         if old.is_none_or(|old| old.photo != photo) {
             self.exported_from.entry(photo).or_default().push(key);
         }
-        self.see_exports(photo, look);
+        self.see_exports(photo);
     }
 
-    /// Sums up how a photo looks in the files that were made from it. `last` counts if none
-    /// of them is there.
-    fn see_exports(&mut self, photo: PhotoId, last: u64) {
-        let looks: Vec<u64> = self.last_files(photo).map(|made| made.look).collect();
-        self.exported_looks.insert(photo, if looks.is_empty() { vec![last] } else { looks });
+    /// Sums up how a photo looks in the files that were made from it.
+    fn see_exports(&mut self, photo: PhotoId) {
+        let mut looks: Vec<u64> =
+            self.last_files(photo, Upkeep::Wanted).map(|made| made.look).collect();
+        if looks.is_empty() {
+            // It may have been sent to somebody before it was deleted, so the last one says
+            // whether they have got the photo as it is now.
+            let gone = self.files_made(photo).filter(|made| made.upkeep == Upkeep::Gone);
+            looks.extend(gone.max_by_key(|made| made.at).map(|made| made.look));
+        }
+        self.exported_looks.insert(photo, looks);
     }
 
     /// The last file of each kind that was made from a photo in each folder.
-    fn last_files(&self, photo: PhotoId) -> impl Iterator<Item = &Exported> {
+    fn last_files(&self, photo: PhotoId, upkeep: Upkeep) -> impl Iterator<Item = &Exported> {
         let mut last: Vec<&Exported> = Vec::new();
-        for made in self.files_made(photo).filter(|m| !self.is_gone(m)) {
-            let folder = Path::new(&*made.path).parent();
+        for made in self.files_made(photo).filter(|made| made.upkeep == upkeep) {
             let is_like_it =
-                |m: &&mut &Exported| m.kind == made.kind && Path::new(&*m.path).parent() == folder;
+                |m: &&mut &Exported| m.kind == made.kind && m.folder() == made.folder();
             match last.iter_mut().find(is_like_it) {
                 Some(other) if other.at <= made.at => *other = made,
                 Some(_) => {}
@@ -601,38 +738,50 @@ impl Library {
         last.into_iter()
     }
 
-    fn is_gone(&self, made: &Exported) -> bool {
-        !self.gone.is_empty() && self.gone.contains(made.path.to_lowercase().as_str())
-    }
-
     /// The files made from a photo that show it as it was before its last changes.
     pub fn old_files(&self, photo: &Photo) -> impl Iterator<Item = &Exported> {
         let look = photo.look;
-        self.last_files(photo.id).filter(move |made| made.look != look)
+        self.last_files(photo.id, Upkeep::Wanted).filter(move |made| made.look != look)
     }
 
-    /// Looks whether old files of these photos are still there. Those that are not do not
-    /// have to be made again.
+    /// The same for files that are gone, if none is left that has to keep up with it.
+    pub fn lost_files(&self, photo: &Photo) -> impl Iterator<Item = &Exported> {
+        let (look, id) = (photo.look, photo.id);
+        let all_gone = self.last_files(id, Upkeep::Wanted).next().is_none();
+        let gone = self.last_files(id, Upkeep::Gone).filter(move |made| made.look != look);
+        gone.filter(move |_| all_gone)
+    }
+
+    /// Looks whether old files of these photos are still there, and whether others are back.
+    /// Those that are gone do not have to be made again.
     pub fn look_for_old_files(&mut self, photos: &[PhotoId]) {
-        let is_gone = |path: &Path| {
-            // A disk that is not connected may be back later.
-            path.parent().is_some_and(Path::is_dir) && !path.exists()
-        };
-        for id in photos {
-            let Some(photo) = self.photos.get(id) else { continue };
+        let mut found = Vec::new();
+        for photo in photos.iter().filter_map(|id| self.photos.get(id)) {
             let gone = self.old_files(photo).filter(|made| is_gone(Path::new(&*made.path)));
-            let gone: Vec<Box<str>> = gone.map(|made| made.path.to_lowercase().into()).collect();
-            if gone.is_empty() {
+            found.extend(gone.map(|made| (made.path.clone(), Upkeep::Gone)));
+            let gone = self.files_made(photo.id).filter(|made| made.upkeep == Upkeep::Gone);
+            let back = gone.filter(|made| Path::new(&*made.path).exists());
+            found.extend(back.map(|made| (made.path.clone(), Upkeep::Wanted)));
+        }
+        self.set_upkeep(&found);
+    }
+
+    /// Says of files whether they have to keep up with their photos. Returns how it was.
+    pub fn set_upkeep(&mut self, files: &[(Box<str>, Upkeep)]) -> Vec<(Box<str>, Upkeep)> {
+        let mut before = Vec::new();
+        for (path, upkeep) in files {
+            let Some(made) = self.exported.get_mut(path.to_lowercase().as_str()) else { continue };
+            if made.upkeep == *upkeep {
                 continue;
             }
-            let last = photo.look;
-            self.gone.extend(gone);
-            // Without any left, what was made last says whether it is up to date.
-            let made = self.files_made(*id).max_by_key(|made| made.at);
-            let last = made.map_or(last, |made| made.look);
-            self.see_exports(*id, last);
-            self.revision += 1;
+            let old = std::mem::replace(&mut made.upkeep, *upkeep);
+            let (made, photo) = (made.clone(), made.photo);
+            self.writes.push(Write::Exported(made));
+            self.see_exports(photo);
+            self.record(|_| Row::Upkeep(path.clone(), old));
+            before.push((path.clone(), old));
         }
+        before
     }
 
     /// The files that were made from a photo, as far as nothing else has taken
@@ -788,6 +937,9 @@ impl Library {
                 Row::Keyword(id, None) if !self.having(id).is_empty() => {}
                 Row::Keyword(id, None) => self.drop_keyword(id),
                 Row::Stack(id, open) => self.open_stack(id, open),
+                Row::Upkeep(path, upkeep) => {
+                    self.set_upkeep(&[(path, upkeep)]);
+                }
             }
         }
         Step { label, rows: self.recording.take().unwrap_or_default() }

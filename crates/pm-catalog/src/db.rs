@@ -12,12 +12,12 @@ use crate::Edit;
 use crate::edit::EditRecord;
 use crate::ids::{CollectionId, ContentId, FileId, FolderId, KeywordId, PhotoId, StackId};
 use crate::library::{
-    Collection, Exported, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo, Words,
-    Write,
+    Collection, Exported, Facts, File, Flag, Keyword, Kind, Label, Library, Looked, Photo, Stamp,
+    Upkeep, Words, Write,
 };
 
 /// The layout below. Raise it, and add a step to `upgrade`, whenever it changes.
-const LAYOUT: i64 = 3;
+const LAYOUT: i64 = 4;
 
 const TABLES: &str = "
 CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL) STRICT;
@@ -76,9 +76,20 @@ CREATE TABLE exported(
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// New in the fourth layout: whether exported files keep up with their photos, how to make
+/// them again, and by what to tell if something else has changed them.
+const KEPT_UP: &str = "
+ALTER TABLE exported ADD COLUMN upkeep INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE exported ADD COLUMN options INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE exported ADD COLUMN size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE exported ADD COLUMN modified INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE exported ADD COLUMN beside_size INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE exported ADD COLUMN beside_modified INTEGER NOT NULL DEFAULT 0;
+";
+
 /// Brings an older catalog up to date, or leaves it as it was if that fails.
 fn upgrade(connection: &Connection, from: i64) -> Result<()> {
-    let steps = [TABLES, LOOKED, MADE];
+    let steps = [TABLES, LOOKED, MADE, KEPT_UP];
     let steps = steps[from as usize..].concat();
     connection
         .execute_batch(&format!("BEGIN;{steps}PRAGMA user_version = {LAYOUT};COMMIT;"))
@@ -253,17 +264,25 @@ pub fn load(connection: &Connection) -> Result<Library> {
     })?;
     each(
         connection,
-        "SELECT path, photo, look, naming, kind, at FROM exported ORDER BY at",
+        "SELECT path, photo, look, naming, kind, at, upkeep, options, size, modified,
+                beside_size, beside_modified
+         FROM exported ORDER BY at",
         |r| {
-            let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
-            let (naming, kind) = (l.name(text(3)?), l.name(text(4)?));
+            let naming = l.name(r.get_ref(3)?.as_str()?);
+            let kind = l.name(r.get_ref(4)?.as_str()?);
             l.load_exported(Exported {
-                path: text(0)?.into(),
+                path: r.get(0)?,
                 photo: PhotoId(r.get(1)?),
                 look: r.get::<_, i64>(2)? as u64,
                 naming,
                 kind,
                 at: r.get(5)?,
+                upkeep: Upkeep::from_number(r.get(6)?),
+                options: r.get::<_, i64>(7)? as u64,
+                stamp: Stamp {
+                    file: (r.get::<_, i64>(8)? as u64, r.get(9)?),
+                    beside: (r.get::<_, i64>(10)? as u64, r.get(11)?),
+                },
             });
             Ok(())
         },
@@ -414,8 +433,23 @@ fn write_one(c: &Connection, write: &Write) -> Result<()> {
             params![id.0, content.0, l.version, l.sharp, l.faces, l.closed, l.look],
         ),
         Write::Exported(e) => run(
-            "REPLACE INTO exported VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![e.path, e.photo.0, e.look as i64, e.naming, e.kind, e.at],
+            "REPLACE INTO exported(path, photo, look, naming, kind, at, upkeep, options, size,
+                 modified, beside_size, beside_modified)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                e.path,
+                e.photo.0,
+                e.look as i64,
+                e.naming,
+                e.kind,
+                e.at,
+                e.upkeep.number(),
+                e.options as i64,
+                e.stamp.file.0 as i64,
+                e.stamp.file.1,
+                e.stamp.beside.0 as i64,
+                e.stamp.beside.1,
+            ],
         ),
         Write::Setting(key, value) => {
             run("REPLACE INTO settings VALUES(?1, ?2)", params![key, value])

@@ -121,6 +121,7 @@ component Histogram inherits Rectangle {
         height: 16px;
         border-radius: Theme.small-corner;
         background: on ? Theme.strong : clip-touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.quick; }
         accessible-role: button;
         accessible-label: highlights ? "Mark clipped highlights" : "Mark clipped shadows";
         // A small triangle in the corner where that light is.
@@ -573,7 +574,7 @@ export component RightPanel inherits Rectangle {
                 overflow: elide;
             }
             CommandButton { text: "Copy…"; compact: true; filled: true; enabled: root.usable; command: "CopySettings"; }
-            CommandButton { text: "Sync…"; compact: true; filled: true; enabled: root.usable; command: "Sync"; }
+            CommandButton { text: "Sync…"; compact: true; filled: true; enabled: root.usable && Flow.has-others; command: "Sync"; }
             CommandButton { text: "Reset"; compact: true; filled: true; enabled: root.usable; command: "Reset"; }
         }
         // Always in the same place, so that it is found without looking.

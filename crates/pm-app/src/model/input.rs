@@ -831,15 +831,8 @@ impl Model {
             C::AutoSync => {
                 self.auto_sync = !self.auto_sync;
                 self.dirty = true;
-                self.say(match (self.auto_sync, self.selection.len()) {
-                    (false, _) => "Changes go only to the photo on screen".into(),
-                    (true, 2..) => {
-                        format!("Changes go to all {} selected photos", self.selection.len())
-                    }
-                    (true, _) => {
-                        "Changes go to all selected photos, as soon as there are several".into()
-                    }
-                });
+                let text = self.sync_text();
+                self.say(text);
             }
             C::SelectAll => {
                 self.selection = (0..self.photos.len().max(1)).collect();

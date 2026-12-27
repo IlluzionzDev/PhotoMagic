@@ -601,6 +601,7 @@ export component NoiseDialog inherits Sheet {
                 border-width: way.by-iso == Flow.noise-by-iso ? 1.5px : 1px;
                 border-color: way.by-iso == Flow.noise-by-iso ? Theme.accent : Theme.edge;
                 background: way.by-iso == Flow.noise-by-iso ? Theme.accent-soft : over.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
                 accessible-role: radio-button;
                 accessible-label: way.name;
                 accessible-checked: way.by-iso == Flow.noise-by-iso;

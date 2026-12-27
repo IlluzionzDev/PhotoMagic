@@ -590,7 +590,14 @@ impl Model {
             }
             Act::Edited(edited) => self.change_filter(|f| f.edited = edited),
             Act::Compare(compare) => self.change_filter(|f| f.compare = compare),
-            Act::Exported(state) => self.change_filter(|f| f.exported = state),
+            Act::Exported(state) => {
+                self.change_filter(|f| f.exported = state);
+                if state == Some(ExportState::Outdated) {
+                    // Files that were deleted say nothing about their photos any more.
+                    self.library.look_for_old_files(&self.photos);
+                    self.refresh();
+                }
+            }
             Act::TakeAway(kind) => self.take_away(kind),
             Act::Flaws(which) => self.look_for_flaws(which),
         }

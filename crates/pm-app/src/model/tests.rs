@@ -1523,7 +1523,9 @@ fn exports_get_names_that_do_not_clash() {
     // Every photo is asked for, and what was waiting can be dropped.
     model.export_photos(&photos, Arc::new(batch));
     let asked = model.actions.iter().filter(|a| matches!(a, Action::ExportPhoto(..))).count();
-    assert_eq!((asked, model.exports_pending()), (5, 0));
+    assert_eq!((asked, model.exports_pending(), model.pending.len()), (5, 20, 0));
+    model.drop_pending_exports();
+    assert_eq!(model.exports_pending(), 0);
     assert!(edited(&model).is_empty() && saves(&model).is_empty());
 }
 
@@ -1866,7 +1868,7 @@ fn a_filter_for_flaws_says_which_photos_nobody_has_looked_at() {
     assert_eq!(model.not_looked_at(), [photos[4]]);
     let offered = |a: &Action| {
         matches!(a, Action::Say { text, offer: Some(Offer::CullUnseen) }
-            if text == "One photo here has not been looked at yet")
+            if text == "One photo here has not been analysed yet")
     };
     assert!(model.actions.iter().any(offered));
     model.cull_unseen();

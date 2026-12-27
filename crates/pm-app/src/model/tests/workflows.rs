@@ -740,7 +740,7 @@ fn the_rest_of_an_export_keeps_its_names_and_only_then_marks_the_photos() {
     let mut m = several();
     let photos = vec![m.photos[3], m.photos[4]];
     let names = photos.iter().map(|id| (*id, vec![format!("holiday-{}", id.0)])).collect();
-    let planned = Planned { outputs: vec![ExportOptions::default()], names };
+    let planned = Planned { outputs: vec![ExportOptions::default()], names, updates: false };
     let wish = Wish::of_rest("Deliver".into(), vec![Step::Label(Label::Green)], planned.clone());
     let again = Again { wish, photos: photos.clone(), ..Again::default() };
     let text = serde_json::to_vec(&again).unwrap();

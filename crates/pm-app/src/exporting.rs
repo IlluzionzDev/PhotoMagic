@@ -10,7 +10,7 @@ use pm_export::{
 };
 use slint::{ComponentHandle, SharedString};
 
-use crate::model::{Action, ExportFile, Model};
+use crate::model::{Action, ExportFile, ExportScope, Model};
 use crate::panels::{names, set_list};
 use crate::{folders, ui};
 
@@ -277,7 +277,20 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     let rejected = model.rejected_among(&model.photos_of(model.export_scope));
     exporting.set_skips(model.skip_rejected);
     exporting.set_rejected(crate::flow::rejected_text(rejected).into());
-    exporting.set_old_files(model.old_files_text().into());
+    let updates = model.export_scope == ExportScope::ChangedSince;
+    exporting.set_updates(updates);
+    let rows = if updates { model.old_files_rows() } else { Vec::new() };
+    let rows = rows.into_iter().map(|row| ui::OldFilesRow {
+        at: row.at as i32,
+        name: row.name.into(),
+        about: row.about.into(),
+        folder: row.folder.into(),
+        on: row.on,
+        kept: row.kept,
+        can: row.can,
+    });
+    let rows = rows.collect();
+    set_list(exporting.get_old_files(), rows, |l| exporting.set_old_files(l));
     exporting.set_button(model.export_button().into());
 }
 
@@ -326,6 +339,12 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
             m.export_scope = *scope;
         }
     });
+    on!(Exporting.on_toggle_old_files, |m, i| {
+        if let Some(files) = m.old_files.get_mut(i.max(0) as usize) {
+            files.on = !files.on;
+        }
+    });
+    on!(Exporting.on_keep_old_files, |m, i| m.keep_old_files(i.max(0) as usize));
     on!(Exporting.on_save_preset, |m, name| {
         let options = m.export.clone();
         m.exports.keep(&name, &options);

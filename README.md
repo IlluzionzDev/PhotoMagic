@@ -170,7 +170,7 @@ Your own presets are readable files in the `presets` folder, next to `edits` bel
 
 ## Export
 
-Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. With "Use several", ticked presets make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing. With the filter "State" the grid shows which photos were exported, which were not, and which have changed since. The export window can take just those that have changed.
+Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. With "Use several", ticked presets make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing. With the filter "State" the grid shows which photos were exported, which were not, and which have changed since. The export window can make just the files again whose photos have changed, at the same place and with the same settings. It keeps files that you have retouched in another app.
 
 Photos with an HDR amount above 0 shine on screens that can show it. As JPEG they get a gain map, so they also look right everywhere else.
 

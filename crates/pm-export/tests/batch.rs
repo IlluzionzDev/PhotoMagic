@@ -75,7 +75,7 @@ impl Drop for Batch {
 }
 
 fn output(name: &str, options: ExportOptions) -> Output {
-    Output { name: name.into(), options: Arc::new(options) }
+    Output { name: name.into(), options: Arc::new(options), check: None }
 }
 
 #[test]

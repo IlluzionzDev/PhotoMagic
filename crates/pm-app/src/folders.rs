@@ -30,6 +30,24 @@ pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into())
 }
 
+/// A path to show in so many letters. The end of it says more than the start.
+pub fn short_path(path: &Path, most: usize) -> String {
+    let home = std::env::home_dir().and_then(|home| Some(path.strip_prefix(home).ok()?.to_owned()));
+    let whole = match home {
+        Some(rest) => Path::new("~").join(rest),
+        None => path.to_owned(),
+    };
+    let whole = whole.display().to_string();
+    if whole.chars().count() <= most {
+        return whole;
+    }
+    let is_mark = |c: char| std::path::is_separator(c);
+    let starts = whole.char_indices().filter(|(_, c)| is_mark(*c)).map(|(at, _)| &whole[at..]);
+    let ends: Vec<&str> = starts.collect();
+    let fits = ends.iter().find(|end| end.chars().count() < most);
+    format!("…{}", fits.or(ends.last()).copied().unwrap_or(&whole))
+}
+
 /// Opens files in an app of the user's choice.
 pub fn open_in(app: &Path, files: &[PathBuf]) -> Result<()> {
     use std::process::Command;
@@ -89,4 +107,19 @@ pub fn reveal(path: &Path) -> Result<()> {
     };
     command.spawn().context("the file browser could not be opened")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_path_keeps_its_end() {
+        let path = Path::new("/Volumes/Work/2026/Smith wedding/Delivery/Finals");
+        assert_eq!(short_path(path, 60), path.display().to_string());
+        assert_eq!(short_path(path, 40), "…/2026/Smith wedding/Delivery/Finals");
+        assert_eq!(short_path(path, 3), "…/Finals");
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(short_path(&home.join("Pictures"), 60), "~/Pictures");
+    }
 }

@@ -34,7 +34,7 @@ pub use import::{
 pub use legacy::OldEdits;
 pub use library::{
     Added, Arrival, Collection, ExportState, Exported, Facts, File, Flag, Keyword, Kind, Label,
-    Library, Looked, Photo, QUICK, Step, Words, Write,
+    Library, Looked, Photo, QUICK, Stamp, Step, Upkeep, Words, Write, drive_is_there,
 };
 pub use lightroom::{Arrangement, Lightroom, Overview, Root};
 pub use previews::{PreviewCache, Small};
@@ -43,8 +43,8 @@ pub use query::{
 };
 pub use rules::{Field, Rule, Rules, Test};
 pub use scan::{
-    FolderCheck, Found, beside_raw, check_folder, facts_of, find_photos, is_finished, list_folders,
-    size_and_time,
+    FolderCheck, Found, beside_raw, check_folder, facts_of, find_photos, is_finished, is_same_file,
+    list_folders, size_and_time,
 };
 pub use smart::{SmartPreviews, open_either, smart_copy};
 pub use xmp::{Notes, sidecar_of};

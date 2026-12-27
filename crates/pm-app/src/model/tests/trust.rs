@@ -1,8 +1,10 @@
 //! What must not happen by accident while many photos are worked on.
 
+use std::path::Path;
+
 use pm_ai::Skill;
-use pm_catalog::{Field, Rule, Rules};
-use pm_export::{Existing, ExportOptions};
+use pm_catalog::{ExportState, Field, Rule, Rules};
+use pm_export::{Existing, ExportOptions, MarkKind, Watermark};
 
 use super::*;
 use crate::model::workflows::{Run, Step, StepKind, Wish, Workflow};
@@ -171,7 +173,7 @@ fn an_export_never_takes_the_place_of_another_photo() {
         for (id, name) in these.iter().zip(&names) {
             let path = folder.join(format!("{name}.jpg"));
             std::fs::write(&path, "").unwrap();
-            m.library.note_made(&path, *id, 0, (pattern(options), "JPEG"));
+            m.library.note_made(&path, *id, 0, (pattern(options), "JPEG", ""));
         }
         names
     };
@@ -458,7 +460,7 @@ fn files_that_are_left_of_a_job_do_not_cost_what_was_done_by_hand() {
     let (mut m, _, again) = stopped();
     let seals = vec![Step::Label(Label::Green)];
     let names = vec![(m.photos[0], vec!["one".to_owned()])];
-    let planned = Planned { outputs: vec![ExportOptions::default()], names };
+    let planned = Planned { outputs: vec![ExportOptions::default()], names, updates: false };
     let wish = Wish { goes_on: again.wish.goes_on, ..Wish::of_rest("Tone".into(), seals, planned) };
     let files = Again { wish, photos: vec![m.photos[0]], ..Again::default() };
     m.show_screen(Screen::Grid);
@@ -619,7 +621,7 @@ fn a_kind_goes_back_to_the_folder_it_had_among_others() {
     assert_eq!(m.export.subfolder, "");
     let file = own.join("one.jpg");
     std::fs::write(&file, "").unwrap();
-    m.library.note_made(&file, m.photos[0], 0, ("{name}", "JPEG, full size"));
+    m.library.note_made(&file, m.photos[0], 0, ("{name}", "JPEG, full size", ""));
     // The same if it is the only one that is ticked.
     m.exports.tick(1);
     assert_eq!(m.export_outputs()[0].subfolder, name);
@@ -643,15 +645,17 @@ fn a_kind_goes_back_to_the_folder_it_had_among_others() {
     // What was edited since is easily made once more.
     let id = m.photos[0];
     let look = m.library.photo(id).unwrap().look;
-    m.library.note_made(&file, id, look, ("{name}", "JPEG, full size"));
+    m.library.note_made(&file, id, look, ("{name}", "JPEG, full size", ""));
+    m.run(Command::Export);
     assert!(m.photos_of(ExportScope::ChangedSince).is_empty());
+    m.close_dialog();
     go(&mut m, 0);
     m.edit("Exposure", "", |s| s.exposure = 1.0);
+    m.run(Command::Export);
+    assert_eq!(m.export_scopes().last().unwrap().1, "Changed since export");
     assert_eq!(m.photos_of(ExportScope::ChangedSince), [id]);
-    assert_eq!(m.export_scopes().last().unwrap().1, "1 changed since export");
-    assert_eq!(m.old_files_text(), "");
-    m.export_scope = ExportScope::ChangedSince;
-    assert_eq!(m.old_files_text(), format!("Files that are out of date: 1 in “{name}”"));
+    m.close_dialog();
+    m.export.folder = Some(folder.clone());
 
     // What is there may be something else than what is about to be made.
     let there = ExportOptions { existing: Existing::Ask, naming: "one".into(), ..m.export.clone() };
@@ -659,4 +663,220 @@ fn a_kind_goes_back_to_the_folder_it_had_among_others() {
     assert_eq!(m.in_the_way(&batch), 1);
     assert_eq!(m.made_otherwise(&batch), Some((1, "JPEG, full size".into())));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// As if photos had been exported to a folder.
+fn export_to(m: &mut Model, folder: &Path, photos: std::ops::Range<usize>) {
+    std::fs::create_dir_all(folder).unwrap();
+    let options = ExportOptions { folder: Some(folder.to_owned()), ..Default::default() };
+    let (naming, kind, all) = made_with(&options);
+    for i in photos {
+        let (id, file) = (m.photos[i], folder.join(format!("{i}.jpg")));
+        std::fs::write(&file, "").unwrap();
+        let look = m.library.photo(id).unwrap().look;
+        m.library.note_made(&file, id, look, (&naming, &kind, &all));
+    }
+}
+
+fn brighter(m: &mut Model, photos: std::ops::Range<usize>) {
+    m.index = photos.start;
+    m.selection = photos.collect();
+    m.edit_all(&Change::Nudge(Slider::Exposure, 0.5));
+    m.finish_pending();
+    m.actions.clear();
+}
+
+/// The folders in the export dialog, and what is said of each.
+fn old_rows(m: &Model) -> Vec<(String, String)> {
+    m.old_files_rows().into_iter().map(|row| (row.name, row.about)).collect()
+}
+
+/// Opens the dialog with only these folders ticked.
+fn tick_old(m: &mut Model, names: &[&str]) {
+    m.run(Command::Export);
+    m.export_scope = ExportScope::ChangedSince;
+    for old in &mut m.old_files {
+        old.on = names.iter().any(|name| old.folder.ends_with(name));
+    }
+}
+
+#[test]
+fn only_the_files_that_were_ticked_are_brought_up_to_date() {
+    let folder = std::env::temp_dir().join(format!("photomagic-old-{}", std::process::id()));
+    let (proofs, finals) = (folder.join("Proofs"), folder.join("Finals"));
+    let mut m = several();
+    export_to(&mut m, &proofs, 0..5);
+    brighter(&mut m, 0..5);
+    export_to(&mut m, &finals, 0..5);
+    brighter(&mut m, 0..2);
+    m.run(Command::Export);
+    m.export_scope = ExportScope::ChangedSince;
+    let kind = "JPEG, quality 90, full size";
+    assert_eq!(old_rows(&m)[0], ("Finals".into(), format!("2 files: {kind}")));
+    assert_eq!(old_rows(&m)[1], ("Proofs".into(), format!("5 files: {kind}")));
+    assert_eq!(m.export_button(), "Update 7 files", "they were made in one go");
+    tick_old(&mut m, &["Finals"]);
+    assert_eq!(m.export_button(), "Update 2 files");
+    // At the same place and under the same names, in place of the old ones.
+    let again = m.old_files_again();
+    assert_eq!(again.len(), 1);
+    let (photos, batch) = &again[0];
+    assert_eq!(*photos, m.photos[..2]);
+    assert_eq!(batch.names[&m.photos[1]], ["1"]);
+    assert_eq!(batch.outputs[0].folder.as_ref(), Some(&finals));
+    assert_eq!(batch.outputs[0].existing, Existing::Overwrite);
+    // One of them was retouched somewhere else, which nobody wants to lose.
+    std::fs::write(finals.join("1.jpg"), "retouched").unwrap();
+    tick_old(&mut m, &["Finals", "Proofs"]);
+    assert!(m.export_example().unwrap().starts_with("1 changed in another app is kept"));
+    // Whether one may be replaced is found out when it is its turn, also after a pause.
+    let planned = Planned {
+        outputs: batch.outputs.iter().map(|o| (**o).clone()).collect(),
+        names: Vec::new(),
+        updates: batch.updates,
+    };
+    let planned = serde_json::to_string(&planned).unwrap();
+    assert!(serde_json::from_str::<Planned>(&planned).unwrap().batch().updates);
+    // Without the photo itself they would only get worse.
+    let file = m.library.photo(m.photos[1]).unwrap().file;
+    m.library.set_missing([file], true);
+    tick_old(&mut m, &["Finals", "Proofs"]);
+    assert_eq!(m.export_button(), "Update 5 files");
+    let stay = "2 files stay as before, because the original photos are not there";
+    assert_eq!(m.export_example().unwrap(), stay);
+    m.library.set_missing([file], false);
+    // Rejected ones are left out, unless somebody insists.
+    m.close_dialog();
+    reject(&mut m, 0);
+    tick_old(&mut m, &["Finals"]);
+    assert_eq!(m.export_button(), "Update 1 file");
+    m.skip_rejected = false;
+    assert_eq!(m.export_button(), "Update 2 files");
+    tick_old(&mut m, &[]);
+    assert!(m.export_example().is_err());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn what_is_missing_for_some_files_does_not_hold_up_the_others() {
+    let folder = std::env::temp_dir().join(format!("photomagic-lacks-{}", std::process::id()));
+    let mut m = several();
+    export_to(&mut m, &folder.join("Proofs"), 0..3);
+    let logo = folder.join("logo.png");
+    std::fs::write(&logo, "").unwrap();
+    let mark = Watermark { kind: MarkKind::Image(logo.clone()), ..Default::default() };
+    let marked = ExportOptions { watermark: Some(mark), ..Default::default() };
+    let (naming, kind, all) = made_with(&marked);
+    let id = m.photos[0];
+    let (file, look) = (folder.join("Marked/0.jpg"), m.library.photo(id).unwrap().look);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "").unwrap();
+    m.library.note_made(&file, id, look, (&naming, &kind, &all));
+    brighter(&mut m, 0..3);
+    tick_old(&mut m, &["Marked", "Proofs"]);
+    assert_eq!(m.export_button(), "Update 4 files");
+    std::fs::remove_file(&logo).unwrap();
+    tick_old(&mut m, &["Marked", "Proofs"]);
+    assert_eq!(m.export_button(), "Update 3 files");
+    assert_eq!(m.export_example().unwrap(), "", "the folder says why, and is not ticked");
+    let row = old_rows(&m).into_iter().find(|row| row.0 == "Marked").unwrap();
+    assert_eq!(row.1, "1 file, but the picture for the watermark is not there any more");
+    assert!(m.old_files_rows().iter().any(|row| row.name == "Marked" && !row.can));
+    // Each reason is given for as many files as it is true for.
+    let last = m.library.photo(m.photos[2]).unwrap().file;
+    m.library.set_missing([last], true);
+    let file = folder.join("Proofs/marked.jpg");
+    std::fs::write(&file, "").unwrap();
+    m.library.note_made(&file, id, look, (&naming, &kind, &all));
+    tick_old(&mut m, &["Proofs"]);
+    let text = m.export_example().unwrap();
+    assert!(text.starts_with("2 files stay as before: 1 because the "), "{text}");
+    assert!(text.contains(", 1 because the "), "{text}");
+    m.library.set_missing([last], false);
+
+    // What is on its way is not offered again, unless its photo has changed once more.
+    tick_old(&mut m, &["Proofs"]);
+    m.update_ticked();
+    m.close_dialog();
+    brighter(&mut m, 1..2);
+    m.run(Command::Export);
+    let rows = old_rows(&m);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows.iter().any(|(name, about)| name == "Proofs" && about.starts_with("2 files: ")));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn old_files_can_stay_as_they_are() {
+    let folder = std::env::temp_dir().join(format!("photomagic-stay-{}", std::process::id()));
+    let finals = folder.join("Finals");
+    let mut m = several();
+    export_to(&mut m, &folder.join("Proofs"), 0..5);
+    export_to(&mut m, &finals, 0..5);
+    brighter(&mut m, 0..3);
+    let changed = |m: &mut Model| {
+        m.change_filter(|f| f.exported = Some(ExportState::Outdated));
+        let count = m.photos.len();
+        m.change_filter(|f| f.exported = None);
+        count
+    };
+    let place = |m: &Model, name: &str| {
+        m.old_files.iter().position(|old| old.folder.ends_with(name)).unwrap()
+    };
+    tick_old(&mut m, &["Finals", "Proofs"]);
+    let (at, other) = (place(&m, "Finals"), place(&m, "Proofs"));
+    m.keep_old_files(at);
+    assert_eq!(said(&mut m).0, "3 files in “Finals” stay as they are");
+    assert_eq!(m.export_button(), "Update 3 files");
+    assert_eq!(changed(&mut m), 3, "the proofs are still old");
+    m.keep_old_files(at);
+    assert_eq!(m.export_button(), "Update 6 files");
+    m.keep_old_files(at);
+    m.keep_old_files(other);
+    m.close_dialog();
+    assert_eq!(changed(&mut m), 0);
+    // It can be taken back later as well, and is only about these files.
+    press(&mut m, "Cmd+Z");
+    assert_eq!(changed(&mut m), 3);
+    press(&mut m, "Cmd+Shift+Z");
+    assert_eq!(changed(&mut m), 0);
+    brighter(&mut m, 3..4);
+    assert_eq!(changed(&mut m), 1);
+
+    // Those that were deleted are made again only if somebody wants them.
+    std::fs::remove_dir_all(&folder).unwrap();
+    m.run(Command::Export);
+    m.export_scope = ExportScope::ChangedSince;
+    assert!(old_rows(&m)[0].1.starts_with("1 file, deleted or moved since"), "{:?}", old_rows(&m));
+    assert!(m.old_files.iter().all(|old| old.gone && !old.on));
+    m.old_files.iter_mut().for_each(|old| old.on = true);
+    assert_eq!(m.export_button(), "Update 2 files");
+    (0..2).for_each(|at| m.keep_old_files(at));
+    assert_eq!(changed(&mut m), 0);
+}
+
+#[test]
+fn changes_say_which_other_photos_they_go_to() {
+    let mut m = several();
+    m.show_screen(Screen::Develop);
+    ready(&mut m);
+    m.selection = (0..5).collect();
+    let turned_on = |m: &mut Model| {
+        m.auto_sync = false;
+        m.run(Command::AutoSync);
+        said(m).0
+    };
+    assert_eq!(turned_on(&mut m), "Changes also go to 4 others");
+    reject(&mut m, 1);
+    assert_eq!(turned_on(&mut m), "Changes also go to 3 others, 1 rejected left out");
+    (2..5).for_each(|i| reject(&mut m, i));
+    assert!(turned_on(&mut m).contains("only to the one on screen"));
+    // Nothing is said about it with every change, and there is nothing to sync.
+    m.row_type(row(Slider::Exposure), "1");
+    m.finish_pending();
+    assert!(!m.actions.iter().any(|a| matches!(a, Action::Say { .. })));
+    assert_eq!((of(&m, 0).exposure, of(&m, 1).exposure), (1.0, 0.0));
+    m.run(Command::Sync);
+    assert!(m.dialog.is_none());
+    assert!(said(&mut m).0.contains("nothing to sync"));
 }

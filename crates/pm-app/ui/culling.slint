@@ -5,9 +5,10 @@ import {
 
 // Suggests which photos to leave out.
 export global Culling {
-    // Which photos this is about, and how many of them nobody has looked at.
+    // Which photos this is about, and what is not known of them yet.
     in property <string> scope;
-    in property <string> unseen;
+    // How many of them were not analysed yet.
+    in property <int> unseen;
     in property <bool> is-going;
     in property <float> progress;
     in property <string> progress-text;
@@ -42,7 +43,7 @@ component Count inherits Text {
     in property <int> count;
     width: 44px;
     // Nobody can tell before looking at the photos.
-    text: count > 0 ? count : Culling.unseen != "" ? "–" : "none";
+    text: count > 0 ? count : Culling.unseen > 0 ? "–" : "none";
     color: count == 0 ? Theme.quiet : Theme.bright;
     horizontal-alignment: right;
     vertical-alignment: center;
@@ -64,12 +65,12 @@ export component CullingDialog inherits Sheet {
             spacing: 10px;
             Text {
                 horizontal-stretch: 1;
-                text: Culling.scope + (Culling.is-going || Culling.unseen == "" ? "" : " " + Culling.unseen);
+                text: Culling.scope;
                 color: Theme.text;
                 wrap: word-wrap;
                 vertical-alignment: center;
             }
-            if !Culling.is-going && Culling.unseen != "": TextButton {
+            if !Culling.is-going && Culling.unseen > 0: TextButton {
                 text: "Analyse";
                 primary: true;
                 clicked => { Culling.look(); }
@@ -146,7 +147,7 @@ export component CullingDialog inherits Sheet {
             TextButton {
                 text: Culling.chosen-count == 0 ? "Reject" : "Reject " + Culling.chosen-count;
                 enabled: Culling.chosen-count > 0;
-                primary: Culling.unseen == "";
+                primary: Culling.unseen == 0;
                 clicked => { Culling.reject(); }
             }
         }

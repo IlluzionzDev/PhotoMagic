@@ -17,7 +17,7 @@ pub fn show(ui: &ui::App, model: &Model) {
     let (form, options, found) = (&model.cull_form, &model.cull, &model.cull_form.found);
     let all = photos(form.photos.len());
     let scope = match form.are_unseen {
-        true => "that had not been looked at",
+        true => "that had not been analysed",
         false if form.is_selection => "selected",
         false => "on show",
     };
@@ -25,13 +25,20 @@ pub fn show(ui: &ui::App, model: &Model) {
         0 => String::new(),
         n => format!(" {n} more are left out, as the filter or a closed stack hides them."),
     };
-    culling.set_scope(format!("Suggestions for the {all} {scope}.{hidden}").into());
-    culling.set_unseen(match found.unseen.len() {
-        0 => "".into(),
-        n if n == form.photos.len() => "None of them has been looked at yet.".into(),
-        1 => "1 of them has not been looked at yet.".into(),
-        n => format!("{n} of them have not been looked at yet.").into(),
+    let unseen = found.unseen.len();
+    let about = format!("Suggestions for the {all} {scope}.{hidden}");
+    culling.set_scope(match (unseen, form.photos.len()) {
+        _ if form.going.is_some() => about.into(),
+        (0, _) => about.into(),
+        (n, all) if n == all && form.are_unseen => {
+            let have = if n == 1 { "has" } else { "have" };
+            format!("{} here {have} not been analysed yet.{hidden}", photos(n)).into()
+        }
+        (n, all) if n == all => format!("{about} None of them has been analysed yet.").into(),
+        (1, _) => format!("{about} 1 of them has not been analysed yet.").into(),
+        (n, _) => format!("{about} {n} of them have not been analysed yet.").into(),
     });
+    culling.set_unseen(unseen as i32);
     let (done, total) = form.going.unwrap_or_default();
     culling.set_is_going(form.going.is_some());
     culling.set_progress(done as f32 / total.max(1) as f32);
