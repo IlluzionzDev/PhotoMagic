@@ -233,6 +233,20 @@ impl Gpu {
         Self::with(instance, None, true)
     }
 
+    /// For tests, which are skipped on a computer that cannot draw. So that nobody takes
+    /// that for a success, `PHOTOMAGIC_DRAWS` in the environment says that it must.
+    #[doc(hidden)]
+    pub fn for_tests() -> Option<Self> {
+        match Self::headless() {
+            Ok(gpu) => Some(gpu),
+            Err(e) if std::env::var_os("PHOTOMAGIC_DRAWS").is_some() => panic!("{e:#}"),
+            Err(_) => {
+                eprintln!("skipped: nothing here can draw");
+                None
+            }
+        }
+    }
+
     /// Ends a frame that is to be measured. Call before submitting it.
     pub fn end_timed_frame(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(timer) = &self.timer {
@@ -586,7 +600,7 @@ mod tests {
     /// else. This says all that one of them has to say at once.
     #[test]
     fn every_step_can_be_built_on_this_system() {
-        let Ok(mut gpu) = Gpu::headless() else { return };
+        let Some(mut gpu) = Gpu::for_tests() else { return };
         let problems = Arc::new(Mutex::new(Vec::new()));
         let found = problems.clone();
         let note = move |problem: wgpu::Error| found.lock().unwrap().push(problem.to_string());

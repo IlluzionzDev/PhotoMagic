@@ -24,10 +24,7 @@ struct Batch {
 impl Batch {
     /// `None` on a computer without a GPU.
     fn new(name: &str) -> Option<Self> {
-        let Ok(gpu) = Gpu::headless() else {
-            eprintln!("skipped: no GPU here");
-            return None;
-        };
+        let gpu = Gpu::for_tests()?;
         let folder = std::env::temp_dir().join(format!("pm-batch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();

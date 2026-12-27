@@ -14,11 +14,7 @@ pub const SIZE: (u32, u32) = (600, 400);
 pub const GAINS: [f32; 3] = [2.0, 1.0, 1.5];
 
 pub fn gpu() -> Option<Gpu> {
-    let gpu = Gpu::headless().ok();
-    if gpu.is_none() {
-        eprintln!("skipped: no GPU here");
-    }
-    gpu
+    Gpu::for_tests()
 }
 
 /// A photo whose balanced linear RGB at each pixel is given by `scene`.

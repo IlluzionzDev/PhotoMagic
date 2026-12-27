@@ -306,7 +306,7 @@ mod tests {
     /// part come to what the photo holds there.
     #[test]
     fn light_between_two_steps_of_the_window_is_shown() {
-        let Ok(gpu) = Gpu::headless() else { return };
+        let Some(gpu) = Gpu::for_tests() else { return };
         let (width, height) = (256u32, 64u32);
         let photo = gpu.photo_target((width, height));
         // As the photo holds it, which is in fewer digits than are used here.
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn black_and_white_stay_what_they_are() {
-        let Ok(gpu) = Gpu::headless() else { return };
+        let Some(gpu) = Gpu::for_tests() else { return };
         let (width, height) = (64u32, 64u32);
         let photo = gpu.photo_target((width, height));
         let level = |x: u32| if x < width / 2 { 0.0 } else { 1.0 };

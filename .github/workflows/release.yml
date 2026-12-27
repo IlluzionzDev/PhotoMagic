@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo test --release --locked --workspace
+        env:
+          PHOTOMAGIC_DRAWS: 1
       - run: cargo run --release --locked -p pm-pack
       - uses: actions/upload-artifact@v4
         with:
@@ -52,7 +54,7 @@ jobs:
       - run: docker build -t photomagic-linux packaging/linux
       - run: |
           mkdir build
-          docker run --rm -v "$PWD":/src:ro -v "$PWD/build":/build photomagic-linux \
+          docker run --rm -e PHOTOMAGIC_DRAWS=1 -v "$PWD":/src:ro -v "$PWD/build":/build photomagic-linux \
             sh -c 'cargo test --release --locked --workspace && cargo run --release --locked -p pm-pack'
       - uses: actions/upload-artifact@v4
         with:
