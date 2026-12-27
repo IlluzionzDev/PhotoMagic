@@ -237,7 +237,14 @@ impl Gpu {
     /// that for a success, `PHOTOMAGIC_DRAWS` in the environment says that it must.
     #[doc(hidden)]
     pub fn for_tests() -> Option<Self> {
-        match Self::headless() {
+        let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Every test opens a device of its own. The part of Linux that finds the graphics
+        // drivers (Vulkan-Loader 1.4.341) crashes when one of them gives something a name
+        // for debuggers while another opens or closes its device. The app has only one.
+        if cfg!(target_os = "linux") {
+            about.flags.remove(wgpu::InstanceFlags::DEBUG);
+        }
+        match Self::new(wgpu::Instance::new(about), None) {
             Ok(gpu) => Some(gpu),
             Err(e) if std::env::var_os("PHOTOMAGIC_DRAWS").is_some() => panic!("{e:#}"),
             Err(_) => {
