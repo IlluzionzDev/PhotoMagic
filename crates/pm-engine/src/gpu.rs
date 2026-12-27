@@ -78,16 +78,16 @@ impl Waiting {
         self.changed.notify_one();
     }
 
-    /// Waits for the next step. `None` once there will be no more.
+    /// Waits for the next step. `None` once nobody is left to draw with them.
     fn next(&self) -> Option<Step> {
         let mut steps = self.steps();
         loop {
+            if self.over.load(Ordering::Acquire) {
+                return None;
+            }
             let [soon, later] = &mut *steps;
             if let Some(step) = soon.pop_front().or_else(|| later.pop_front()) {
                 return Some(step);
-            }
-            if self.over.load(Ordering::Acquire) {
-                return None;
             }
             steps = self.changed.wait(steps).unwrap_or_else(PoisonError::into_inner);
         }
@@ -307,8 +307,9 @@ impl Gpu {
     /// threads use them, wgpu 30 can stop the program.
     fn wait_for(&self, done: &Done) {
         const PAUSE: Duration = Duration::from_micros(200);
-        // Only a graphics card that is gone takes this long.
-        const LIMIT: Duration = Duration::from_secs(60);
+        // Asking says so when the graphics card is gone. This is for one that never answers.
+        // Without a card, the processor draws, and that can take it minutes.
+        const LIMIT: Duration = Duration::from_secs(600);
         let start = Instant::now();
         while !done.0.load(Ordering::Acquire) && start.elapsed() < LIMIT {
             if self.device.poll(wgpu::PollType::Poll).is_err() {
@@ -595,6 +596,18 @@ mod tests {
 
     use super::*;
     use crate::{Develop, DisplaySpace, HistogramReader, Presenter, StillRenderer, ThumbnailGrid};
+
+    #[test]
+    fn steps_that_nobody_can_use_any_more_are_not_built() {
+        let waiting = Arc::new(Waiting::default());
+        let build = Box::new(|| unreachable!("this step was not to be built"));
+        let step = Step(Arc::new(Building { built: OnceLock::new(), build }));
+        waiting.add(step.clone(), false);
+        waiting.add(step, true);
+        assert!(waiting.next().is_some());
+        drop(Bringing(waiting.clone()));
+        assert!(waiting.next().is_none());
+    }
 
     /// Every system has a shader compiler of its own, and each is fussy about something
     /// else. This says all that one of them has to say at once.

@@ -60,8 +60,9 @@ impl Batch {
         });
     }
 
+    /// Without a graphics card, building the steps alone can take a minute.
     fn next(&self) -> Outcome {
-        self.outcomes.recv_timeout(Duration::from_secs(20)).expect("an export")
+        self.outcomes.recv_timeout(Duration::from_secs(300)).expect("an export")
     }
 }
 
