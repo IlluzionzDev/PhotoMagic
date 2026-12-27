@@ -544,7 +544,7 @@ mod tests {
         let pixel = |i: u32| {
             let (x, y) = (i % width + shift, i / width);
             let block = if (x / 60 + y / 50).is_multiple_of(3) { 90 } else { 0 };
-            [(x * 160 / width) as u8 + block, (y * 160 / height) as u8 + block, 60]
+            [x * 160 / width + block, y * 160 / height + block, 60].map(|v| v.min(255) as u8)
         };
         Large { width, height, rgb: (0..width * height).flat_map(pixel).collect() }
     }

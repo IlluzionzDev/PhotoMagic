@@ -219,7 +219,7 @@ mod tests {
         for (i, sample) in samples.iter_mut().enumerate() {
             let (x, y) = (i % WIDTH, i / WIDTH);
             if (x + y) % 2 == 0 {
-                *sample = 512 + (*sample - 512) * 2 / 5;
+                *sample = 512 + sample.saturating_sub(512) * 2 / 5;
             }
         }
         let full = measure(&samples, WIDTH, BLACK, WHITE);
