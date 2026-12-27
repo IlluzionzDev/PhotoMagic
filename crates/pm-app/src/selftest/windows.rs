@@ -7,6 +7,8 @@ use crate::model::Row;
 pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     second_window(app, folder)?;
     resized_while_busy(app)?;
+    command(app, Command::Develop)?;
+    wait_until(app, "the photo", |app| app.photo_ready())?;
 
     command(app, Command::Welcome)?;
     screenshot(app, folder, "130-welcome")?;
