@@ -54,8 +54,8 @@ impl Obstacle {
         match self {
             Self::Forgotten if files == 1 => "it is not known any more how it was made",
             Self::Forgotten => "it is not known any more how they were made",
-            Self::NoPhoto if files == 1 => "the original photo is not there",
-            Self::NoPhoto => "the original photos are not there",
+            Self::NoPhoto if files == 1 => "the original is not there",
+            Self::NoPhoto => "the originals are not there",
             Self::NoProfile => "the colour profile is not there any more",
             Self::NoLogo => "the picture for the watermark is not there any more",
         }

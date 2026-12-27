@@ -742,7 +742,7 @@ fn only_the_files_that_were_ticked_are_brought_up_to_date() {
     m.library.set_missing([file], true);
     tick_old(&mut m, &["Finals", "Proofs"]);
     assert_eq!(m.export_button(), "Update 5 files");
-    let stay = "2 files stay as before, because the original photos are not there";
+    let stay = "2 files stay as before, because the originals are not there";
     assert_eq!(m.export_example().unwrap(), stay);
     m.library.set_missing([file], false);
     // Rejected ones are left out, unless somebody insists.
