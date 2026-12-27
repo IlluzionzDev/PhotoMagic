@@ -43,6 +43,8 @@ jobs:
           cache-on-failure: true
       - if: matrix.task == 'lint'
         run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      - if: matrix.task == 'test' && runner.os == 'Windows'
+        run: .github/renderer.ps1
       - if: matrix.task == 'test'
         run: cargo test --workspace --no-fail-fast
         env:
