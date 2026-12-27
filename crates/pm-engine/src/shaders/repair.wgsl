@@ -65,12 +65,10 @@ fn sample_sharp(uv: vec2f) -> vec4f {
     let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     let w3 = f * f * (-0.5 + 0.5 * f);
     let w12 = w1 + w2;
-    // Not arrays, although these are lists: the software renderer that comes with
-    // Windows (10.0.26100) writes past the end of its own memory when it reads those.
-    let x = vec3f(middle.x - 1.0, middle.x + w2.x / w12.x, middle.x + 2.0);
-    let y = vec3f(middle.y - 1.0, middle.y + w2.y / w12.y, middle.y + 2.0);
-    let wx = vec3f(w0.x, w12.x, w3.x);
-    let wy = vec3f(w0.y, w12.y, w3.y);
+    let x = array(middle.x - 1.0, middle.x + w2.x / w12.x, middle.x + 2.0);
+    let y = array(middle.y - 1.0, middle.y + w2.y / w12.y, middle.y + 2.0);
+    let wx = array(w0.x, w12.x, w3.x);
+    let wy = array(w0.y, w12.y, w3.y);
     // Each of the nine is written out: as a loop this takes three times as long,
     // since graphics cards go through a loop one step at a time.
     var sum = vec4f(0.0);
