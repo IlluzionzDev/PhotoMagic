@@ -77,7 +77,7 @@ impl Layout {
                 let far = x.hypot(z);
                 (far > 0.05).then(|| [x.atan2(z), y / far])
             }
-            _ => (z > 0.05).then(|| [x / z, y / z]),
+            _ => (z > 0.05).then_some([x / z, y / z]),
         }
     }
 

@@ -82,7 +82,7 @@ fn candidate(path: &Path, known: &HashMap<ContentId, f32>, stop: &impl Fn() -> b
     let there = content.and_then(|id| known.get(&id).copied());
     let read = || {
         let (width, height) = guard(|| PhotoFile::open(path)?.size()).ok()?;
-        (width > 0 && height > 0).then(|| width as f32 / height as f32)
+        (width > 0 && height > 0).then_some(width as f32 / height as f32)
     };
     let shape = there.or_else(|| content.and_then(|_| read())).unwrap_or(1.5);
     Candidate { path: path.to_owned(), known: there.is_some(), shape }

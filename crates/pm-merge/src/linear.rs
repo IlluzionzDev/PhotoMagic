@@ -39,7 +39,7 @@ pub fn inverse(m: &Mat3) -> Option<Mat3> {
 /// Where a point of the plane goes, unless that is behind the viewer.
 pub fn project(m: &Mat3, [x, y]: [f64; 2]) -> Option<[f64; 2]> {
     let [a, b, w] = apply(m, [x, y, 1.0]);
-    (w > 1e-6).then(|| [a / w, b / w])
+    (w > 1e-6).then_some([a / w, b / w])
 }
 
 /// Solves a square system. `rows` holds the numbers row by row, each followed by
