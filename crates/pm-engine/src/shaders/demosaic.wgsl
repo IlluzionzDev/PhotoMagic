@@ -57,8 +57,10 @@ fn half(@builtin(global_invocation_id) id: vec3u) {
     for (var i = 0u; i < 4u; i++) {
         let value = level(vec2i(id.xy * 2u + vec2u(i & 1u, i >> 1u)));
         saturation = max(saturation, value / p.full[i]);
-        sum[p.cfa[i]] += value;
-        count[p.cfa[i]] += 1.0;
+        // Not `sum[p.cfa[i]]`: the shader compiler of Windows refuses to write there.
+        let here = select(vec3f(0.0), vec3f(1.0), vec3u(0u, 1u, 2u) == vec3u(p.cfa[i]));
+        sum += here * value;
+        count += here;
     }
     textureStore(output, id.xy, finish(sum / count * p.wb.rgb, saturation));
 }

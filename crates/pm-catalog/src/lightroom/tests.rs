@@ -185,7 +185,8 @@ fn catalogs_that_are_in_use_or_unfinished_are_handled() {
     let lightroom = Lightroom::open(&path).unwrap();
     let at = lightroom.photos.iter().position(|p| p.id == 101).unwrap();
     assert_eq!(lightroom.photo(at).notes.rating, Some(1));
-    let copy = lightroom.copy.clone().unwrap();
+    let copy = lightroom._copy.as_ref().unwrap().0.clone();
+    assert!(copy.exists());
     drop(lightroom);
     assert!(!copy.exists());
 

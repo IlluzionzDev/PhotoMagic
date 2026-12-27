@@ -76,9 +76,9 @@ struct Word {
 }
 
 pub struct Lightroom {
+    // Closed before the copy goes: Windows does not delete files that are open.
     data: Connection,
-    /// A copy of the catalog, to be deleted afterwards.
-    copy: Option<PathBuf>,
+    _copy: Option<Copied>,
     version: Option<u32>,
     pub roots: Vec<Root>,
     photos: Vec<Image>,
@@ -227,17 +227,17 @@ fn orientation(corners: &str) -> Option<u32> {
     }
 }
 
-impl Drop for Lightroom {
+/// A folder with a copy of the catalog, which is deleted along with this.
+struct Copied(PathBuf);
+
+impl Drop for Copied {
     fn drop(&mut self) {
-        if let Some(folder) = &self.copy {
-            let _ = std::fs::remove_dir_all(folder);
-        }
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// Opens the database so that not a byte near it is touched. The second part is
-/// a folder to delete later.
-fn open(path: &Path) -> Result<(Connection, Option<PathBuf>)> {
+/// Opens the database so that not a byte near it is touched.
+fn open(path: &Path) -> Result<(Connection, Option<Copied>)> {
     let beside = |ending: &str| {
         let mut name = path.as_os_str().to_owned();
         name.push(ending);
@@ -255,16 +255,13 @@ fn open(path: &Path) -> Result<(Connection, Option<PathBuf>)> {
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let name = format!("photomagic-{}-{number}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&folder)?;
-        let copied = std::fs::copy(path, folder.join("c.lrcat"))
-            .and_then(|_| std::fs::copy(&log, folder.join("c.lrcat-wal")))
-            .context("the catalog could not be copied for reading")
-            .and_then(|_| Ok(Connection::open(folder.join("c.lrcat"))?));
-        if copied.is_err() {
-            let _ = std::fs::remove_dir_all(&folder);
-        }
-        return Ok((copied?, Some(folder)));
+        let copied = Copied(std::env::temp_dir().join(name));
+        let copy = copied.0.join("c.lrcat");
+        std::fs::create_dir_all(&copied.0)
+            .and_then(|()| std::fs::copy(path, &copy))
+            .and_then(|_| std::fs::copy(&log, copied.0.join("c.lrcat-wal")))
+            .context("the catalog could not be copied for reading")?;
+        return Ok((Connection::open(copy)?, Some(copied)));
     }
     let mut address = String::from("file:");
     let place = path.to_str().context("the catalog's name cannot be read")?.replace('\\', "/");
@@ -289,7 +286,7 @@ impl Lightroom {
         let (data, copy) = open(&path)?;
         let mut catalog = Self {
             data,
-            copy,
+            _copy: copy,
             version: None,
             roots: Vec::new(),
             photos: Vec::new(),

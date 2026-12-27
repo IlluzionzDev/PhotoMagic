@@ -43,10 +43,13 @@ const SHARED: [(&str, &str); 1] = [("rawler", "LGPL-2.1")];
 /// What cargo knows about PhotoMagic and all it is made of, on this system.
 pub fn metadata() -> Result<Value> {
     let version = String::from_utf8(output(Command::new("rustc").arg("-vV"))?)?;
-    let host = version.lines().find_map(|l| l.strip_prefix("host: ")).context("no host")?;
+    metadata_for(version.lines().find_map(|l| l.strip_prefix("host: ")).context("no host")?)
+}
+
+fn metadata_for(system: &str) -> Result<Value> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
-    command.args(["metadata", "--format-version", "1", "--locked", "--filter-platform", host]);
+    command.args(["metadata", "--format-version", "1", "--locked", "--filter-platform", system]);
     Ok(serde_json::from_slice(&output(command.current_dir(root()))?)?)
 }
 
@@ -181,6 +184,9 @@ fn usual_text(licence: &str, holder: &str) -> Result<String> {
     if parts.contains(&"BSD-3-Clause") {
         return Ok(format!("{year_and_name}\n\n{}", include_str!("bsd-3-clause.txt").trim()));
     }
+    if parts.contains(&"BSL-1.0") {
+        return Ok(format!("{year_and_name}\n\n{}", include_str!("bsl-1.0.txt").trim()));
+    }
     if parts.contains(&"Apache-2.0") {
         let link = "https://www.apache.org/licenses/LICENSE-2.0";
         return Ok(format!(
@@ -303,15 +309,21 @@ mod tests {
 
     #[test]
     fn everything_in_the_app_has_a_licence_that_fits() {
-        let page = page(&metadata().unwrap()).unwrap();
-        for name in ["slint 1.", "rawler 0.", "wgpu 30.", "ONNX Runtime 1."] {
-            assert!(page.contains(name), "{name}");
+        // Each system needs a few things that the others do without.
+        let systems =
+            ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"];
+        for system in systems {
+            let page = page(&metadata_for(system).unwrap());
+            let page = page.unwrap_or_else(|e| panic!("{system}: {e:#}"));
+            for name in ["slint 1.", "rawler 0.", "wgpu 30.", "ONNX Runtime 1."] {
+                assert!(page.contains(name), "{system}: {name}");
+            }
+            assert!(page.contains("GNU LESSER GENERAL PUBLIC LICENSE"));
+            assert!(page.contains("Slint Royalty-free"));
+            // Only under a licence that was not chosen.
+            assert!(!page.contains("GNU GENERAL PUBLIC LICENSE\n                       Version 3"));
+            // What only helps to build the app is not in it.
+            assert!(!page.contains("slint-build 1."));
         }
-        assert!(page.contains("GNU LESSER GENERAL PUBLIC LICENSE"));
-        assert!(page.contains("Slint Royalty-free"));
-        // Only under a licence that was not chosen.
-        assert!(!page.contains("GNU GENERAL PUBLIC LICENSE\n                       Version 3"));
-        // What only helps to build the app is not in it.
-        assert!(!page.contains("slint-build 1."));
     }
 }

@@ -225,15 +225,10 @@ mod tests {
             scratch.file(file, b"x");
         }
         let found = find_photos(&scratch.0, &|| false).unwrap();
-        let names: Vec<_> = found
-            .photos
-            .iter()
-            .map(|p| p.strip_prefix(&scratch.0).unwrap().to_str().unwrap())
-            .collect();
-        assert_eq!(
-            (names, found.others, found.paired),
-            (vec!["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw", "b/scan.jpg"], 1, 1)
-        );
+        let names: Vec<_> =
+            found.photos.iter().map(|p| p.strip_prefix(&scratch.0).unwrap()).collect();
+        let expected = ["1.cr3", "2.CR3", "b/3.nef", "b/c/4.arw", "b/scan.jpg"].map(Path::new);
+        assert_eq!((names, found.others, found.paired), (expected.to_vec(), 1, 1));
         let beside = beside_raw(&[scratch.0.join("1.cr3"), scratch.0.join("2.CR3")]);
         assert_eq!(beside[&scratch.0.join("1.cr3")], [scratch.0.join("1.JPG")]);
         assert_eq!(beside.len(), 1);

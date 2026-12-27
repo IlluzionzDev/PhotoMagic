@@ -954,7 +954,12 @@ fn a_failed_write_is_reported_once_and_tried_again() {
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let (mut library, _) = busy();
     opened.catalog.write(std::mem::take(&mut library.writes));
-    std::thread::sleep(Duration::from_millis(5600));
+    let start = std::time::Instant::now();
+    while messages.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // By now it has started to try again.
+    std::thread::sleep(Duration::from_millis(600));
     assert_eq!(messages.lock().unwrap().len(), 1);
     other.execute_batch("COMMIT").unwrap();
     drop(opened);
@@ -1013,14 +1018,15 @@ fn it_is_known_what_was_exported_and_what_has_changed_since() {
         l.save_edit(id, look, Edit { settings, ..Edit::default() }, Default::default());
     };
     brighter(&mut l, photos[1], 1.0);
+    let out = |name: &str| Path::new("/out").join(name);
     for (i, name) in ["One.jpg", "two.jpg", "three.jpg"].into_iter().enumerate() {
         let look = l.photo(photos[i]).unwrap().look;
-        l.note_made(&Path::new("/out").join(name), photos[i], look, ("{name}", "JPEG", ""));
+        l.note_made(&out(name), photos[i], look, ("{name}", "JPEG", ""));
     }
     brighter(&mut l, photos[1], 2.0);
     // This file took the place of the first one.
     let look = l.photo(photos[3]).unwrap().look;
-    l.note_made(Path::new("/out/one.jpg"), photos[3], look, ("{name}", "JPEG", ""));
+    l.note_made(&out("one.jpg"), photos[3], look, ("{name}", "JPEG", ""));
     let opened = open(&scratch.0);
     opened.catalog.write(std::mem::take(&mut l.writes));
     drop(opened);
@@ -1028,9 +1034,9 @@ fn it_is_known_what_was_exported_and_what_has_changed_since() {
         let states = photos.iter().map(|id| l.export_state(l.photo(*id).unwrap()));
         use ExportState as E;
         assert_eq!(states.collect::<Vec<_>>(), [E::Done, E::Outdated, E::Done, E::Done]);
-        assert_eq!(l.made_as(Path::new("/OUT/one.jpg")).unwrap().photo, photos[3]);
+        assert_eq!(l.made_as(&Path::new("/OUT").join("one.jpg")).unwrap().photo, photos[3]);
         assert_eq!(l.files_made(photos[0]).count(), 0);
-        assert_eq!(&*l.files_made(photos[1]).next().unwrap().path, "/out/two.jpg");
+        assert_eq!(Path::new(&*l.files_made(photos[1]).next().unwrap().path), out("two.jpg"));
         let mut query = Query::default();
         query.filter.exported = Some(E::Outdated);
         assert_eq!(l.list(&query).photos, [photos[1]]);

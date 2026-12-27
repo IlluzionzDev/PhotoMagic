@@ -120,6 +120,7 @@ mod tests {
         assert_eq!(short_path(path, 40), "…/2026/Smith wedding/Delivery/Finals");
         assert_eq!(short_path(path, 3), "…/Finals");
         let home = std::env::home_dir().unwrap();
-        assert_eq!(short_path(&home.join("Pictures"), 60), "~/Pictures");
+        let pictures = Path::new("~").join("Pictures").display().to_string();
+        assert_eq!(short_path(&home.join("Pictures"), 60), pictures);
     }
 }

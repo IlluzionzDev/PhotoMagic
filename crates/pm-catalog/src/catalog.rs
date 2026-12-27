@@ -338,7 +338,8 @@ pub fn back_up(catalog: &Path, at_once: bool) -> Result<Option<PathBuf>> {
         let connection = db::open_reader(catalog)?;
         connection.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
         check(&partial)?;
-        fs::File::open(&partial)?.sync_all()?;
+        // Windows does this only for a file that may be written to.
+        fs::OpenOptions::new().write(true).open(&partial)?.sync_all()?;
         Ok(())
     };
     let done = into.join(format!("{}.db", file_time(time)));

@@ -574,3 +574,45 @@ impl Gpu {
         Ok(taken)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pm_profile::ProfileLibrary;
+
+    use super::*;
+    use crate::{Develop, DisplaySpace, HistogramReader, Presenter, StillRenderer, ThumbnailGrid};
+
+    /// Every system has a shader compiler of its own, and each is fussy about something
+    /// else. This says all that one of them has to say at once.
+    #[test]
+    fn every_step_can_be_built_on_this_system() {
+        let Ok(mut gpu) = Gpu::headless() else { return };
+        let problems = Arc::new(Mutex::new(Vec::new()));
+        let found = problems.clone();
+        let note = move |problem: wgpu::Error| found.lock().unwrap().push(problem.to_string());
+        gpu.device.on_uncaptured_error(Arc::new(note));
+        // Nobody else takes a step away to build it.
+        gpu.steps = Arc::new(Bringing(Arc::default()));
+
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        Presenter::new(&gpu, format, DisplaySpace::Srgb);
+        ThumbnailGrid::new(&gpu, DisplaySpace::Srgb, 64, 4);
+        HistogramReader::new(&gpu);
+        StillRenderer::new(&gpu, Arc::new(Develop::new(&gpu, Arc::new(ProfileLibrary::builtin()))));
+        let steps: Vec<Step> = gpu.steps.0.steps().iter_mut().flat_map(|s| s.drain(..)).collect();
+        assert!(steps.len() > 30, "{}", steps.len());
+        let start = Instant::now();
+        for step in &steps {
+            let _ = std::ops::Deref::deref(step);
+        }
+        println!("{} steps in {} ms", steps.len(), start.elapsed().as_millis());
+        let problems = problems.lock().unwrap();
+        assert!(
+            problems.is_empty(),
+            "{} of {}:\n{}",
+            problems.len(),
+            steps.len(),
+            problems.join("\n")
+        );
+    }
+}
