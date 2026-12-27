@@ -335,7 +335,7 @@ mod tests {
             &ui.create_view(&Default::default()),
             &window.create_view(&Default::default()),
         );
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         let shown = gpu.read_texture(&window).unwrap();
         // Nothing is further than a step from what it should be.
         assert!(shown.as_chunks::<4>().0.iter().all(|p| (100..=101).contains(&p[1])));
@@ -383,7 +383,7 @@ mod tests {
             &ui.create_view(&Default::default()),
             &window.create_view(&Default::default()),
         );
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         let shown = gpu.read_texture(&window).unwrap();
         for (i, pixel) in shown.as_chunks::<4>().0.iter().enumerate() {
             let want = if (i as u32 % width) < width / 2 { 0 } else { 255 };

@@ -207,7 +207,7 @@ fn bench_amount(file: &Path) -> Result<()> {
             develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
             let view = target.create_view(&Default::default());
             histogram.record(&mut encoder, &view, SCREEN);
-            gpu.queue.submit([encoder.finish()]);
+            gpu.submit(encoder);
             gpu.wait();
         };
         Timings::collect(100, |i| {
@@ -528,7 +528,7 @@ fn on_screen(
         headroom: 0.0,
     };
     develop.render(&mut encoder, &mut View::default(), &scene, &target);
-    gpu.queue.submit([encoder.finish()]);
+    gpu.submit(encoder);
     let rgb = gpu
         .read_texture(&target)?
         .as_chunks::<8>()
@@ -1303,7 +1303,7 @@ fn bench_sliders(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                 develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
                 let view = target.create_view(&Default::default());
                 histogram.record(&mut encoder, &view, SCREEN);
-                gpu.queue.submit([encoder.finish()]);
+                gpu.submit(encoder);
                 gpu.wait();
             })
             .report(&format!("{slider}: {megapixels:.0} MP at {name}"), 16.0);
@@ -1457,7 +1457,7 @@ fn bench_masks(gpu: &Gpu, develop: &Develop, raw: &RawPhoto) {
                 develop.render_changes(&mut encoder, &mut drawing, &scene, &target);
                 let view = target.create_view(&Default::default());
                 histogram.record(&mut encoder, &view, SCREEN);
-                gpu.queue.submit([encoder.finish()]);
+                gpu.submit(encoder);
                 gpu.wait();
             };
             // The first frame does whatever the last test left to do. When the masks
@@ -1496,7 +1496,7 @@ fn drawn_part(
     let target = gpu.photo_target(size);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     develop.render_part(&mut encoder, view, scene, from, &target);
-    gpu.queue.submit([encoder.finish()]);
+    gpu.submit(encoder);
     let texels = gpu.read_texture(&target)?;
     let whole = |p: &[u8; 8]| {
         [0, 2, 4].map(|i| {
@@ -1804,7 +1804,7 @@ fn bench_detail(file: &Path) -> Result<()> {
         develop.add_detail(&mut photo, reuse);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         gpu.end_timed_frame(&mut encoder);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         gpu.wait();
         // The first round counts what was drawn before it too.
         for (name, time) in gpu.times() {
@@ -1903,7 +1903,7 @@ fn bench_stages(file: &Path) -> Result<()> {
                 let view = target.create_view(&Default::default());
                 histogram.record(&mut encoder, &view, SCREEN);
                 gpu.end_timed_frame(&mut encoder);
-                gpu.queue.submit([encoder.finish()]);
+                gpu.submit(encoder);
                 let recorded = start.elapsed().as_secs_f64() * 1000.0;
                 gpu.wait();
                 let done = start.elapsed().as_secs_f64() * 1000.0;
@@ -1985,7 +1985,7 @@ fn bench_grid(gpu: &Gpu, target: &wgpu::Texture, size: (u32, u32)) {
         let tiles: Vec<Tile> = visible.map(tile).collect();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         blank += grid.render(&mut encoder, &tiles, target);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         gpu.wait();
     });
     let shown = layout.visible(0.0, size.1 as f32).len();

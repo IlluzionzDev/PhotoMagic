@@ -93,7 +93,7 @@ impl<'a> Window<'a> {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let develop = &self.studio.stills.develop;
         develop.render_changes(&mut encoder, &mut self.view, &scene, &self.target);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         pixels(self.studio, &self.target)
     }
 
@@ -103,7 +103,7 @@ impl<'a> Window<'a> {
         let scene = self.scene(settings, placement);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         self.studio.stills.develop.render(&mut encoder, &mut self.view, &scene, &self.target);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         pixels(self.studio, &self.target)
     }
 
@@ -115,7 +115,7 @@ impl<'a> Window<'a> {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let develop = &self.studio.stills.develop;
         develop.render(&mut encoder, &mut View::default(), &scene, &target);
-        gpu.queue.submit([encoder.finish()]);
+        gpu.submit(encoder);
         pixels(self.studio, &target)
     }
 

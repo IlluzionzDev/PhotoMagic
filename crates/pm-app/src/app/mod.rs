@@ -285,7 +285,7 @@ impl App {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
         };
-        surface.configure(&gpu.device, &config);
+        gpu.configure(&surface, &config);
         lap("surface");
         if tracing() {
             eprintln!("window: {format:?}, {color_space:?}");
@@ -686,7 +686,7 @@ impl App {
                 if size.width > 0 && size.height > 0 {
                     self.config.width = size.width;
                     self.config.height = size.height;
-                    self.surface.configure(&self.gpu.device, &self.config);
+                    self.gpu.configure(&self.surface, &self.config);
                     self.ui_texture = ui_texture(&self.gpu, (size.width, size.height));
                     self.ui_window.resized(size.width, size.height);
                     self.fit_width();
@@ -890,7 +890,7 @@ impl App {
         let (format, space) = self.bright.filter(|_| shines).unwrap_or(self.ordinary);
         if (format, space) != (self.config.format, self.config.color_space) {
             (self.config.format, self.config.color_space) = (format, space);
-            self.surface.configure(&self.gpu.device, &self.config);
+            self.gpu.configure(&self.surface, &self.config);
             self.presenter.set_format(format);
             self.model.borrow_mut().dirty = true;
         }
@@ -963,7 +963,7 @@ impl App {
         let frame = match self.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => Some(frame),
             Current::Outdated | Current::Lost => {
-                self.surface.configure(&self.gpu.device, &self.config);
+                self.gpu.configure(&self.surface, &self.config);
                 self.window.request_redraw();
                 None
             }
@@ -987,7 +987,7 @@ impl App {
                 &frame.texture.create_view(&Default::default()),
             );
         }
-        self.last_frame = Some(self.gpu.queue.submit([encoder.finish()]));
+        self.last_frame = Some(self.gpu.submit(encoder));
         if measured {
             self.histogram.submitted();
         }
@@ -1319,7 +1319,7 @@ impl App {
         let mut presenter = Presenter::new(&self.gpu, format, display);
         presenter.surround = self.presenter.surround;
         draw(&mut presenter, &mut encoder, &target.create_view(&Default::default()));
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         let pixels = self.gpu.read_texture(&target)?;
         let rgb = pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         image::RgbImage::from_raw(size.0, size.1, rgb).context("unexpected screenshot size")

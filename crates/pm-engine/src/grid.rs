@@ -328,7 +328,7 @@ impl ThumbnailGrid {
             larger.atlas.as_image_copy(),
             wgpu::Extent3d { width: self.side, height: self.side, depth_or_array_layers: kept },
         );
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         larger.slots.take_over(&self.slots, kept as usize);
         larger.held[..kept as usize].copy_from_slice(&self.held[..kept as usize]);
         (larger.scale, larger.surround) = (self.scale, self.surround);

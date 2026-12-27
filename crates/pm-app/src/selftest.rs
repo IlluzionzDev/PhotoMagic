@@ -205,6 +205,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     if part == "looks" {
         return looks::run(app, folder);
     }
+    if part == "resizing" {
+        return windows::resized_while_busy(app);
+    }
     if part == "states" {
         return states::run(app, folder);
     }

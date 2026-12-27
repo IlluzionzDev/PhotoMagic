@@ -90,7 +90,7 @@ impl Second {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
         };
-        surface.configure(&app.gpu.device, &config);
+        app.gpu.configure(&surface, &config);
         Ok(Self {
             presenter: Presenter::new(&app.gpu, format, display),
             target: app.gpu.photo_target((config.width, config.height)),
@@ -177,7 +177,7 @@ impl App {
             WindowEvent::RedrawRequested => return self.draw_second(),
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 (second.config.width, second.config.height) = (size.width, size.height);
-                second.surface.configure(&self.gpu.device, &second.config);
+                self.gpu.configure(&second.surface, &second.config);
                 second.target = self.gpu.photo_target((size.width, size.height));
                 second.due = true;
             }
@@ -291,7 +291,7 @@ impl App {
         let frame = match second.surface.get_current_texture() {
             Current::Success(frame) | Current::Suboptimal(frame) => Some(frame),
             Current::Outdated | Current::Lost => {
-                second.surface.configure(&self.gpu.device, &second.config);
+                self.gpu.configure(&second.surface, &second.config);
                 second.due = true;
                 None
             }
@@ -312,7 +312,7 @@ impl App {
                 &frame.texture.create_view(&Default::default()),
             );
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         if let Some(frame) = frame {
             second.window.pre_present_notify();
             self.gpu.queue.present(frame);

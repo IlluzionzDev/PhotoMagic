@@ -579,7 +579,7 @@ impl Develop {
             copy.as_image_copy(),
             copy.size(),
         );
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         let bytes = self.gpu.read_texture(&copy)?;
         let light = |p: &[u8; 8]| {
             [0, 2, 4]

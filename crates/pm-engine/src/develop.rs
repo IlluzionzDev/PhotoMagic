@@ -465,7 +465,7 @@ impl Develop {
                 (2, Res::TextureView(&view(detail))),
             ];
             self.pass(&mut encoder, &self.colour_full, &entries, size);
-            self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.submit(encoder);
             return;
         }
         // Only the red and blue pixels of each row: see detail.wgsl.
@@ -687,7 +687,7 @@ impl Develop {
             spot.as_image_copy(),
             spot.size(),
         );
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         let bytes = self.gpu.read_texture(&spot)?;
         let texels: Vec<[f32; 4]> = bytes
             .as_chunks::<8>()
@@ -725,7 +725,7 @@ impl Develop {
         };
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.render(&mut encoder, &mut View::default(), &scene, &target);
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         let bytes = self.gpu.read_texture(&target)?;
         // Hues are averaged as directions, so red does not come out as cyan.
         let mut sum = [0.0f32; 4];

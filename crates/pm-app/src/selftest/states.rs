@@ -10,11 +10,15 @@ use super::*;
 use crate::model::{ExportScope, Held, Model, Offer, Report};
 
 /// Gives the window another size, as if somebody had dragged its corner.
-fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
+pub fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
+    resize_only(app, width, height)?;
+    settle(app)
+}
+
+pub fn resize_only(app: &mut App, width: f32, height: f32) -> Result<()> {
     let wanted = LogicalSize::new(width, height).to_physical::<u32>(app.window.scale_factor());
     _ = app.window.request_inner_size(wanted);
-    app.window_event(WindowEvent::Resized(wanted))?;
-    settle(app)
+    app.window_event(WindowEvent::Resized(wanted))
 }
 
 fn point_at(app: &mut App, x: f32, y: f32) {

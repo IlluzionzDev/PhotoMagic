@@ -6,6 +6,7 @@ use crate::model::Row;
 
 pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     second_window(app, folder)?;
+    resized_while_busy(app)?;
 
     command(app, Command::Welcome)?;
     screenshot(app, folder, "130-welcome")?;
@@ -35,6 +36,31 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     ensure!(result.is_err(), "a crash was not caught");
     println!("help: every window was shown");
     Ok(())
+}
+
+/// Somebody drags the corner of the window while other threads keep the graphics chip
+/// busy.
+pub fn resized_while_busy(app: &mut App) -> Result<()> {
+    command(app, Command::Library)?;
+    let all = app.model.borrow().photos.len();
+    super::looks::choose(app, 0..all.min(60))?;
+    command(app, Command::AutoTone)?;
+    let start = Instant::now();
+    let mut times = 0;
+    while app.is_working() && start.elapsed() < Duration::from_secs(40) {
+        times += 1;
+        let more = (times % 40) as f32 * 4.0;
+        super::states::resize_only(app, 1200.0 + more, 760.0 + more / 2.0)?;
+        app.act()?;
+        app.idle()?;
+        app.draw()?;
+    }
+    ensure!(times > 20, "it was over after {times} sizes");
+    println!("resized {times} times while photos were changed");
+    app.wait_for_frame();
+    super::states::resize(app, 1280.0, 780.0)?;
+    wait_until(app, "the rest", |app| !app.is_working())?;
+    command(app, Command::Undo)
 }
 
 /// When nobody does anything, nothing is drawn, whatever is on screen.

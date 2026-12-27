@@ -270,7 +270,7 @@ fn shown_at(studio: &Studio, photo: &Photo, settings: &Settings, zoom: f32) -> (
     let scene = pm_engine::Scene { photo, settings, placement, space, show, headroom: 0.0 };
     let mut encoder = studio.gpu.device.create_command_encoder(&Default::default());
     studio.stills.develop.render(&mut encoder, &mut View::default(), &scene, &target);
-    studio.gpu.queue.submit([encoder.finish()]);
+    studio.gpu.submit(encoder);
     let bytes = studio.gpu.read_texture(&target).unwrap();
     let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     let green = |p: &[u8; 8]| decode(f16::from_le_bytes([p[2], p[3]]).to_f32());

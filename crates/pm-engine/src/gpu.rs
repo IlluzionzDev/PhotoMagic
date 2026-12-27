@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -15,6 +15,8 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Closed while a window gets another size.
+    gate: Arc<RwLock<()>>,
     /// Only benchmarks have one.
     pub(crate) timer: Option<Arc<Timer>>,
     /// Whether pictures go to a window, which must never be kept waiting.
@@ -150,12 +152,12 @@ impl Pieces<'_> {
     /// Starts what has been recorded, once the piece before the last is done.
     pub(crate) fn submit(&mut self, encoder: wgpu::CommandEncoder) {
         if !self.patient {
-            self.gpu.queue.submit([encoder.finish()]);
+            self.gpu.submit(encoder);
             return;
         }
         let done = Done::default();
         encoder.on_submitted_work_done(done.setter());
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.submit(encoder);
         if let Some(before) = self.before.replace(done) {
             self.gpu.wait_for(&before);
         }
@@ -215,7 +217,8 @@ impl Gpu {
         let timer =
             device.features().contains(TIMES).then(|| Arc::new(Timer::new(&device, &queue)));
         let steps = Arc::new(build_steps());
-        Ok(Self { instance, adapter, device, queue, timer, shown: surface.is_some(), steps })
+        let (shown, gate) = (surface.is_some(), Arc::default());
+        Ok(Self { instance, adapter, device, queue, gate, timer, shown, steps })
     }
 
     pub fn headless() -> Result<Self> {
@@ -259,6 +262,24 @@ impl Gpu {
     /// Blocks until the GPU has finished everything submitted so far.
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Hands work over to the graphics card. All threads but the one of the windows have
+    /// to do it here, and not by themselves: see [`Self::configure`].
+    pub fn submit(&self, encoder: wgpu::CommandEncoder) -> wgpu::SubmissionIndex {
+        let commands = encoder.finish();
+        let _open = self.gate.read().unwrap_or_else(PoisonError::into_inner);
+        self.queue.submit([commands])
+    }
+
+    /// Gives a window's surface its size and format.
+    ///
+    /// wgpu waits until nothing is under way for that. If another thread hands over
+    /// more at that very moment, wgpu 30 stops the program, or else forgets to tell the
+    /// others that their work is done. So nobody gets to do that in the meantime.
+    pub fn configure(&self, surface: &wgpu::Surface, config: &wgpu::SurfaceConfiguration) {
+        let _closed = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        surface.configure(&self.device, config);
     }
 
     /// For work that comes in pieces. If patient, whoever hands them over waits
@@ -528,7 +549,7 @@ impl Gpu {
             wgpu::TexelCopyBufferInfo { buffer: &room.buffer, layout },
             texture.size(),
         );
-        self.queue.submit([encoder.finish()]);
+        self.submit(encoder);
         let done = Done::default();
         let set = done.setter();
         room.buffer.slice(..).map_async(wgpu::MapMode::Read, |_| set());

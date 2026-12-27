@@ -132,7 +132,7 @@ pub fn showing(
     let scene =
         Scene { photo, settings, placement, space: DisplaySpace::Srgb, show, headroom: 0.0 };
     studio.stills.develop.render(&mut encoder, view, &scene, &target);
-    gpu.queue.submit([encoder.finish()]);
+    gpu.submit(encoder);
     let value = |p: &[u8], i: usize| f16::from_le_bytes([p[i], p[i + 1]]).to_f32();
     let bytes = gpu.read_texture(&target).unwrap();
     let pixels = bytes.as_chunks::<8>().0;
