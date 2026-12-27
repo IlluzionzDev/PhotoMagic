@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pm_edit::Settings;
 use pm_engine::{Develop, Gpu};
@@ -146,8 +146,11 @@ fn exports_can_wait_and_be_cancelled() {
     assert!(matches!(batch.next().result.unwrap(), Made::Skipped(_)));
     // Two are left, of which one may have begun.
     let dropped = batch.exporter.cancel_waiting();
-    let rest = std::iter::from_fn(|| batch.outcomes.recv_timeout(Duration::from_secs(2)).ok());
-    assert_eq!(rest.count() + dropped, 2);
+    assert!(dropped <= 2, "{dropped}");
+    for _ in dropped..2 {
+        batch.next();
+    }
+    assert!(batch.outcomes.recv_timeout(Duration::from_millis(100)).is_err(), "that was all");
 }
 
 #[test]
@@ -155,14 +158,16 @@ fn a_photo_that_was_read_ahead_waits_and_can_be_dropped() {
     let Some(batch) = Batch::new("ahead") else { return };
     let photo = batch.sample("one", 4);
     let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let start = Instant::now();
     for name in names {
         batch.add(&photo, vec![output(name, batch.options())]);
     }
     assert!(batch.next().result.is_ok());
     batch.exporter.pause(true);
     // What had begun is finished. The photo after it has been read by then, and
-    // has to wait like those that have not.
-    let quiet = Duration::from_millis(600);
+    // has to wait like those that have not. Without a graphics card, each takes
+    // seconds, and the first longer than the others.
+    let quiet = (2 * start.elapsed()).max(Duration::from_millis(600));
     let begun = 1 + std::iter::from_fn(|| batch.outcomes.recv_timeout(quiet).ok()).count();
     assert!(begun < names.len(), "it was to wait");
     let dropped = batch.exporter.cancel_waiting();
