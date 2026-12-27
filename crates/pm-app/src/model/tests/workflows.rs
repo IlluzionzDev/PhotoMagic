@@ -632,13 +632,19 @@ fn rejected_photos_are_left_out_of_long_jobs_unless_nothing_else_is_selected() {
 #[test]
 fn a_small_window_has_everything_in_one_menu() {
     let mut m = several();
-    m.open_more_list([0.0, 0.0]);
+    m.open_more_list([0.0, 0.0], true);
     let menu = m.menu.clone().unwrap();
     let names: Vec<&str> = menu.lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(
-        (names[1], names[3], names.last().copied()),
-        ("Match light to this photo", "First look", Some("All presets…"))
+        names[..5],
+        ["Paste settings", "Match light to this photo", "", "Workflows", "First look"]
     );
+    assert_eq!(names.last(), Some(&"All presets…"));
+    // The name of a group is nothing to choose.
+    m.menu_choose(3);
+    assert!(m.menu.is_some() && m.actions.is_empty());
+    m.open_more_list([0.0, 0.0], false);
+    assert_eq!(m.menu.unwrap().lines[0].text, "Match light to this photo", "that is on the bar");
 }
 
 #[test]

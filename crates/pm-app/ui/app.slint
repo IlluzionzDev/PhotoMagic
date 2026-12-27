@@ -28,7 +28,7 @@ export {
     Adjust, AiModels, AiRow, Browse, Column, Commands, Culling, Details, Dialog, Dialogs, Exporting, ExportForm,
     ExportKind, ExportPresetRow, Fact, Filters, Flow, Frame, GroupRow, Handle, Helping, HelpLine, Icons, Importing, ItemRow, JobRow,
     Keys, MenuLine, Merging, Proofing, Knob, MaskRow, PartRow, PopupMenu, PresetRow, QuickRow, Retouch, RowKind, Rows, RuleRow, RootRow, SectionRow,
-    ShortcutRow, SliderRow, SourceRow, Sources, StepForm, StepKind, StepRow, Swatch, Tag, TakingOver, Theme, ValueRow,
+    ShortcutRow, SliderRow, SourceRow, Sources, StepForm, StepKind, StepRow, Swatch, Tag, TakingOver, Theme, Tip, ValueRow,
     WorkflowRow,
 }
 
@@ -233,9 +233,15 @@ component EmptyState inherits VerticalLayout {
             primary: true;
             clicked => { Importing.choose-folder(0, self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
+        if Stage.empty == 3 && Filters.unseen > 0: TextButton {
+            text: "Look at them…";
+            primary: true;
+            clicked => { Filters.cull-unseen(); }
+        }
         if Stage.empty == 3 && Filters.elsewhere > 0: TextButton {
             text: "Look in all photos";
-            primary: true;
+            primary: Filters.unseen == 0;
+            active: true;
             clicked => { Filters.look-everywhere(); }
         }
         if Stage.empty == 3: TextButton { text: "Clear the filter"; active: true; clicked => { Filters.clear(); } }
@@ -250,7 +256,7 @@ component PhotoArea inherits Rectangle {
         y: Stage.ring.y;
         width: Stage.ring.width;
         height: Stage.ring.height;
-        border-width: 1.5px;
+        border-width: 3px;
         border-radius: Theme.corner;
         border-color: Theme.accent;
     }
@@ -386,6 +392,7 @@ component ScreenButton inherits Rectangle {
     height: 26px;
     border-radius: Theme.corner;
     background: root.active ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: tab;
     accessible-label: root.text;
     accessible-item-selected: root.active;
@@ -447,6 +454,7 @@ component ActivityButton inherits Rectangle {
     border-radius: Theme.corner;
     clip: true;
     background: Flow.is-open ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: "Activity";
     accessible-action-default => { Flow.toggle-activity(); }
@@ -673,6 +681,7 @@ export component App inherits Window {
                         icon: Icons.export;
                         text: "Export";
                         primary: true;
+                        calm: Adjust.cropping;
                         enabled: Flow.count > 0 && root.screen != 5;
                         command: "Export";
                     }

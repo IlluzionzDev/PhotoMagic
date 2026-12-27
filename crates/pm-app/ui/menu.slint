@@ -8,8 +8,9 @@ export struct MenuLine {
     usable: bool,
     // In use right now.
     on: bool,
-    // Only a line between groups.
+    // Only a line between groups, or the name of one.
     rule: bool,
+    heading: bool,
 }
 
 // The menu at the pointer. What is in it and what it does is up to the model.
@@ -74,7 +75,9 @@ component MenuBox inherits Rectangle {
                     // Names of collections and workflows can be long.
                     max-width: 300px;
                     text: line.text;
-                    color: !line.usable ? Theme.faint : chosen ? Theme.bright : Theme.text;
+                    color: line.heading ? Theme.quiet : !line.usable ? Theme.faint : chosen ? Theme.bright : Theme.text;
+                    font-size: line.heading ? Theme.small : Theme.body;
+                    font-weight: line.heading ? 600 : 400;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -89,7 +92,7 @@ component MenuBox inherits Rectangle {
                     Icon { path: Icons.check; size: 13px; colour: Theme.accent; }
                 }
             }
-            if !line.rule: TouchArea {
+            if !line.rule && !line.heading: TouchArea {
                 changed has-hover => { PopupMenu.point(index, self.has-hover); }
                 clicked => { PopupMenu.choose(index); }
             }

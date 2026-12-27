@@ -47,6 +47,7 @@ impl App {
             for action in actions {
                 self.perform(action);
             }
+            self.tell_of_exports();
         }
     }
 
@@ -264,6 +265,7 @@ impl App {
             Action::TakeTaskOffer(id) => self.take_task_offer(id),
             Action::UndoTask(id) => self.undo_task(id),
             Action::ForgetTasks => self.forget_tasks(),
+            Action::UseUp(report) => self.use_up(&report),
             Action::Copy(text) => {
                 let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(text));
                 match copied {
@@ -282,7 +284,7 @@ impl App {
             Action::DeleteModel(skill) => self.delete_model(skill),
             Action::ClearResults => {
                 self.helpers.assistant.saved.clear();
-                self.model.borrow_mut().ai.saved = 0;
+                self.model.borrow_mut().ai.saved = self.helpers.assistant.saved.size();
             }
             Action::Warn(text) => self.say(text, true),
             Action::PutOff(wish, why) => {
@@ -324,12 +326,11 @@ impl App {
                 self.model.borrow_mut().go_on_with_rules(id, name, rules);
             }
             Offer::GoOn(left) | Offer::DoRest(left) => {
-                let mut model = self.model.borrow_mut();
-                left.into_iter().for_each(|again| model.try_again(again));
+                self.model.borrow_mut().try_all_again(left);
             }
             Offer::ShowImport(import) => self.show_import(import),
             Offer::TryAgain(again) | Offer::DoAnyway(again) => {
-                self.model.borrow_mut().try_again(*again);
+                self.model.borrow_mut().try_all_again(vec![*again]);
             }
             Offer::FromLibrary(photos) => self.model.borrow_mut().remove_from_library(&photos),
             Offer::Continue(then) => self.model.borrow_mut().continue_with(then),
@@ -347,6 +348,7 @@ impl App {
             Offer::FindFolder(folder) => self.find_folder(&folder),
             Offer::GetModel => self.model.borrow_mut().ask_for_missing(),
             Offer::Culling => self.model.borrow_mut().show_culling(),
+            Offer::CullUnseen => self.model.borrow_mut().cull_unseen(),
             Offer::OpenPage(address) => {
                 self.model.borrow_mut().actions.push(Action::OpenPage(address));
             }

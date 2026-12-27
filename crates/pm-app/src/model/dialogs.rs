@@ -447,9 +447,10 @@ impl Model {
 
     /// Does the same to those that it went wrong for.
     pub fn try_reported_again(&mut self) {
-        if let Some(Dialog::Report(super::Report { again, .. })) = self.dialog.clone() {
+        if let Some(Dialog::Report(report)) = self.dialog.clone() {
             self.close_dialog();
-            again.into_iter().for_each(|again| self.try_again(again));
+            self.actions.push(super::Action::UseUp(Box::new(report.clone())));
+            self.try_all_again(report.again);
         }
     }
 

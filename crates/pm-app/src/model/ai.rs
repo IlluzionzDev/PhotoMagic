@@ -4,6 +4,7 @@
 use pm_ai::Skill;
 use pm_edit::{Combine, SpotKind};
 
+use super::Again;
 use super::masks::ShapeKind;
 use super::workflows::Wish;
 use super::{Action, Dialog, Model, Offer, Tool};
@@ -41,12 +42,14 @@ pub struct Ai {
     coming: Vec<(Skill, Coming)>,
     /// What a dialog is waiting to do.
     then: Option<(Skill, Then)>,
+    /// What nobody is waiting for in front of the screen.
+    waits: Vec<(Skill, Then)>,
     /// What is being worked out for the photo on screen, and how far it is.
     pub busy: Option<(String, f32)>,
     /// Models that the photo on screen needs and that are not there.
     pub missing: Vec<Skill>,
-    /// Bytes that results take up on the disk.
-    pub saved: u64,
+    /// What results take up on the disk.
+    pub saved: pm_ai::Room,
 }
 
 impl Ai {
@@ -144,35 +147,88 @@ impl Model {
     /// A download has ended: well, because the user stopped it, or for a reason.
     pub fn model_arrived(&mut self, skill: Skill, problem: Option<String>) {
         let failed = problem.is_some() || !self.ai.has(skill);
-        self.ai.set(skill, Coming { share: None, problem: problem.unwrap_or_default() });
+        let problem = problem.unwrap_or_default();
+        self.ai.set(skill, Coming { share: None, problem: problem.clone() });
         if failed {
-            return;
+            return self.model_stays_away(skill, &problem);
         }
-        let waiting = self.dialog == Some(Dialog::GetModel(skill));
         let then = self.ai.then.take_if(|(s, _)| *s == skill).map(|(_, then)| then);
-        if waiting {
+        let mut waits = self.ai.waits.extract_if(.., |(s, _)| *s == skill).collect::<Vec<_>>();
+        let mut is_told = self.dialog == Some(Dialog::GetModel(skill));
+        if is_told {
             self.close_dialog();
-            return self.continue_with(then.unwrap_or(Then::Nothing));
+            self.continue_with(then.unwrap_or(Then::Nothing));
+        } else {
+            waits.extend(then.map(|then| (skill, then)));
         }
-        let ready = format!("“{}” is ready", skill.model().title);
-        let text = match &then {
-            // Whoever imported photos was waiting for nothing else.
-            Some(Then::Carry(wish)) if wish.arrives && self.dialog.is_none() => {
-                return self.continue_with(then.unwrap_or(Then::Nothing));
+        let title = skill.model().title;
+        for (_, then) in waits {
+            match then {
+                // Whoever imported photos was waiting for nothing else.
+                Then::Carry(wish) if wish.arrives && self.dialog.is_none() => {
+                    self.continue_with(Then::Carry(wish));
+                }
+                Then::Carry(wish) => {
+                    let photos = count(wish.photos.as_ref().map_or(0, Vec::len), "photo");
+                    let why = format!("can be done to {photos} now, as “{title}” is here");
+                    self.actions.push(Action::PutOff(wish, why));
+                }
+                Then::Cull | Then::Noise => {
+                    let text = format!("“{title}” is ready for what you wanted to do");
+                    let offer = Some(Offer::Continue(then));
+                    self.actions.push(Action::Say { text, offer });
+                }
+                _ => continue,
             }
-            Some(Then::Carry(wish)) => {
-                let photos = wish.photos.as_ref().map_or(0, Vec::len);
-                format!("{ready}. {} waits to be done to {}", wish.name, count(photos, "photo"))
-            }
-            Some(Then::Cull | Then::Noise) => format!("{ready} for what you wanted to do"),
-            _ => return self.say(ready),
-        };
-        let offer = then.map(Offer::Continue);
-        self.actions.push(Action::Say { text, offer });
+            is_told = true;
+        }
+        if !is_told {
+            self.say(format!("“{title}” is ready"));
+        }
     }
 
+    /// Whatever has waited for a model is listed, along with why it is not here. The user
+    /// has stopped the download if there is no `problem`.
+    fn model_stays_away(&mut self, skill: Skill, problem: &str) {
+        let title = skill.model().title;
+        let mut reason = problem.trim_end_matches('.').to_owned();
+        if let Some(first) = reason.get(..1) {
+            reason.replace_range(..1, &first.to_lowercase());
+        }
+        let why = match problem {
+            "" => format!("“{title}” was not downloaded"),
+            _ => format!("“{title}” could not be downloaded: {reason}"),
+        };
+        let waits = self.ai.waits.extract_if(.., |(s, _)| *s == skill).collect::<Vec<_>>();
+        let mut is_told = self.dialog == Some(Dialog::GetModel(skill))
+            || self.dialog == Some(Dialog::Models)
+            || problem.is_empty();
+        for (_, then) in waits {
+            let Then::Carry(wish) = then else { continue };
+            let photos = count(wish.photos.as_ref().map_or(0, Vec::len), "photo");
+            let text = format!("has not been done to {photos}, as {why}");
+            self.actions.push(Action::PutOff(wish, text));
+            is_told = true;
+        }
+        if !is_told {
+            self.actions.push(Action::Warn(why));
+        }
+    }
+
+    /// Does it once the model is here, whatever else needs one by then.
     pub(super) fn wait_for(&mut self, skill: Skill, then: Then) {
-        self.ai.then = Some((skill, then));
+        let wait = (skill, then);
+        if !self.ai.waits.contains(&wait) {
+            self.ai.waits.push(wait);
+        }
+    }
+
+    /// What is still to be done to photos once a model is here.
+    pub fn waits_for_models(&self) -> impl Iterator<Item = Again> {
+        self.ai.waits.iter().filter_map(|(_, then)| match then {
+            Then::Carry(wish) => Some(Again { stopped: true, ..wish.for_later()? }),
+            _ => None,
+        })
     }
 
     /// Does what a model was needed for.
@@ -192,14 +248,12 @@ impl Model {
     /// The dialog that asks for a model is closed. What it was for is still to be done
     /// if the model is on its way, to the photos that were meant.
     pub(super) fn put_off_wish(&mut self) {
-        let targets = self.targets();
-        let is_coming = self.ai.then.as_ref().is_some_and(|(s, _)| self.ai.is_coming(*s));
-        match &mut self.ai.then {
-            Some((_, Then::Carry(wish))) if is_coming => {
-                wish.photos.get_or_insert(targets);
-            }
-            Some((_, Then::Cull | Then::Noise)) if is_coming => {}
-            _ => self.ai.then = None,
+        let Some((skill, mut then)) = self.ai.then.take() else { return };
+        if let Then::Carry(wish) = &mut then {
+            wish.photos.get_or_insert_with(|| self.targets());
+        }
+        if self.ai.is_coming(skill) && matches!(then, Then::Carry(_) | Then::Cull | Then::Noise) {
+            self.wait_for(skill, then);
         }
     }
 

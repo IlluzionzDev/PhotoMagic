@@ -1856,6 +1856,34 @@ fn culling_finds_flaws_and_the_best_of_similar_shots() {
 }
 
 #[test]
+fn a_filter_for_flaws_says_which_photos_nobody_has_looked_at() {
+    let mut model = seen();
+    let photos = model.photos.clone();
+    assert!(model.not_looked_at().is_empty(), "nothing is looked for");
+    model.actions.clear();
+    model.look_for_flaws(1);
+    assert_eq!(model.photos, [photos[3]]);
+    assert_eq!(model.not_looked_at(), [photos[4]]);
+    let offered = |a: &Action| {
+        matches!(a, Action::Say { text, offer: Some(Offer::CullUnseen) }
+            if text == "One photo here has not been looked at yet")
+    };
+    assert!(model.actions.iter().any(offered));
+    model.cull_unseen();
+    assert_eq!(model.dialog, Some(Dialog::Culling));
+    assert_eq!(
+        (&model.cull_form.photos[..], model.cull_form.found.unseen.len()),
+        (&photos[4..], 1)
+    );
+    // Once that has happened, the filter tells everything.
+    model.close_dialog();
+    model.look_for_flaws(0);
+    see(&mut model, 4, 3, 90, 0);
+    model.look_for_flaws(1);
+    assert!(model.not_looked_at().is_empty());
+}
+
+#[test]
 fn what_culling_finds_can_be_selected_stacked_and_rejected() {
     let mut model = seen();
     let photos = model.photos.clone();

@@ -460,11 +460,6 @@ impl Model {
         self.kept_of(self.targets())
     }
 
-    /// The same as if all selected photos were to be changed together.
-    pub fn selection_to_edit(&self) -> (Vec<PhotoId>, usize) {
-        self.kept_of(self.selected())
-    }
-
     /// How many photos besides the current one get its settings, and how many do not as
     /// they are rejected.
     pub fn others_to_edit(&self) -> (usize, usize) {

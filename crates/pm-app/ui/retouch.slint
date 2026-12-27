@@ -113,7 +113,11 @@ component Eye inherits Rectangle {
             ? "M 0.7 4.5 Q 7.5 -3.4 14.3 4.5 Q 7.5 12.4 0.7 4.5 Z M 5.4 4.5 A 2.1 2.1 0 1 0 9.6 4.5 A 2.1 2.1 0 1 0 5.4 4.5"
             : "M 0.7 3 Q 7.5 10.9 14.3 3";
     }
-    TouchArea { clicked => { root.clicked(); } }
+    Touch {
+        tip: root.on ? "Switch off" : "Switch on";
+        about: root.on ? "The photo is shown without “" + root.name + "”, which is kept." : "";
+        clicked => { root.clicked(); }
+    }
     Reach { used => { root.clicked(); } }
 }
 
@@ -140,7 +144,12 @@ component Sign inherits Rectangle {
             : root.how == 1 ? "M 1 5 L 9 5"
             : "M 1.5 9 L 1.5 4.5 A 3.5 3.5 0 0 1 8.5 4.5 L 8.5 9";
     }
-    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    touch := Touch {
+        enabled: root.enabled;
+        tip: root.how == 0 ? "Adds to the mask" : root.how == 1 ? "Takes away from the mask" : "Only where both overlap";
+        about: "Click to change it.";
+        clicked => { root.clicked(); }
+    }
     Reach { usable: root.enabled; used => { root.clicked(); } }
 }
 
@@ -178,6 +187,7 @@ component MaskList inherits VerticalLayout {
                 width: parent.width - 12px;
                 border-radius: Theme.corner;
                 background: selected ? Theme.chosen : touch.has-hover || remove.hovered ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
             }
             touch := TouchArea {
                 clicked => { Retouch.choose-mask(index); }
@@ -289,7 +299,7 @@ component MaskList inherits VerticalLayout {
                     min-width: 70px;
                     preferred-width: 70px;
                     height: 24px;
-                    model: ["Brush", "Linear gradient", "Radial gradient", "Light range", "Colour range", "Subject", "Background", "Sky", "People", "Object", "Depth range"];
+                    model: ["Subject", "Background", "Sky", "People", "Object", "Depth range", "Brush", "Linear gradient", "Radial gradient", "Light range", "Colour range"];
                     current: -1;
                     otherwise: way;
                     list-width: 140px;
@@ -312,6 +322,7 @@ component NewMask inherits Rectangle {
     height: 30px;
     border-radius: Theme.corner;
     background: active || touch.has-hover ? Theme.strong : Theme.hover;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-action-default => { Commands.run(root.command); }
@@ -323,7 +334,7 @@ component NewMask inherits Rectangle {
     }
     Text {
         x: 28px;
-        width: parent.width - 29px;
+        width: parent.width - 32px;
         text: root.text;
         overflow: elide;
         color: root.active || touch.has-hover ? Theme.bright : Theme.text;
@@ -454,19 +465,19 @@ export component MaskPanel inherits VerticalLayout {
             Rectangle { y: 0px; height: 1px; background: Theme.line; }
             HorizontalLayout {
                 padding-left: 12px;
-                padding-right: 4px;
+                padding-right: 12px;
                 padding-top: 6px;
                 padding-bottom: 6px;
-                spacing: 2px;
+                spacing: 4px;
                 Tick {
                     horizontal-stretch: 1;
                     text: "Invert";
                     on: Retouch.masks[Retouch.mask].inverted;
                     toggled => { Commands.run("InvertMask"); }
                 }
-                CommandButton { text: "Show"; compact: true; active: Retouch.overlay; command: "ShowMask"; }
-                TextButton { text: "Duplicate"; compact: true; clicked => { Retouch.duplicate-mask(); } }
-                TextButton { text: "Reset"; compact: true; clicked => { Retouch.reset-mask(); } }
+                CommandButton { text: "Show"; compact: true; filled: true; active: Retouch.overlay; command: "ShowMask"; }
+                TextButton { icon: Icons.copy; compact: true; filled: true; tip: "Duplicate this mask"; clicked => { Retouch.duplicate-mask(); } }
+                TextButton { text: "Reset mask"; compact: true; filled: true; clicked => { Retouch.reset-mask(); } }
             }
         }
         for row in Retouch.amount-rows: AdjustmentSlider { data: row; }
@@ -499,19 +510,21 @@ export component HealPanel inherits VerticalLayout {
         CommandButton {
             text: "Another source";
             compact: true;
-            active: Retouch.has-source;
+            active: true;
             enabled: Retouch.has-source;
             command: "OtherSource";
         }
         CommandButton {
             text: "Delete";
             compact: true;
+            active: true;
             enabled: Retouch.spot-selected;
             command: "DeleteSelected";
         }
         TextButton {
             text: "Delete all";
             compact: true;
+            active: true;
             enabled: Retouch.spots > 0;
             clicked => { Retouch.delete-spots(); }
         }

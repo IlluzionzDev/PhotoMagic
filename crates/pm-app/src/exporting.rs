@@ -277,6 +277,7 @@ pub fn show(ui: &ui::App, model: &Model, shown: &mut Option<u64>) {
     let rejected = model.rejected_among(&model.photos_of(model.export_scope));
     exporting.set_skips(model.skip_rejected);
     exporting.set_rejected(crate::flow::rejected_text(rejected).into());
+    exporting.set_old_files(model.old_files_text().into());
     exporting.set_button(model.export_button().into());
 }
 

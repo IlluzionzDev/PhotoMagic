@@ -24,6 +24,9 @@ use crate::{bin, folders};
 /// Sidecars are written once things have been quiet for this long.
 const QUIET: Duration = Duration::from_millis(1500);
 
+/// The setting with the photos whose sidecars could not be written yet.
+const UNWRITTEN: &str = "sidecars_waiting";
+
 /// So many threads look at what could be imported.
 const READERS: usize = 4;
 /// How many each of them reads before what they found is shown.
@@ -173,6 +176,9 @@ impl App {
                     let is_there = there.contains(&parent.join(&*file.name));
                     if is_there { &mut found } else { &mut lost }.push(file.id);
                 }
+            }
+            if !self.unwritten.is_empty() && !found.is_empty() {
+                self.sidecars_due = Some(Instant::now() + QUIET);
             }
             model.library.set_missing(found, false);
             model.library.set_missing(lost, true);
@@ -658,13 +664,13 @@ impl App {
 
     /// Everything to write about a photo. Virtual copies have no file of their
     /// own to write it next to.
-    fn notes_of(&self, id: PhotoId) -> Option<(PathBuf, Notes)> {
+    fn notes_of(&self, id: PhotoId) -> Option<(PhotoId, PathBuf, Notes)> {
         let path = {
             let model = self.model.borrow();
             model.library.photo(id).filter(|p| p.copy == 0)?;
             model.library.path(id)?
         };
-        Some((path, self.notes(id)?))
+        Some((id, path, self.notes(id)?))
     }
 
     pub(super) fn notes(&self, id: PhotoId) -> Option<Notes> {
@@ -695,7 +701,7 @@ impl App {
         let photos: Vec<_> = targets.iter().filter_map(|id| self.notes_of(*id)).collect();
         if photos.is_empty() {
             if tell {
-                self.say("Virtual copies are only kept in the catalog", false);
+                self.say("Virtual copies are only kept in the catalogue", false);
             }
             return;
         }
@@ -720,7 +726,37 @@ impl App {
         None
     }
 
+    /// Remembers which sidecars are still to be written, for the next time.
+    pub(super) fn keep_unwritten(&mut self) {
+        let left: Vec<String> = self.unwritten.iter().map(|id| id.0.to_string()).collect();
+        let library = &mut self.model.borrow_mut().library;
+        if !left.is_empty() || library.setting(UNWRITTEN).is_some() {
+            library.set_setting(UNWRITTEN, left.join(","));
+        }
+    }
+
+    /// Goes on with those of the last time.
+    pub(super) fn resume_sidecars(&mut self) {
+        if !self.writes_sidecars() {
+            return;
+        }
+        let model = self.model.borrow();
+        let left = model.library.setting(UNWRITTEN).unwrap_or_default().split(',');
+        let left = left.filter_map(|id| Some(PhotoId(id.parse().ok()?)));
+        let left: Vec<PhotoId> = left.filter(|id| model.library.photo(*id).is_some()).collect();
+        drop(model);
+        if !left.is_empty() {
+            self.unwritten.extend(left);
+            self.sidecars_due = Some(Instant::now() + QUIET);
+        }
+    }
+
     pub(super) fn sidecars_written(&mut self, written: Written) {
+        // Nobody needs to hear about those: a drive that is not connected is no surprise.
+        self.unwritten.extend(written.away);
+        if !written.tell {
+            self.keep_unwritten();
+        }
         match written.problem {
             Some((first, 1)) => self.say(format!("Not saved to an XMP file: {first}"), true),
             Some((first, count)) => {

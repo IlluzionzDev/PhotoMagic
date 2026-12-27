@@ -216,6 +216,7 @@ The sliders can share names, ranges and general behaviour. They will not be pixe
 | `keywords`, `photo_keywords` | Hierarchical keywords with synonyms |
 | `search` | Full-text index of filenames, captions, keywords, camera and lens |
 | `import_sessions` | What came in, when, and from where |
+| `exported` | Which file was made of which photo, with which settings and which kind of export. This is how the app knows what has changed since it was exported |
 
 Previews live in a separate cache database, so the catalog stays small to back up and the cache can be deleted safely. The catalog is backed up on a schedule, with an integrity check.
 
@@ -269,13 +270,13 @@ Two workspaces, Library and Develop, that share selection and filmstrip. [DESIGN
 ├────────────────────┬─────────────────────────────────┬───────────────┤
 │ Library   Presets  │                                 │ Histogram     │
 │ Actions   History  │                                 │ 55 mm f/4.5 … │
-│ 12 selected photos │                                 │ Adjust Crop   │
+│ 12 photos        ✕ │                                 │ Adjust Crop   │
 │ Auto tone Straight.│             Photo               │ Heal   Masks  │
 │ Match     B&W      │                                 │ ▾ Light       │
 │ Denoise   Cull     │                                 │ ▸ Presence    │
-│ Workflows          │  ┌───────────────────────────┐  │ ▸ Curve       │
-│  First look     ⌘1 │  │ 12 selected  Auto Denoise…│  │ ▸ Detail      │
-│  Portrait finish ⌘3│  └───────────────────────────┘  │ ▸ …           │
+│ Workflows          │                                 │ ▸ Curve       │
+│  First look     ⌘1 │                                 │ ▸ Detail      │
+│  Portrait finish ⌘3│                                 │ ▸ …           │
 │                    ├─────────────────────────────────┤               │
 │                    │ Filmstrip                       │ Auto … Reset  │
 ├────────────────────┴─────────────────────────────────┴───────────────┤
@@ -288,6 +289,8 @@ Two workspaces, Library and Develop, that share selection and filmstrip. [DESIGN
 - **Neutral grey surroundings.** No tinted colour next to the photo, because it skews colour judgement. A lighter theme is also available.
 - **Nothing blocks.** Import, export, bulk edits and AI run in the background, and are listed under Activity. There are no modal progress bars.
 - **One photo or many.** Every action works on whatever is selected, and is one step to undo.
+- **Rejected photos are left out** of everything that takes time or changes settings, and the app says how many that were. They are included if only rejected ones are selected. Marks, keywords and collections go to all.
+- **Stopped is not lost.** What was stopped, or cut short by quitting or a crash, waits in the Activity list and goes on from there, as one step to undo.
 - **Consistent sliders.** Drag, type a number, use the arrow keys (Shift for coarse steps), double-click to reset. Scrolling always moves the panel, never a value. Hold Alt on Exposure, Whites, Blacks or Sharpening to see the clipping or mask view.
 - **Everything is undoable,** so confirmation dialogs are rare. Deleting files from disk is the exception.
 - **Discoverable.** A searchable command palette covers every action, and tooltips show the shortcut.

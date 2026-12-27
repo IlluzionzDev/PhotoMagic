@@ -1,12 +1,13 @@
 //! What must not happen by accident while many photos are worked on.
 
+use pm_ai::Skill;
 use pm_catalog::{Field, Rule, Rules};
 use pm_export::{Existing, ExportOptions};
 
 use super::*;
 use crate::model::workflows::{Run, Step, StepKind, Wish, Workflow};
 
-fn all_models() -> Vec<pm_ai::Skill> {
+fn all_models() -> Vec<Skill> {
     pm_ai::Models::all().iter().map(|known| known.skill).collect()
 }
 
@@ -205,10 +206,10 @@ fn what_a_model_was_fetched_for_is_not_forgotten() {
     m.ai.ready = all_models();
     m.actions.clear();
     m.model_arrived(skill, None);
-    let (text, offer) = said(&mut m);
-    assert!(text.contains("5 photos"), "{text}");
-    let Some(Offer::Continue(then)) = offer else { panic!("{text}") };
-    m.continue_with(then);
+    // It stays in the list, as nobody may be looking right now.
+    let Some(Action::PutOff(wish, why)) = m.actions.pop() else { panic!("it is offered") };
+    assert!(why.contains("5 photos"), "{why}");
+    m.continue_with(Then::Carry(wish));
     let run = m.actions.iter().find_map(|a| match a {
         Action::Run(run) => Some(run),
         _ => None,
@@ -345,6 +346,33 @@ fn what_an_action_did_can_be_taken_away_from_all_of_them() {
     assert!(text.contains("nothing to change") && offer.is_none(), "{text}");
 }
 
+#[test]
+fn several_things_can_wait_for_models() {
+    let mut m = several();
+    m.ai.ready.clear();
+    for key in ["Alt+K", "Alt+S"] {
+        press(&mut m, key);
+        let Some(Dialog::GetModel(skill)) = m.dialog else { panic!("{key} needs a model") };
+        m.get_model(skill);
+        m.close_dialog();
+    }
+    // Nothing of it is lost if the app is closed meanwhile.
+    let waits: Vec<Again> = m.waits_for_models().collect();
+    assert_eq!(
+        waits.iter().map(|w| (w.stopped, w.photos.len())).collect::<Vec<_>>(),
+        [(true, 5); 2]
+    );
+    m.ai.ready = all_models();
+    m.dialog = Some(Dialog::Settings);
+    m.actions.clear();
+    for known in pm_ai::Models::all() {
+        m.model_arrived(known.skill, None);
+    }
+    let offered = m.actions.iter().filter(|a| matches!(a, Action::PutOff(..))).count();
+    assert_eq!((offered, m.dialog.clone()), (2, Some(Dialog::Settings)));
+    assert_eq!(m.waits_for_models().count(), 0);
+}
+
 fn the_run(m: &mut Model) -> Run {
     let runs = std::mem::take(&mut m.actions).into_iter().filter_map(|a| match a {
         Action::Run(run) => Some(*run),
@@ -400,6 +428,119 @@ fn the_rest_of_a_job_respects_what_was_done_in_the_meantime() {
     m.undo_batch(run.batch);
     assert_eq!(exposures(&m)[..4], [0.0, -1.0, -1.0, 0.0]);
     assert_eq!(of(&m, 1).contrast, 0.0);
+}
+
+#[test]
+fn going_on_never_leaves_half_a_job_that_cannot_be_undone() {
+    let (mut m, first, again) = stopped();
+    // The one that is done already is worked on once more.
+    go(&mut m, 0);
+    m.edit("Exposure", "", |s| s.exposure = 2.0);
+    m.show_screen(Screen::Grid);
+    m.try_all_again(vec![again]);
+    let run = the_run(&mut m);
+    assert_ne!(run.batch, first.batch, "the two are not next to each other");
+    (1..5).for_each(|i| brighten(&mut m, &run, i, 0.5));
+    let exposures = |m: &Model| [0, 1, 2, 3, 4].map(|i| of(m, i).exposure);
+    assert_eq!(exposures(&m), [2.0, -1.0, -1.0, 0.5, 0.5], "hands still win");
+    m.close_batch(run.batch);
+    // The rest, the last edit, the two others by hand, and then what it began with.
+    press(&mut m, "Cmd+Z");
+    assert_eq!(exposures(&m), [2.0, -1.0, -1.0, 0.0, 0.0]);
+    for _ in 0..4 {
+        press(&mut m, "Cmd+Z");
+    }
+    assert_eq!(exposures(&m), [0.0; 5]);
+}
+
+#[test]
+fn files_that_are_left_of_a_job_do_not_cost_what_was_done_by_hand() {
+    let (mut m, _, again) = stopped();
+    let seals = vec![Step::Label(Label::Green)];
+    let names = vec![(m.photos[0], vec!["one".to_owned()])];
+    let planned = Planned { outputs: vec![ExportOptions::default()], names };
+    let wish = Wish { goes_on: again.wish.goes_on, ..Wish::of_rest("Tone".into(), seals, planned) };
+    let files = Again { wish, photos: vec![m.photos[0]], ..Again::default() };
+    m.show_screen(Screen::Grid);
+    m.actions.clear();
+    m.try_all_again(vec![files, again]);
+    let runs = std::mem::take(&mut m.actions).into_iter().filter_map(|a| match a {
+        Action::Run(run) => Some(*run),
+        _ => None,
+    });
+    // The background begins with the files, as it would.
+    let runs: Vec<Run> = runs.collect();
+    let runs: Vec<Run> =
+        runs.into_iter().map(|r| if r.exports.is_empty() { r } else { m.begin(r) }).collect();
+    let edits = runs.iter().find(|r| r.exports.is_empty()).unwrap().clone();
+    (1..5).for_each(|i| brighten(&mut m, &edits, i, 0.5));
+    let exposures = [0, 1, 2, 3, 4].map(|i| of(&m, i).exposure);
+    assert_eq!(exposures, [0.5, -1.0, -1.0, 0.5, 0.5]);
+}
+
+#[test]
+fn one_part_of_a_job_that_is_over_leaves_the_others_what_they_need() {
+    let (mut m, first, again) = stopped();
+    // The first photo has been changed, but still waits for a model.
+    let again = Again { unready: vec![m.photos[0]], ..again };
+    // The last of them had gone wrong, so it comes along with the rest.
+    let (last, rest) = (again.photos[3], again.photos[..3].to_vec());
+    let failed = Again { photos: vec![last], unready: Vec::new(), ..again.clone() };
+    m.show_screen(Screen::Grid);
+    m.actions.clear();
+    m.try_all_again(vec![failed, Again { photos: rest, ..again }]);
+    let runs = std::mem::take(&mut m.actions).into_iter().filter_map(|a| match a {
+        Action::Run(run) => Some(*run),
+        _ => None,
+    });
+    let runs: Vec<Run> = runs.collect();
+    let counts: Vec<_> = runs.iter().map(|r| (r.photos.len(), r.deeds.len(), r.batch)).collect();
+    assert_eq!(counts, [(1, 0, first.batch), (4, 1, first.batch)]);
+    // The model is done before the others were looked at.
+    assert_eq!(m.count_batch(first.batch), 1);
+    (1..5).for_each(|i| brighten(&mut m, &runs[1], i, 0.5));
+    let exposures = [0, 1, 2, 3, 4].map(|i| of(&m, i).exposure);
+    assert_eq!(exposures, [0.5, -1.0, -1.0, 0.5, 0.5]);
+}
+
+#[test]
+fn a_model_that_does_not_come_is_not_waited_for_in_silence() {
+    let mut m = several();
+    m.ai.ready.clear();
+    for key in ["Alt+K", "Alt+S"] {
+        press(&mut m, key);
+        let Some(Dialog::GetModel(skill)) = m.dialog else { panic!("{key} needs a model") };
+        m.get_model(skill);
+        m.close_dialog();
+    }
+    m.actions.clear();
+    m.model_arrived(Skill::Sky, Some("The connection was lost.".into()));
+    let [Action::PutOff(wish, why)] = &m.actions[..] else { panic!("{:?}", m.actions) };
+    assert!(why.contains("5 photos") && why.ends_with("the connection was lost"), "{why}");
+    assert_eq!(wish.photos.as_ref().unwrap().len(), 5);
+    assert_eq!(m.waits_for_models().count(), 1, "the other one still may come");
+    // The offer asks for the model once more.
+    let wish = wish.clone();
+    m.continue_with(Then::Carry(wish));
+    assert_eq!(m.dialog, Some(Dialog::GetModel(Skill::Sky)));
+    m.close_dialog();
+    // Nothing waits for this one, but nobody would hear of it otherwise.
+    m.actions.clear();
+    m.model_arrived(Skill::Depth, Some("There is no room on the disk".into()));
+    assert!(matches!(&m.actions[..], [Action::Warn(text)] if text.contains("no room")));
+    m.actions.clear();
+    m.model_arrived(Skill::Depth, None);
+    assert_eq!(m.actions, [], "it was stopped on purpose");
+}
+
+#[test]
+fn a_report_offers_to_try_again_only_once() {
+    let (mut m, _, again) = stopped();
+    let report = Report { again: vec![again], stopped: true, ..Report::new("Oh", vec![]) };
+    m.report(report.clone());
+    m.actions.clear();
+    m.try_reported_again();
+    assert_eq!(m.actions[0], Action::UseUp(Box::new(report)));
 }
 
 #[test]
@@ -479,8 +620,38 @@ fn a_kind_goes_back_to_the_folder_it_had_among_others() {
     let file = own.join("one.jpg");
     std::fs::write(&file, "").unwrap();
     m.library.note_made(&file, m.photos[0], 0, ("{name}", "JPEG, full size"));
+    // The same if it is the only one that is ticked.
+    m.exports.tick(1);
+    assert_eq!(m.export_outputs()[0].subfolder, name);
+    assert!(m.export_kinds()[0].2.ends_with(&name));
+    m.exports.tick(1);
     m.choose_export_preset(1);
     assert_eq!(m.export.subfolder, name);
+    // Nor does a workflow put new files next to the old ones.
+    m.actions.clear();
+    m.carry_out(Wish {
+        photos: Some(vec![m.photos[0]]),
+        steps: vec![Step::Export(name.clone())],
+        ..Wish::default()
+    });
+    let run = m.actions.iter().find_map(|a| match a {
+        Action::Run(run) => Some(run),
+        _ => None,
+    });
+    assert_eq!(run.unwrap().exports[0].subfolder, name);
+
+    // What was edited since is easily made once more.
+    let id = m.photos[0];
+    let look = m.library.photo(id).unwrap().look;
+    m.library.note_made(&file, id, look, ("{name}", "JPEG, full size"));
+    assert!(m.photos_of(ExportScope::ChangedSince).is_empty());
+    go(&mut m, 0);
+    m.edit("Exposure", "", |s| s.exposure = 1.0);
+    assert_eq!(m.photos_of(ExportScope::ChangedSince), [id]);
+    assert_eq!(m.export_scopes().last().unwrap().1, "1 changed since export");
+    assert_eq!(m.old_files_text(), "");
+    m.export_scope = ExportScope::ChangedSince;
+    assert_eq!(m.old_files_text(), format!("Files that are out of date: 1 in “{name}”"));
 
     // What is there may be something else than what is about to be made.
     let there = ExportOptions { existing: Existing::Ask, naming: "one".into(), ..m.export.clone() };

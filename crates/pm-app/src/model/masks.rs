@@ -31,6 +31,20 @@ pub enum ShapeKind {
 }
 
 impl ShapeKind {
+    /// In the order of the buttons and lists.
+    pub const LISTED: [Self; 11] = [
+        Self::Subject,
+        Self::Background,
+        Self::Sky,
+        Self::People,
+        Self::Object,
+        Self::Depth,
+        Self::Brush,
+        Self::Linear,
+        Self::Radial,
+        Self::Luminance,
+        Self::Colour,
+    ];
     pub const ALL: [Self; 11] = [
         Self::Brush,
         Self::Linear,

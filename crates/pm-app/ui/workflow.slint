@@ -1,9 +1,10 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap, More,
-    PanelTitle, ProgressLine, Reach, Sheet, SheetTitle, Switch, TextButton, Touch,
+    CommandButton, DialogButton, DialogChoice, DialogField, DialogLevel, DialogTick, Gap, KeyCap,
+    PanelTitle, ProgressLine, Reach, Scroll, ScrollMarks, Sheet, SheetTitle, Switch, TextButton,
+    Touch
 } from "controls.slint";
 
 export struct WorkflowRow { name: string, about: string, keys: string }
@@ -53,6 +54,9 @@ export global Flow {
     in property <int> selected;
     // The switch for that, and what is changed now, in words.
     in property <string> widen;
+    in property <string> widen-about;
+    // Whether any other photo would get the settings of this one.
+    in property <bool> has-others;
     in property <string> edits;
     // Settings have been copied.
     in property <bool> can-paste;
@@ -73,7 +77,7 @@ export global Flow {
     callback preset-menu(length, length);
     callback run-menu(length, length);
     // The same for what has no room on the bar.
-    callback more-menu(length, length);
+    callback more-menu(length, length, bool);
 
     // What is going on.
     in property <[JobRow]> jobs;
@@ -154,21 +158,22 @@ component Tile inherits Rectangle {
     min-width: 40px;
     height: 30px;
     border-radius: Theme.corner;
-    background: !enabled ? transparent : touch.has-hover ? Theme.strong : Theme.hover;
+    background: !enabled ? Theme.hover.transparentize(50%) : touch.has-hover ? Theme.strong : Theme.hover;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
     accessible-action-default => { Commands.run(root.command); }
     Icon {
-        x: 8px;
+        x: 6px;
         path: root.icon;
         size: 16px;
         colour: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
     }
     whole := Text { visible: false; text: root.text; }
     Text {
-        x: 28px;
-        width: parent.width - 29px;
+        x: 25px;
+        width: parent.width - 30px;
         text: whole.preferred-width > self.width ? root.short : root.text;
         overflow: elide;
         color: !root.enabled ? Theme.faint : touch.has-hover ? Theme.bright : Theme.text;
@@ -202,7 +207,7 @@ export component ActionsPanel inherits Rectangle {
     in property <bool> alone;
     private property <bool> has-switch: root.alone && Flow.can-widen;
     private property <bool> any: Flow.count > 0;
-    ScrollView {
+    Scroll {
         width: 100%;
         height: 100%;
         content-width: self.visible-width;
@@ -226,7 +231,7 @@ export component ActionsPanel inherits Rectangle {
                         x: 23px;
                         y: 5px;
                         width: parent.width - self.x - (none.visible ? 22px : 0px);
-                        text: Flow.scope;
+                        text: Flow.count == 1 && Flow.has-selection ? "This photo, " + Flow.selected + " selected" : Flow.scope;
                         color: Flow.count > 1 ? Theme.bright : Theme.text;
                         overflow: elide;
                     }
@@ -247,7 +252,9 @@ export component ActionsPanel inherits Rectangle {
                         height: 24px;
                         width: parent.width;
                         text: Flow.widen;
+                        enabled: Flow.has-others;
                         tip: Commands.tip("AutoSync", Commands.version);
+                        about: Flow.widen-about;
                         on: Flow.is-wide;
                         toggled => { Commands.run("AutoSync"); }
                     }
@@ -306,6 +313,7 @@ export component ActionsPanel inherits Rectangle {
                     width: parent.width - 12px;
                     border-radius: Theme.corner;
                     background: line.hovered ? Theme.hover : transparent;
+                    animate background { duration: Theme.quick; }
                 }
                 touch := Touch {
                     tip: flow.name;
@@ -418,7 +426,7 @@ export component SelectionBar inherits Rectangle {
             if root.narrow: TextButton {
                 text: "More";
                 arrow: Icons.up;
-                clicked => { Flow.more-menu(self.absolute-position.x, self.absolute-position.y - 12px); }
+                clicked => { Flow.more-menu(self.absolute-position.x, self.absolute-position.y - 12px, root.tiny); }
             }
             if !root.narrow: TextButton {
                 text: "Preset";
@@ -551,12 +559,24 @@ export component ActivityPanel inherits Sheet {
         color: Theme.quiet;
         wrap: word-wrap;
     }
-    if Flow.jobs.length > 0: ListView {
+    if Flow.jobs.length > 0: Rectangle {
         x: 1px;
         y: 44px;
         width: parent.width - 2px;
         height: parent.height - 48px;
-        for job in Flow.jobs: JobLine { job: job; }
+        rows-view := ListView {
+            width: 100%;
+            height: 100%;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            for job in Flow.jobs: JobLine { job: job; }
+        }
+        ScrollMarks {
+            width: 100%;
+            height: 100%;
+            ground: Theme.raised;
+            all: rows-view.content-height;
+            at <=> rows-view.content-y;
+        }
     }
 }
 
@@ -768,7 +788,8 @@ export component WorkflowDialog inherits Sheet {
                         }
                         self.before = self.count;
                     }
-                    steps := ScrollView {
+                    steps := Scroll {
+                        ground: Theme.raised;
                         width: 100%;
                         height: 100%;
                         content-width: self.visible-width;
@@ -787,7 +808,6 @@ export component WorkflowDialog inherits Sheet {
                             for step[index] in Flow.steps: StepLine { step: step; index: index; count: Flow.steps.length; }
                         }
                     }
-                    More { there: steps.content-height + steps.content-y > steps.height + 6px; }
                 }
                 VerticalLayout {
                     spacing: 6px;
@@ -809,7 +829,8 @@ export component WorkflowDialog inherits Sheet {
                 PanelTitle { text: "Add a step"; }
                 Rectangle {
                     vertical-stretch: 1;
-                    kinds := ScrollView {
+                    kinds := Scroll {
+                        ground: Theme.raised;
                         width: 100%;
                         height: 100%;
                         content-width: self.visible-width;
@@ -819,6 +840,7 @@ export component WorkflowDialog inherits Sheet {
                                 height: 27px;
                                 border-radius: Theme.corner;
                                 background: over.has-hover ? Theme.chosen : transparent;
+                                animate background { duration: Theme.quick; }
                                 accessible-role: button;
                                 accessible-label: "Add " + kind.name;
                                 accessible-action-default => { Flow.add-step(index); }
@@ -829,7 +851,6 @@ export component WorkflowDialog inherits Sheet {
                             }
                         }
                     }
-                    More { there: kinds.content-height + kinds.content-y > kinds.height + 6px; }
                 }
             }
         }

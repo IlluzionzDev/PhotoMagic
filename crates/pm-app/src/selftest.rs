@@ -98,10 +98,18 @@ fn settle(app: &mut App) -> Result<()> {
     Ok(())
 }
 
+/// Only so that it ends some time: how fast things are is measured where it matters. Other
+/// programs may keep the computer busy.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 fn wait_until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) -> Result<Duration> {
     let start = Instant::now();
     while !done(app) {
-        ensure!(start.elapsed() < Duration::from_secs(10), "{what} took too long");
+        ensure!(
+            start.elapsed() < PATIENCE,
+            "{what} took too long, {} are still blank",
+            app.blank_cells
+        );
         app.idle()?;
         app.draw()?;
         std::thread::sleep(Duration::from_millis(2));
@@ -958,7 +966,9 @@ fn several(app: &mut App, folder: &Path) -> Result<()> {
     let light = settings(app).highlights;
     wait_until(app, "changing every photo", |app| {
         let model = app.model.borrow();
-        model.photos.iter().all(|id| model.settings_of(*id).highlights == light)
+        // Those that were rejected further up are left out.
+        let mut meant = model.photos.iter().filter(|id| !model.is_rejected(**id));
+        meant.all(|id| model.settings_of(*id).highlights == light)
     })?;
     println!("paste to {count} photos in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
     screenshot(app, folder, "31-selected")?;

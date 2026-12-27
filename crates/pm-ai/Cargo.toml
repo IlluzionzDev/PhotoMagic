@@ -24,11 +24,15 @@ pm-raw.workspace = true
 rayon.workspace = true
 sha2.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # ONNX Runtime comes ready-made while building, with what each system offers.
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { workspace = true, optional = true, features = ["coreml", "tls-native"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 ort = { workspace = true, optional = true, features = ["directml", "tls-native"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]

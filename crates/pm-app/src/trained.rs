@@ -64,12 +64,14 @@ pub fn show(ui: &ui::App, model: &Model) {
     } else {
         models.set_rows(model_of(rows));
     }
-    models.set_saved(match model.ai.saved {
-        0 => "There is nothing yet.".into(),
-        bytes if bytes < 1_000_000_000 => format!("{} so far.", size(bytes)).into(),
-        bytes => format!("{:.1} GB so far.", bytes as f64 / 1e9).into(),
+    let saved = model.ai.saved;
+    let room = format!("There is room for about {:.0}\u{a0}GB", saved.limit as f64 / 1e9);
+    models.set_saved(match saved.used {
+        0 => format!("{room}.").into(),
+        bytes if bytes < 1_000_000_000 => format!("{room}, {} are in use.", size(bytes)).into(),
+        bytes => format!("{room}, {:.1}\u{a0}GB are in use.", bytes as f64 / 1e9).into(),
     });
-    models.set_has_saved(model.ai.saved > 0);
+    models.set_has_saved(saved.used > 0);
     models.set_holds_import(model.holds_import());
 }
 

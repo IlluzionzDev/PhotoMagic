@@ -19,6 +19,8 @@ export global Theme {
     // Between parts of a panel.
     out property <color> line: light ? #d0d0d0 : #333333;
     out property <color> track: light ? #b0b0b0 : #4a4a4a;
+    // What shows how far a list is scrolled.
+    out property <color> bar: light ? #888888 : #585858;
     out property <color> knob: light ? #4a4a4a : #d0d0d0;
     out property <color> text: light ? #262626 : #d6d6d6;
     out property <color> quiet: light ? #4a4a4a : #a0a0a0;
@@ -55,6 +57,9 @@ export global Theme {
 // One small hint at a time, shown after resting on a button.
 export global Tip {
     in-out property <string> text;
+    // None are shown until the pointer moves again: what is below it has changed, or
+    // someone is typing.
+    in-out property <bool> held;
     // What it is good for, below its name.
     in-out property <string> about;
     in-out property <length> x;

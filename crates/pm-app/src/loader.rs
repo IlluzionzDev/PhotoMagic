@@ -94,6 +94,8 @@ pub struct ThumbJob {
     pub path: PathBuf,
     /// Not known for photos that are not in the library.
     pub photo: Option<(PhotoId, u64)>,
+    /// The camera's own picture is not good enough, as photos are compared.
+    pub is_drawn: bool,
 }
 
 /// A thumbnail to draw with the photo's edit.
@@ -421,7 +423,7 @@ impl Tools {
             }
             stands_in = true;
         }
-        if look != 0 {
+        if look != 0 || job.is_drawn {
             if let Some(picture) = self.cache.large(id, look).and_then(|j| unpack(&j).ok()) {
                 send(&picture, 0, Some(look));
                 if !fits {
@@ -430,7 +432,7 @@ impl Tools {
                 return Ok(());
             }
             (self.report)(Loaded::NeedsDrawing { photo: id, look, side: job.side });
-            if stands_in {
+            if stands_in && look != 0 {
                 return Ok(());
             }
         }
@@ -443,7 +445,7 @@ impl Tools {
             }
             Err(e) => return Err(e),
         };
-        send(&picture, turns, (look == 0).then_some(0));
+        send(&picture, turns, (look == 0 && !job.is_drawn).then_some(0));
         if look == 0 && !fits {
             self.keep_small(id, 0, &picture, turns);
         }
@@ -549,7 +551,10 @@ impl Tools {
         self.send(job.photo.0, job.side, Some(job.look), rgba, aspect);
         // Without a model that it needs, it does not look right yet.
         if found {
-            self.keep_small(job.photo, job.look, &picture, 0);
+            // Small, a photo without edits is shown as the camera has made it.
+            if job.look != 0 {
+                self.keep_small(job.photo, job.look, &picture, 0);
+            }
             self.cache.keep(job.photo, &Small { look: job.look, aspect, jpeg }, true);
         }
         Ok(())

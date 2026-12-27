@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -78,10 +78,12 @@ impl Layout {
 }
 
 /// Ways to name photos, with an example. The first keeps names as they are.
-pub const NAMES: [(&str, &str); 5] = [
+pub const NAMES: [(&str, &str); 7] = [
     ("{name}", "Keep the names"),
     ("{date} {name}", "2026-12-24 IMG_0001"),
     ("{date}-{number}", "2026-12-24-0001"),
+    ("{job}-{number}", "Job name-0001"),
+    ("{date} {job}-{number}", "2026-12-24 Job name-0001"),
     ("{date} {time}", "2026-12-24 10.25.00"),
     ("{camera} {number}", "Camera 0001"),
 ];
@@ -92,20 +94,37 @@ pub struct Naming<'a>(pub &'a str);
 impl Naming<'_> {
     /// Fills in the pattern. Never empty, and always allowed as a file name.
     pub fn name(&self, photo: &Path, facts: &Facts, number: usize) -> String {
-        let old = photo.file_stem().unwrap_or_default().to_string_lossy();
-        let civil = Civil::from_seconds(facts.time());
-        let time = format!("{:02}.{:02}.{:02}", civil.hour, civil.minute, civil.second);
-        let name = self
-            .0
-            .replace("{name}", &old)
-            .replace("{date}", &civil.day_text())
-            .replace("{time}", &time)
-            .replace("{number}", &format!("{number:04}"))
-            .replace("{camera}", &facts.camera);
-        let allowed = |c: char| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c };
-        let name: String = name.trim().trim_start_matches('.').chars().map(allowed).collect();
-        if name.is_empty() { old.into_owned() } else { name }
+        let pattern = self.0.replace("{number}", &format!("{number:04}"));
+        let name = fill(&pattern, photo, facts);
+        let name = name.trim().trim_start_matches('.');
+        if name.is_empty() {
+            photo.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+        } else {
+            name.into()
+        }
     }
+
+    /// What comes before and after the number, if there is one.
+    fn around_number(&self, photo: &Path, facts: &Facts) -> Option<(String, String)> {
+        let (before, after) = self.0.split_once("{number}")?;
+        let (before, after) = (fill(before, photo, facts), fill(after, photo, facts));
+        Some((before.trim_start().trim_start_matches('.').into(), after.trim_end().into()))
+    }
+}
+
+/// Everything in a pattern except numbers, with characters that names may have.
+fn fill(pattern: &str, photo: &Path, facts: &Facts) -> String {
+    let civil = Civil::from_seconds(facts.time());
+    let time = format!("{:02}.{:02}.{:02}", civil.hour, civil.minute, civil.second);
+    let allowed = |c: char| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c };
+    pattern
+        .replace("{name}", &photo.file_stem().unwrap_or_default().to_string_lossy())
+        .replace("{date}", &civil.day_text())
+        .replace("{time}", &time)
+        .replace("{camera}", &facts.camera)
+        .chars()
+        .map(allowed)
+        .collect()
 }
 
 /// A catalog of Lightroom's to take photos over from.
@@ -131,7 +150,9 @@ pub struct ImportPlan {
     pub into: PathBuf,
     pub layout: Layout,
     pub naming: String,
-    /// Where numbering starts.
+    /// What photos are named after if the pattern says so.
+    pub job: String,
+    /// Where numbering starts, unless there are photos of that name already.
     pub first: usize,
     /// A second copy goes here.
     pub backup: Option<PathBuf>,
@@ -154,6 +175,11 @@ pub struct ImportPlan {
 }
 
 impl ImportPlan {
+    /// Whether photos are named after a job.
+    pub fn wants_job(&self) -> bool {
+        self.handling != Handling::Add && self.naming.contains("{job}")
+    }
+
     fn file(&self, data: &Path) -> PathBuf {
         data.join(format!("import-{}.json", self.id))
     }
@@ -300,6 +326,7 @@ impl ImportJob {
             known,
             reader,
             report: Box::new(report),
+            numbers: Numbers::default(),
             added: 0,
             skipped: 0,
             problems: Vec::new(),
@@ -321,9 +348,101 @@ struct Work {
     known: Known,
     reader: Reader,
     report: Box<dyn Fn(ImportEvent) + Send + Sync>,
+    numbers: Numbers,
     added: usize,
     skipped: usize,
     problems: Vec<(PathBuf, String)>,
+}
+
+/// Counts photos, going on where an earlier card of the same day or job ended.
+#[derive(Default)]
+struct Numbers {
+    /// The one after the last that was given.
+    next: usize,
+    /// What was there at the start, for each folder and what is around the number.
+    known: HashMap<Around, Numbered>,
+    aside: SetAside,
+}
+
+struct Numbered {
+    /// The first number that nothing has.
+    free: usize,
+    /// The numbers below this are for this import only.
+    until: usize,
+    /// The names of files that have one, by their size.
+    names: HashMap<u64, Vec<String>>,
+}
+
+impl Numbered {
+    fn new(folder: &Path, around: (&str, &str), library: &HashSet<PathBuf>) -> Self {
+        let number = |path: &Path| {
+            let stem = path.file_stem()?.to_str()?;
+            let digits = stem.strip_prefix(around.0)?.strip_suffix(around.1)?;
+            let is_number = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+            digits.parse::<usize>().ok().filter(|_| is_number)
+        };
+        let mut last = library.iter().filter_map(|path| number(path)).max().unwrap_or(0);
+        let mut names: HashMap<u64, Vec<String>> = HashMap::new();
+        for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (Some(number), Ok(about)) = (number(&file.path()), file.metadata()) else {
+                continue;
+            };
+            last = last.max(number);
+            names.entry(about.len()).or_default().extend(file.file_name().into_string());
+        }
+        Self { free: last + 1, until: 0, names }
+    }
+}
+
+/// Where photos are copied to, and what is around the number in their names.
+pub(crate) type Around = (PathBuf, String, String);
+
+/// Numbers that imports which are under way have set aside for themselves: two cards of
+/// one job may be copied at the same time.
+#[derive(Default)]
+struct Promised {
+    /// The first that nobody has asked for.
+    free: usize,
+    /// How many imports have asked for some.
+    imports: usize,
+}
+
+static PROMISED: LazyLock<Mutex<HashMap<Around, Promised>>> = LazyLock::new(Mutex::default);
+
+fn promised<T>(with: impl FnOnce(&mut HashMap<Around, Promised>) -> T) -> T {
+    with(&mut PROMISED.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// What one import has numbers of. Once all that share them are done, the disk and the
+/// library know better what is free.
+#[derive(Default)]
+pub(crate) struct SetAside(HashSet<Around>);
+
+impl SetAside {
+    /// The first of so many numbers in a row that nobody else has, from this one on.
+    pub(crate) fn take(&mut self, around: Around, from: usize, count: usize) -> usize {
+        promised(|all| {
+            let promised = all.entry(around.clone()).or_default();
+            promised.imports += usize::from(self.0.insert(around));
+            let first = from.max(promised.free);
+            promised.free = first + count;
+            first
+        })
+    }
+}
+
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        promised(|all| {
+            for around in self.0.drain() {
+                let Some(promised) = all.get_mut(&around) else { continue };
+                promised.imports -= 1;
+                if promised.imports == 0 {
+                    all.remove(&around);
+                }
+            }
+        });
+    }
 }
 
 /// How many files are read at a time when nothing has to be copied.
@@ -353,6 +472,8 @@ impl Work {
         if handled.is_ok() && !self.plan.quiet && self.deliver(Vec::new(), true) {
             forget_unfinished(data, &self.plan);
         }
+        // The library has everything now, for whoever is next to look for a free number.
+        self.numbers = Numbers::default();
         let cancelled = self.stop.load(Ordering::Relaxed);
         let problems = std::mem::take(&mut self.problems);
         let (added, known) = (self.added, self.skipped);
@@ -502,7 +623,7 @@ impl Work {
                 self.skipped += 1;
                 continue;
             }
-            match guard(|| self.copy_one(&plan, i, file)) {
+            match guard(|| self.copy_one(&plan, file, plan.files.len() - i)) {
                 Ok(Some((arrival, original))) => {
                     self.known.contents.insert(arrival.facts.content);
                     arrivals.push(arrival);
@@ -537,13 +658,53 @@ impl Work {
         originals.clear();
     }
 
+    /// The name that a photo gets in this folder. `left` is how many photos there still
+    /// are, with this one.
+    fn name(
+        &mut self,
+        plan: &ImportPlan,
+        naming: &Naming,
+        folder: &Path,
+        file: &Path,
+        facts: &Facts,
+        left: usize,
+    ) -> String {
+        let mut number = plan.first;
+        if let Some((before, after)) = naming.around_number(file, facts) {
+            let around = (plan.into.clone(), before.clone(), after.clone());
+            let place = (folder.to_owned(), before, after);
+            let known = self.numbers.known.entry(place).or_insert_with_key(|(_, before, after)| {
+                Numbered::new(folder, (before, after), &self.known.paths)
+            });
+            // Left over from an import that was cut short.
+            let same = |name: &&String| {
+                ContentId::of(&folder.join(name)).is_ok_and(|id| id == facts.content)
+            };
+            if let Some(name) = known.names.get(&facts.size).and_then(|n| n.iter().find(same)) {
+                return name.clone();
+            }
+            number = number.max(self.numbers.next).max(known.free);
+            if number >= known.until {
+                // As many as there are photos left, so that those of one card stay together.
+                number = self.numbers.aside.take(around, number, left);
+                known.until = number + left;
+            }
+            self.numbers.next = number + 1;
+        }
+        let name = naming.name(file, facts, number);
+        match file.extension() {
+            Some(extension) => format!("{name}.{}", extension.to_string_lossy()),
+            None => name,
+        }
+    }
+
     /// Copies or moves one photo. `None` if the library has it already. Also
     /// returns the original if it still has to be deleted.
     fn copy_one(
-        &self,
+        &mut self,
         plan: &ImportPlan,
-        index: usize,
         file: &Path,
+        left: usize,
     ) -> Result<Option<(Arrival, Option<PathBuf>)>> {
         let facts = scan::facts_of(file)?;
         if self.is_known(facts.content) {
@@ -552,28 +713,31 @@ impl Work {
         let taken = Civil::from_seconds(facts.time());
         let inside = plan.layout.folder(taken, plan.from.as_deref(), file);
         let naming = if plan.naming.trim().is_empty() { NAMES[0].0 } else { &plan.naming };
-        let mut name = Naming(naming).name(file, &facts, plan.first + index);
-        if let Some(extension) = file.extension() {
-            name = format!("{name}.{}", extension.to_string_lossy());
-        }
+        let naming = naming.replace("{job}", plan.job.trim());
+        let folder = plan.into.join(&inside);
+        let name = self.name(plan, &Naming(&naming), &folder, file, &facts, left);
         if let Some(backup) = &plan.backup {
-            place(file, &backup.join(&inside), &name, &facts, false)
-                .context("the second copy could not be made")?;
+            let second = place(plan.id, file, &backup.join(&inside), &name, &facts, false);
+            let (copy, _) = second.context("the second copy could not be made")?;
+            if ContentId::of(&copy)? != facts.content {
+                bail!("the second copy is not the same as the original");
+            }
         }
         let moving = plan.handling == Handling::Move;
-        let folder = plan.into.join(&inside);
-        let (path, left) = place(file, &folder, &name, &facts, moving)?;
+        let (path, stays) = place(plan.id, file, &folder, &name, &facts, moving)?;
         let arrival = self.reader.arrival(&path)?;
         if arrival.facts.content != facts.content {
             bail!("the copy is not the same as the original");
         }
-        Ok(Some((arrival, (moving && left).then(|| file.to_owned()))))
+        Ok(Some((arrival, (moving && stays).then(|| file.to_owned()))))
     }
 }
 
 /// Puts a photo and its sidecars in a folder. Returns where it went, and
-/// whether the original is still there. Never replaces a different file.
+/// whether the original is still there. Never replaces a different file, not even one
+/// that another import puts there at the same time.
 fn place(
+    import: i64,
     file: &Path,
     folder: &Path,
     name: &str,
@@ -601,8 +765,10 @@ fn place(
         let beside = xmp::sidecars(file);
         // Within one drive, a moved file gets a second name first. The old one
         // goes once the new one is in the catalog.
-        if !(moving && fs::hard_link(file, &to).is_ok()) {
-            copy_whole(file, &to, facts.size)?;
+        if !(moving && fs::hard_link(file, &to).is_ok())
+            && !copy_whole(import, file, &to, facts.size)?
+        {
+            continue;
         }
         for from in beside {
             let whole = from
@@ -613,7 +779,7 @@ fn place(
             let target = if whole { target.into() } else { xmp::sidecar_of(&to) };
             if !target.exists() {
                 let size = fs::metadata(&from).map_or(0, |m| m.len());
-                copy_whole(&from, &target, size)?;
+                copy_whole(import, &from, &target, size)?;
             }
         }
         return Ok((to, true));
@@ -642,11 +808,14 @@ fn is_same_entry(a: &Path, b: &Path) -> bool {
 }
 
 /// Copies a file under another name first, so that a partial copy never looks
-/// finished.
-fn copy_whole(from: &Path, to: &Path, size: u64) -> Result<()> {
+/// finished. False if something else has the name by now.
+fn copy_whole(import: i64, from: &Path, to: &Path, size: u64) -> Result<bool> {
+    static TAKING_A_NAME: Mutex<()> = Mutex::new(());
     let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let partial = to.with_file_name(format!(".{name}.part"));
-    let copy = || -> Result<()> {
+    // Another import may want the same name. This one finds what it has left there if it
+    // was cut short.
+    let partial = to.with_file_name(format!(".{name}.{import}.part"));
+    let copy = || -> Result<bool> {
         fs::copy(from, &partial)?;
         let file = fs::OpenOptions::new().append(true).open(&partial)?;
         if file.metadata()?.len() != size {
@@ -657,8 +826,13 @@ fn copy_whole(from: &Path, to: &Path, size: u64) -> Result<()> {
             let _ = file.set_modified(modified);
         }
         file.sync_all()?;
+        let _alone = TAKING_A_NAME.lock().unwrap_or_else(PoisonError::into_inner);
+        if to.exists() {
+            fs::remove_file(&partial)?;
+            return Ok(false);
+        }
         fs::rename(&partial, to)?;
-        Ok(())
+        Ok(true)
     };
     copy().map_err(|e| {
         let _ = fs::remove_file(&partial);

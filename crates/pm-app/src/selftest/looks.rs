@@ -8,6 +8,9 @@ pub fn look(app: &mut App, folder: &Path, name: &str) -> Result<()> {
     while app.blank_cells > 0 && start.elapsed() < Duration::from_secs(5) {
         settle(app)?;
     }
+    if app.blank_cells > 0 {
+        println!("{name}: {} pictures are still blank", app.blank_cells);
+    }
     // Nothing hides what is below, unless it is what this is about.
     app.model.borrow_mut().actions.push(crate::model::Action::DropMessage);
     screenshot(app, folder, name)

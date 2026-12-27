@@ -63,7 +63,7 @@ export component Touch inherits TouchArea {
     changed has-hover => { if (!self.has-hover && root.tip != "" && Tip.text == root.tip) { Tip.text = ""; } }
     Timer {
         interval: 500ms;
-        running: root.has-hover && root.tip != "" && Tip.text != root.tip && !root.pressed;
+        running: root.has-hover && root.tip != "" && Tip.text != root.tip && !root.pressed && !Tip.held;
         triggered => {
             Tip.x = root.absolute-position.x + root.width / 2;
             Tip.y = root.absolute-position.y + (root.beside ? root.height / 2 : root.tip-y);
@@ -79,6 +79,98 @@ export component Gap inherits Rectangle {
     in property <length> size: 18px;
     width: 1px;
     Rectangle { width: 1px; height: root.size; background: Theme.edge; }
+}
+
+// Goes on top of something that scrolls: a thin bar that says how much there is, and
+// a fade where there is more below.
+export component ScrollMarks inherits Rectangle {
+    // What it lies on.
+    in property <color> ground: Theme.panel;
+    in property <length> all;
+    in-out property <length> at;
+    private property <length> beyond: max(0px, root.all - root.height);
+    Rectangle {
+        x: 0px;
+        y: parent.height - self.height;
+        width: parent.width;
+        height: min(26px, parent.height / 3);
+        background: @linear-gradient(180deg, root.ground.with-alpha(0) 0%, root.ground 100%);
+        opacity: root.beyond + root.at > 6px ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: min(14px, parent.height / 3);
+        background: @linear-gradient(180deg, root.ground 0%, root.ground.with-alpha(0) 100%);
+        opacity: root.at < -6px ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+    if root.beyond > 1px: bar := Rectangle {
+        private property <length> size: max(28px, self.height * root.height / root.all);
+        private property <length> way: max(1px, self.height - self.size);
+        private property <length> top: self.way * clamp(-root.at / root.beyond, 0, 1);
+        private property <bool> lit: touch.has-hover || touch.pressed;
+        x: parent.width - self.width;
+        y: 2px;
+        width: 10px;
+        height: parent.height - 4px;
+        Rectangle {
+            x: parent.width - self.width - 2px;
+            y: bar.top;
+            width: bar.lit ? 6px : 4px;
+            height: bar.size;
+            border-radius: self.width / 2;
+            background: bar.lit ? Theme.unset : Theme.bar;
+            animate width, background { duration: Theme.quick; }
+        }
+        touch := TouchArea {
+            // Where it is held. Elsewhere, its middle goes there.
+            private property <length> held;
+            function follow() {
+                root.at = -1 * clamp((self.mouse-y - self.held) / bar.way, 0, 1) * root.beyond;
+            }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                    self.held = self.mouse-y >= bar.top && self.mouse-y <= bar.top + bar.size
+                        ? self.mouse-y - bar.top : bar.size / 2;
+                    self.follow();
+                }
+            }
+            moved => { if (self.pressed) { self.follow(); } }
+        }
+    }
+}
+
+// Scrolls what does not fit.
+export component Scroll inherits Rectangle {
+    in property <color> ground: Theme.panel;
+    in property <bool> enabled: true;
+    out property <length> visible-width: view.visible-width;
+    out property <length> visible-height: view.visible-height;
+    in-out property <length> content-width <=> view.content-width;
+    in-out property <length> content-height <=> view.content-height;
+    in-out property <length> content-y <=> view.content-y;
+    min-width: 50px;
+    min-height: 50px;
+    horizontal-stretch: 1;
+    vertical-stretch: 1;
+    view := ScrollView {
+        width: 100%;
+        height: 100%;
+        enabled: root.enabled;
+        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        @children
+    }
+    ScrollMarks {
+        width: 100%;
+        height: 100%;
+        ground: root.ground;
+        all: view.content-height;
+        at <=> view.content-y;
+    }
 }
 
 // The heading of a list in a panel.
@@ -107,9 +199,13 @@ export component TextButton inherits Rectangle {
     in property <string> tip;
     in property <string> about;
     in property <bool> active;
+    // Looks like a button even in a row of others.
+    in property <bool> filled;
     in property <bool> enabled: true;
     // The one that does what the window is for.
     in property <bool> primary;
+    // Something else is more important for now.
+    in property <bool> calm;
     // Return does the same, in a dialog.
     in property <bool> confirms: root.primary;
     in property <bool> compact;
@@ -126,16 +222,19 @@ export component TextButton inherits Rectangle {
     private property <length> words: root.text != "" ? label.preferred-width : 0px;
     private property <length> tail: root.arrow != "" ? 15px : 0px;
     private property <bool> only-icon: root.text == "" && root.arrow == "";
-    private property <brush> ink: !root.enabled ? Theme.faint : root.primary ? Theme.on-accent
+    private property <bool> loud: root.primary && !root.calm;
+    private property <brush> ink: !root.enabled ? Theme.faint : root.loud ? Theme.on-accent
         : root.active || touch.has-hover ? Theme.bright : root.tint;
     width: root.only-icon ? root.height + (compact ? 0px : 2px) : side * 2 + picture + between + words + tail;
     height: compact ? 24px : 28px;
     border-radius: Theme.corner;
-    background: !enabled ? (primary || active ? Theme.hover : transparent)
-        : primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
-        : active ? (touch.has-hover ? Theme.strong : Theme.chosen)
+    background: !enabled ? (primary || active ? Theme.hover : filled ? Theme.hover.transparentize(50%) : transparent)
+        : loud ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : active || primary ? (touch.has-hover ? Theme.strong : Theme.chosen)
+        : filled ? (touch.has-hover ? Theme.strong : Theme.hover)
         : touch.has-hover ? Theme.hover
         : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: root.name;
     accessible-enabled: root.enabled;
@@ -229,7 +328,9 @@ export component Tick inherits Rectangle {
 export component Switch inherits Rectangle {
     in property <string> text;
     in property <bool> on;
+    in property <bool> enabled: true;
     in property <string> tip;
+    in property <string> about;
     in property <bool> in-dialog;
     callback toggled;
     min-height: 24px;
@@ -239,13 +340,14 @@ export component Switch inherits Rectangle {
     min-width: root.text == "" ? 30px : label.preferred-width + 40px;
     accessible-role: switch;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
     accessible-checked: root.on;
     accessible-action-default => { root.toggled(); }
     label := Text {
         x: 0px;
         width: parent.width - 38px;
         text: root.text;
-        color: root.on ? Theme.bright : Theme.text;
+        color: !root.enabled ? Theme.faint : root.on ? Theme.bright : Theme.text;
         overflow: elide;
     }
     Rectangle {
@@ -253,19 +355,20 @@ export component Switch inherits Rectangle {
         width: 28px;
         height: 16px;
         border-radius: 8px;
-        background: root.on ? Theme.accent : Theme.strong;
+        background: !root.enabled ? Theme.hover : root.on ? Theme.accent : Theme.strong;
         animate background { duration: Theme.quick; }
         Rectangle {
             x: root.on ? 14px : 2px;
             width: 12px;
             height: 12px;
             border-radius: 6px;
-            background: root.on ? Theme.on-accent : Theme.knob;
+            background: !root.enabled ? Theme.faint : root.on ? Theme.on-accent : Theme.knob;
             animate x { duration: Theme.quick; easing: ease-out; }
         }
     }
-    Touch { tip: root.tip; clicked => { root.toggled(); } }
-    Reach { x: -4px; width: parent.width + 8px; in-dialog: root.in-dialog; used => { root.toggled(); } }
+    // Says why, even if it cannot be used.
+    Touch { tip: root.tip; about: root.about; clicked => { if (root.enabled) { root.toggled(); } } }
+    Reach { x: -4px; width: parent.width + 8px; in-dialog: root.in-dialog; usable: root.enabled; used => { root.toggled(); } }
 }
 
 // A button for something that also has a shortcut.
@@ -709,6 +812,7 @@ export component Choice inherits Rectangle {
     border-radius: Theme.corner;
     background: !enabled ? transparent : plain && !active ? (touch.has-hover ? Theme.hover : transparent)
         : touch.has-hover ? Theme.strong : Theme.chosen;
+    animate background { duration: Theme.quick; }
     accessible-role: combobox;
     accessible-value: current < 0 ? otherwise : model[current];
     label := Text {
@@ -788,7 +892,8 @@ export component Choice inherits Rectangle {
                 border-color: Theme.edge;
             }
             // Long lists scroll.
-            view := ScrollView {
+            view := Scroll {
+                ground: Theme.raised;
                 x: 0px;
                 y: 1px;
                 width: 100%;
@@ -830,6 +935,7 @@ export component Tabs inherits Rectangle {
                 horizontal-stretch: 1;
                 border-radius: Theme.small-corner;
                 background: index == root.current ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
                 accessible-role: tab;
                 accessible-label: name;
                 accessible-item-selected: index == root.current;
@@ -861,6 +967,7 @@ export component ToolTab inherits Rectangle {
     height: 44px;
     border-radius: Theme.corner;
     background: active ? Theme.chosen : touch.has-hover && enabled ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: tab;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
@@ -954,22 +1061,6 @@ export component Sheet inherits Rectangle {
     @children
 }
 
-// At the end of something that scrolls, as long as there is more below. Lies over it, and
-// is equally large.
-export component More inherits Rectangle {
-    in property <bool> there;
-    in property <color> ground: Theme.raised;
-    Rectangle {
-        x: 0px;
-        y: parent.height - self.height;
-        width: parent.width - 10px;
-        height: 26px;
-        background: @linear-gradient(180deg, root.ground.with-alpha(0) 0%, root.ground 100%);
-        opacity: root.there ? 1 : 0;
-        animate opacity { duration: Theme.quick; }
-    }
-}
-
 // The top of a dialog, with a way out.
 export component SheetTitle inherits HorizontalLayout {
     in property <string> text;
@@ -1018,14 +1109,14 @@ export component CurveEditor inherits Rectangle {
         y: root.inset;
         width: 1px;
         height: root.down;
-        background: Theme.line;
+        background: Theme.light ? Theme.track : Theme.line;
     }
     for i in 5: Rectangle {
         x: root.inset;
         y: root.inset + root.down * i / 4;
         width: root.across;
         height: 1px;
-        background: Theme.line;
+        background: Theme.light ? Theme.track : Theme.line;
     }
     Path {
         x: root.inset;

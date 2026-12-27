@@ -154,6 +154,7 @@ impl Shelf {
         let of = Some((from.clone(), model.filter_on));
         if self.elsewhere_from != of {
             filters.set_elsewhere(model.found_elsewhere() as i32);
+            filters.set_unseen(model.not_looked_at().len() as i32);
             self.elsewhere_from = of;
         }
         if !model.filter_columns || !model.filter_bar {
@@ -350,6 +351,8 @@ impl Shelf {
         importing.set_layout(layout.unwrap_or(0) as i32);
         let naming = NAMES.iter().position(|(pattern, _)| *pattern == plan.naming);
         importing.set_naming(naming.unwrap_or(0) as i32);
+        importing.set_wants_job(plan.wants_job());
+        importing.set_counts(plan.naming.contains("{number}"));
         importing.set_smart_previews(plan.smart_previews);
         let flows = &model.workflows.workflows;
         let all = std::iter::once("None").chain(flows.iter().map(|w| w.name.as_str()));
@@ -364,6 +367,7 @@ impl Shelf {
             let is_new = self.import_from.is_none_or(|f| f.0 != import.round);
             self.import_from = from;
             if is_new {
+                importing.set_job(plan.job.as_str().into());
                 importing.set_keywords(plan.keywords.as_str().into());
                 importing.set_creator(plan.creator.as_str().into());
                 importing.set_copyright(plan.copyright.as_str().into());
@@ -610,13 +614,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         });
     });
     on!(Filters.on_set_stars release, |m, s, n| m.change_filter(|f| f.stars = place(n) as u8));
-    on!(Filters.on_next_compare release, |m, s| m.change_filter(|f| {
-        f.compare = match f.compare {
-            Stars::AtLeast => Stars::Exactly,
-            Stars::Exactly => Stars::AtMost,
-            Stars::AtMost => Stars::AtLeast,
-        };
-    }));
+    on!(Filters.on_compare_menu release, |m, s, x, y| m.open_compare_menu([x, y]));
     on!(Filters.on_toggle_label release, |m, s, i| {
         let label = Label::ALL[place(i).min(5)];
         m.change_filter(|f| {
@@ -656,6 +654,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         }
     });
     on!(Filters.on_clear release, |m, s| m.change_filter(|f| *f = Filter::default()));
+    on!(Filters.on_cull_unseen release, |m, s| m.cull_unseen());
     on!(Filters.on_look_everywhere release, |m, s| m.browse_source(Source::All, None));
     on!(Filters.on_set_sort release, |m, s, i| {
         m.query.sort.by = SortBy::ALL[place(i).min(SortBy::ALL.len() - 1)];
@@ -726,6 +725,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>, shelf: &Shared) {
         let Some(ui) = weak.upgrade() else { return };
         let importing = ui.global::<ui::Importing>();
         let plan = &mut state.borrow_mut().import.plan;
+        plan.job = importing.get_job().into();
         plan.keywords = importing.get_keywords().into();
         plan.creator = importing.get_creator().into();
         plan.copyright = importing.get_copyright().into();

@@ -18,6 +18,7 @@ fn resize(app: &mut App, width: f32, height: f32) -> Result<()> {
 }
 
 fn point_at(app: &mut App, x: f32, y: f32) {
+    app.ui.global::<ui::Tip>().set_held(false);
     app.ui_window.send(UiEvent::PointerMoved { position: at(x, y) });
 }
 
@@ -185,10 +186,18 @@ fn menus(app: &mut App, folder: &Path) -> Result<()> {
     let was = std::mem::replace(&mut app.model.borrow_mut().filter_columns, true);
     look(app, folder, "m04-filter-columns")?;
     app.model.borrow_mut().filter_columns = was;
-    app.model.borrow_mut().open_state_menu([left + 520.0, top - 8.0]);
+    // Whichever button is there, a menu has to open below it.
+    click(app, left + 620.0, top - 20.0)?;
+    ensure!(app.model.borrow().menu.is_some(), "the state menu is somewhere else");
     look(app, folder, "m07-state-menu")?;
     key(app, Key::Escape);
+    settle(app)?;
+    let hint = |app: &App| app.ui.global::<ui::Tip>().get_text();
+    rest_on(app, left + 621.0, top - 20.0)?;
+    ensure!(hint(app).starts_with("Edited"), "the state button has no hint");
     command(app, Command::CompareTwo)?;
+    settle(app)?;
+    ensure!(hint(app).is_empty(), "a hint stays although its button is gone");
     both(app)?;
     look(app, folder, "m05-compare")?;
     command(app, Command::Survey)?;
@@ -362,7 +371,7 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
         if at == 0 {
             let bar = app.ui.get_photo_y() + app.ui.get_photo_height() - 62.0;
             let left = app.ui.get_photo_x() + app.ui.get_photo_width() / 2.0;
-            app.ui.global::<ui::Flow>().invoke_more_menu(left, bar);
+            app.ui.global::<ui::Flow>().invoke_more_menu(left, bar, false);
             look(app, folder, "w0-more-menu")?;
             key(app, Key::Escape);
             settle(app)?;

@@ -74,6 +74,7 @@ pub fn offer_text(offer: &Offer) -> &'static str {
         Offer::FindFolder(_) => "Find it…",
         Offer::GetModel => "Download…",
         Offer::Culling => "Suggestions…",
+        Offer::CullUnseen => "Look at them…",
         Offer::Report(..) => "Details…",
         Offer::ShowProblem(_) => "Show report…",
         Offer::OpenPage(_) => "Show it…",
@@ -240,11 +241,23 @@ pub fn show_tasks(ui: &ui::App, model: &Model, tasks: &[Task]) {
     set_list(flow.get_jobs(), rows.collect(), |l| flow.set_jobs(l));
 }
 
-/// Such as "Edit all 5", or "Edit 2 of 5" if the others are rejected.
-fn edit_text(verb: &str, all: usize, rejected: usize) -> String {
+/// Such as "Edits all 5", or "Edits 2 of 5" if the others are rejected.
+fn edit_text(all: usize, rejected: usize) -> String {
     match rejected {
-        0 => format!("{verb} all {all}"),
-        _ => format!("{verb} {} of {all}", all - rejected),
+        0 => format!("Edits all {all}"),
+        _ => format!("Edits {} of {all}", all - rejected),
+    }
+}
+
+/// What the switch below the sliders does, and to which photos not.
+fn widen_about(others: usize, rejected: usize) -> String {
+    let about = Command::AutoSync.about();
+    match (others, rejected) {
+        (0, 1) => "The other one is rejected, so it is left out.".into(),
+        (0, _) => "The others are rejected, so they are left out.".into(),
+        (_, 0) => about.into(),
+        (_, 1) => format!("{about} The rejected one is left out."),
+        (_, n) => format!("{about} {n} rejected ones are left out."),
     }
 }
 
@@ -260,9 +273,16 @@ pub fn show(ui: &ui::App, model: &Model) {
     flow.set_can_widen(model.screen == Screen::Develop && model.selection.len() > 1);
     flow.set_is_wide(model.auto_sync);
     flow.set_selected(model.selection.len() as i32);
-    let (_, rejected) = model.selection_to_edit();
-    flow.set_widen((edit_text("Edit", model.selection.len(), rejected) + " selected").into());
-    flow.set_edits(edit_text("Edits", count + left_out, left_out).into());
+    // The photo on screen is edited in any case, so only the others are in question.
+    let (others, rejected) = model.others_to_edit();
+    flow.set_has_others(others > 0);
+    flow.set_widen(match (others, rejected) {
+        (0, _) => "No others to edit".into(),
+        (1, 0) => "Also edit the other one".into(),
+        _ => format!("Also edit {}", self::count(others, "other")).into(),
+    });
+    flow.set_widen_about(widen_about(others, rejected).into());
+    flow.set_edits(edit_text(count + left_out, left_out).into());
     flow.set_last(model.last_name().into());
     flow.set_can_paste(model.has_copied());
     flow.set_has_bar(model.has_selection_bar());
@@ -378,7 +398,11 @@ fn noise_note(model: &Model) -> String {
             }
         };
     }
-    let seconds = model.noise_seconds * found.changed as f32;
+    // More than that would push out each other, or what other work is waiting for.
+    let room = model.ai.saved;
+    let kept = usize::try_from(room.left() / pm_ai::CLEAN_BYTES).unwrap_or(usize::MAX);
+    let kept = if room.limit > 0 { kept.min(found.changed) } else { found.changed };
+    let seconds = model.noise_seconds * kept as f32;
     if model.noise_now {
         note += &match time_left(seconds) {
             text if text.starts_with("about") => {
@@ -386,6 +410,15 @@ fn noise_note(model: &Model) -> String {
             }
             _ => "Takes less than a minute.".into(),
         };
+        if kept == 0 {
+            note = note.trim_end_matches("Takes less than a minute.").to_owned()
+                + "There is no room to keep any of them, so they have it done once they are \
+                   opened or exported.";
+        } else if kept < found.changed {
+            note += &format!(
+                " There is room to keep about {kept} of them. The others have it done once they are opened or exported.",
+            );
+        }
     } else {
         note += &format!(
             "Each photo takes about {:.0} seconds, once it is opened or exported.",
@@ -478,7 +511,7 @@ pub fn connect(ui: &ui::App, model: &Rc<RefCell<Model>>) {
     on!(on_preset_menu release, |m, x, y| m.open_preset_list([x, y]));
     on!(on_run_menu release, |m, x, y| m.open_workflow_list([x, y]));
     on!(on_action_menu release, |m, command, x, y| m.open_action_menu(&command, [x, y]));
-    on!(on_more_menu release, |m, x, y| m.open_more_list([x, y]));
+    on!(on_more_menu release, |m, x, y, tiny| m.open_more_list([x, y], tiny));
     on!(on_toggle_activity release, |m| m.show_activity = !m.show_activity);
     on!(on_pause release, |m, id| m.actions.push(Action::PauseTask(id)));
     on!(on_stop release, |m, id| m.actions.push(Action::StopTask(id)));
@@ -533,5 +566,13 @@ mod tests {
             assert_eq!(time_left(seconds), text);
         }
         assert_eq!((count(1, "photo"), count(0, "photo")), ("1 photo".into(), "0 photos".into()));
+    }
+
+    #[test]
+    fn a_switch_says_which_photos_it_leaves_out() {
+        assert_eq!(widen_about(4, 0), Command::AutoSync.about());
+        assert!(widen_about(4, 1).ends_with(". The rejected one is left out."));
+        assert!(widen_about(1, 3).ends_with(". 3 rejected ones are left out."));
+        assert!(widen_about(0, 3).starts_with("The others are rejected"));
     }
 }

@@ -115,6 +115,14 @@ fn finding(model: &Model) -> &str {
     busy.map_or("", |(what, _)| what)
 }
 
+/// What a hint is about may be gone, and cannot take it away any more. There are no more
+/// until the pointer moves.
+pub fn hold_hints(ui: &ui::App) {
+    let tip = ui.global::<ui::Tip>();
+    tip.set_text("".into());
+    tip.set_held(true);
+}
+
 impl Panels {
     pub fn new(ui: &ui::App) -> Self {
         let rows: Vec<Rc<VecModel<ui::SliderRow>>> =
@@ -182,14 +190,18 @@ impl Panels {
     /// nothing.
     pub fn show(&mut self, ui: &ui::App, model: &Model) {
         ui.set_can_edit(model.can_edit());
-        ui.set_screen(match model.screen {
+        let screen = match model.screen {
             Screen::Grid => 0,
             Screen::Loupe => 1,
             Screen::Compare => 2,
             Screen::Survey => 3,
             Screen::Develop => 4,
             Screen::Import => 5,
-        });
+        };
+        if ui.get_screen() != screen {
+            hold_hints(ui);
+        }
+        ui.set_screen(screen);
         ui.set_import_alone(model.import.alone().is_some());
         ui.set_filter_bar(model.filter_bar && model.bars && model.screen == Screen::Grid);
         ui.set_filmstrip(model.has_strip());
@@ -348,13 +360,16 @@ impl Panels {
 
         let shown = ui.global::<ui::PopupMenu>();
         shown.set_is_open(model.menu.is_some());
+        let at = model.menu.as_ref().map_or(-1.0, |m| m.at[0]);
+        ui.global::<ui::Filters>().set_menu_x(at);
         let Some(menu) = &model.menu else { return };
         let lines = menu.lines.iter().map(|line| ui::MenuLine {
             text: line.text.as_str().into(),
             keys: model.menu_keys(line).into(),
             usable: line.usable,
             on: line.on,
-            rule: line.act.is_none(),
+            rule: line.act.is_none() && line.text.is_empty(),
+            heading: line.act.is_none() && !line.text.is_empty(),
         });
         set_list(shown.get_lines(), lines.collect(), |l| shown.set_lines(l));
         shown.set_marks(menu.marks);
@@ -627,6 +642,7 @@ impl Panels {
         self.dialog.clone_from(&model.dialog);
         // Not for another topic in the help, for example.
         if another {
+            hold_hints(ui);
             // Whatever had the keyboard in the last dialog is gone now. A field
             // in the next one takes it when it appears.
             let keys = ui.global::<ui::Keys>();
@@ -691,7 +707,7 @@ impl Panels {
                         let (others, rejected) = model.others_to_edit();
                         let left_out = match rejected {
                             0 => String::new(),
-                            n => format!(", without {n} rejected"),
+                            n => format!(", {n} rejected left out"),
                         };
                         let others = flow::count(others, "other photo");
                         (format!("Sync settings to {others}{left_out}"), "Sync")
@@ -887,7 +903,7 @@ pub fn connect(
     on!(Retouch.on_new_mask release, |m, x, y| m.open_mask_menu([x, y]));
     on!(Retouch.on_reset_mask release, |m| m.reset_mask());
     on!(Retouch.on_join_shape release, |m, kind, how| {
-        let kind = ShapeKind::ALL[(kind as usize).min(ShapeKind::ALL.len() - 1)];
+        let kind = ShapeKind::LISTED[(kind as usize).min(ShapeKind::LISTED.len() - 1)];
         m.start_shape(kind, Some(WAYS[(how as usize).min(2)]));
     });
     on!(Retouch.on_choose_part release, |m, i| {

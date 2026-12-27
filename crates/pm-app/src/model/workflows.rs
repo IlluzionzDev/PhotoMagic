@@ -16,7 +16,7 @@ use pm_preset::Preset;
 use serde::{Deserialize, Serialize};
 
 use super::ai::Then;
-use super::exports::{Planned, keep_apart};
+use super::exports::Planned;
 use super::library::{Done, Since};
 use super::{Action, Again, Change, Dialog, LeftTab, Model, Offer, Screen, Shot, keyword_paths};
 use crate::commands::Command;
@@ -429,7 +429,7 @@ impl StepKind {
 }
 
 /// Several things in a row, on their way to some photos.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
     pub name: String,
     pub kind: Option<StepKind>,
@@ -650,6 +650,12 @@ impl Wish {
         Self { name, steps: seals, planned: Some(Box::new(planned)), ..Self::default() }
     }
 
+    /// What there is to do of it another day, if it is known to which photos.
+    pub fn for_later(&self) -> Option<Again> {
+        let photos = self.photos.clone().filter(|photos| !photos.is_empty())?;
+        Some(Again { wish: Self { photos: None, ..self.clone() }, photos, ..Again::default() })
+    }
+
     /// The same without what has been done to the photos themselves.
     pub fn only_files(mut self) -> Self {
         let is_export = |s: &Step| s.kind() == StepKind::Export;
@@ -750,7 +756,7 @@ impl Model {
         }
         let (deeds, exports) = match &wish.planned {
             Some(planned) => (Vec::new(), planned.outputs.clone()),
-            None => match self.prepared(&wish.steps) {
+            None => match self.prepared(&wish.steps, &photos) {
                 Ok(ready) => ready,
                 Err(problem) => return self.actions.push(Action::Warn(problem)),
             },
@@ -825,7 +831,9 @@ impl Model {
         // The rest of something becomes one step to undo with what there was of it.
         let goes_on = run.goes_on.filter(|batch| !self.log.is_undone(*batch));
         run.batch = goes_on.unwrap_or_else(|| self.next_batch());
-        let since = self.changed_since.remove(&run.batch).unwrap_or_default();
+        // If all that is left are its files, something else may still go on with the edits.
+        let since = if run.deeds.is_empty() { None } else { self.changed_since.remove(&run.batch) };
+        let since = since.unwrap_or_default();
         self.log.go_on(run.batch, &run.name).arrives |= run.wish.arrives;
         if run.looks() {
             self.changed_since.insert(run.batch, Since { only: None, ..since });
@@ -880,8 +888,12 @@ impl Model {
         }
     }
 
-    /// Looks up everything that the steps refer to.
-    fn prepared(&self, steps: &[Step]) -> Result<(Vec<Deed>, Vec<ExportOptions>), String> {
+    /// Looks up everything that the steps refer to, to do them to these photos.
+    fn prepared(
+        &self,
+        steps: &[Step],
+        photos: &[PhotoId],
+    ) -> Result<(Vec<Deed>, Vec<ExportOptions>), String> {
         let mut deeds = Vec::new();
         let mut exports: Vec<ExportPreset> = Vec::new();
         for step in steps {
@@ -924,7 +936,7 @@ impl Model {
                 Step::Stars(_) | Step::Flag(_) | Step::Label(_) | Step::Keywords(_) => continue,
             });
         }
-        keep_apart(&mut exports);
+        self.keep_in_place(&mut exports, photos);
         Ok((deeds, exports.into_iter().map(|p| p.options).collect()))
     }
 
@@ -1045,6 +1057,11 @@ impl Model {
         if self.changed_since.get(&batch).is_some_and(|since| since.only.is_none()) {
             self.changed_since.remove(&batch);
         }
+        self.log.close(batch)
+    }
+
+    /// The same while there is more to come of it.
+    pub fn count_batch(&mut self, batch: u64) -> usize {
         self.log.close(batch)
     }
 
@@ -1302,6 +1319,38 @@ impl Model {
         self.carry_out(Wish::of_workflow(flow, None));
     }
 
+    /// Goes on with all parts of something.
+    pub fn try_all_again(&mut self, all: Vec<Again>) {
+        // What went wrong and what was never begun are one job from here on.
+        let mut parts: Vec<Again> = Vec::new();
+        for again in all {
+            match parts.iter_mut().find(|part| part.wish == again.wish) {
+                Some(part) => {
+                    part.photos.extend(again.photos);
+                    part.unready.extend(again.unready);
+                    part.before.extend(again.before);
+                }
+                None => parts.push(again),
+            }
+        }
+        // It is one step to undo with what was there before, unless its photos were changed
+        // since: these steps can only be taken back one after the other.
+        let mut moved: HashMap<u64, u64> = HashMap::new();
+        for again in parts.iter_mut().filter(|again| !again.photos.is_empty()) {
+            let Some(batch) = again.wish.goes_on.filter(|batch| self.log.is_covered(*batch)) else {
+                continue;
+            };
+            let new = *moved.entry(batch).or_insert_with(|| self.next_batch());
+            again.wish.goes_on = Some(new);
+        }
+        for (old, new) in moved {
+            if let Some(since) = self.changed_since.remove(&old) {
+                self.changed_since.insert(new, since);
+            }
+        }
+        parts.into_iter().for_each(|again| self.try_again(again));
+    }
+
     /// Does something to the photos that it went wrong for, or that it has not come to.
     /// Those that were rejected in the meantime are left out, as they are at the start.
     pub fn try_again(&mut self, mut again: Again) {
@@ -1375,7 +1424,7 @@ impl Model {
     /// from being run.
     pub(super) fn missing_for(&self, name: &str) -> Result<Option<Skill>, String> {
         let flow = self.flow_named(name).ok_or("It is not there any more.")?;
-        self.prepared(&flow.steps)?;
+        self.prepared(&flow.steps, &[])?;
         Ok(self.missing_of(&flow.steps).first().copied())
     }
 

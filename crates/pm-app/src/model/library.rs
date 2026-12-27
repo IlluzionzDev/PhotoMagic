@@ -137,6 +137,22 @@ impl Log {
         self.batch(number, name)
     }
 
+    /// Whether something was done after this batch to photos that it has changed.
+    pub fn is_covered(&self, number: u64) -> bool {
+        let Some(at) = self.find(number) else { return false };
+        let Done::Together(batch) = &self.done[at] else { return false };
+        let edited: HashSet<PhotoId> = batch.photos.iter().map(|(id, _)| *id).collect();
+        let noted: HashSet<PhotoId> = batch.notes.iter().flat_map(Step::photos).collect();
+        self.done[at + 1..].iter().any(|later| match later {
+            Done::Edit(id) => edited.contains(id),
+            Done::Library(step) => step.photos().any(|id| noted.contains(&id)),
+            Done::Together(later) => {
+                later.photos.iter().any(|(id, _)| edited.contains(id))
+                    || later.notes.iter().flat_map(Step::photos).any(|id| noted.contains(&id))
+            }
+        })
+    }
+
     /// Takes a batch out of the list.
     pub fn take(&mut self, number: u64) -> Option<Done> {
         self.find(number).map(|at| self.done.remove(at))

@@ -179,7 +179,7 @@ enum Check {
     Between(Field, i64, i64),
     Is(Field, bool),
     /// How photos looked when they were last exported, and what is wanted.
-    Exported(HashMap<PhotoId, u64>, usize),
+    Exported(HashMap<PhotoId, Vec<u64>>, usize),
 }
 
 /// The time a date covers: a day, a month or a year, depending on how much of it
@@ -224,7 +224,7 @@ impl Rule {
             Field::Edited | Field::Copy | Field::ClosedEyes => Check::Is(field, value == "yes"),
             Field::Exported => {
                 let at = EXPORTED.iter().position(|e| e.to_lowercase() == value)?;
-                Check::Exported(library.last_exports().clone(), at)
+                Check::Exported(library.exported_looks().clone(), at)
             }
             Field::Taken | Field::Added => {
                 let (start, end) = match test {
@@ -296,7 +296,7 @@ impl Check {
                 let have = if *field == Field::Added { file.added } else { file.facts.time() };
                 (*start..*end).contains(&have)
             }
-            Self::Exported(last, wanted) => match state_after(last.get(&photo.id), photo) {
+            Self::Exported(looks, wanted) => match state_after(looks.get(&photo.id), photo.look) {
                 ExportState::Never => *wanted == 1,
                 ExportState::Done => *wanted == 0,
                 ExportState::Outdated => *wanted != 1,

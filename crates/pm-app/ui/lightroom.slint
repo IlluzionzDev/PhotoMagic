@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { DialogButton as TextButton, DialogTick as Tick, Sheet, SheetTitle } from "controls.slint";
+import { DialogButton as TextButton, DialogTick as Tick, ScrollMarks, Sheet, SheetTitle } from "controls.slint";
 
 // A folder that a Lightroom catalog has photos in.
 export struct RootRow { path: string, count: string, is-there: bool }
@@ -30,32 +30,44 @@ export component LightroomDialog inherits Sheet {
             height: min(TakingOver.roots.length, 6) * 30px + 8px;
             border-radius: Theme.corner;
             background: Theme.sunken;
-            list := ListView {
+            Rectangle {
                 x: 4px;
                 y: 4px;
                 width: parent.width - 8px;
                 height: parent.height - 8px;
-                for place[index] in TakingOver.roots: row := Rectangle {
-                    height: 30px;
-                    Text {
-                        x: 6px;
-                        width: parent.width - count.width - find.width - 32px;
-                        text: place.path;
-                        color: place.is-there ? Theme.text : Theme.problem;
-                        overflow: elide;
+                list := ListView {
+                    width: 100%;
+                    height: 100%;
+                    vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                    for place[index] in TakingOver.roots: row := Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 6px;
+                            width: parent.width - count.width - find.width - 32px;
+                            text: place.path;
+                            color: place.is-there ? Theme.text : Theme.problem;
+                            overflow: elide;
+                        }
+                        count := Text {
+                            x: parent.width - self.width - find.width - 14px;
+                            text: place.is-there ? place.count : place.count + ", not there";
+                            color: place.is-there ? Theme.quiet : Theme.problem;
+                        }
+                        find := TextButton {
+                            x: parent.width - self.width - 4px;
+                            compact: true;
+                            text: "Find…";
+                            active: !place.is-there;
+                            clicked => { TakingOver.find(index); }
+                        }
                     }
-                    count := Text {
-                        x: parent.width - self.width - find.width - 14px;
-                        text: place.is-there ? place.count : place.count + ", not there";
-                        color: place.is-there ? Theme.quiet : Theme.problem;
-                    }
-                    find := TextButton {
-                        x: parent.width - self.width - 4px;
-                        compact: true;
-                        text: "Find…";
-                        active: !place.is-there;
-                        clicked => { TakingOver.find(index); }
-                    }
+                }
+                ScrollMarks {
+                    width: 100%;
+                    height: 100%;
+                    ground: Theme.sunken;
+                    all: list.content-height;
+                    at <=> list.content-y;
                 }
             }
         }

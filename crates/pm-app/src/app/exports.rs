@@ -52,6 +52,8 @@ pub(super) struct Exports {
     began: Option<Instant>,
     paused: Option<Instant>,
     due: Vec<Due>,
+    /// Something went wrong that nobody has been told of yet.
+    unsaid: bool,
 }
 
 /// Something that was to be exported, and what is still to come of it.
@@ -398,7 +400,15 @@ impl App {
         self.exports.total += files;
         self.exports.done += files;
         self.exports.several |= files > 1;
-        self.finish_exports();
+        // The others are still to be handed over, and count as well.
+        self.exports.unsaid = true;
+    }
+
+    /// The same as [`Self::finish_exports`], if some of them could not be begun.
+    pub(super) fn tell_of_exports(&mut self) {
+        if std::mem::take(&mut self.exports.unsaid) {
+            self.finish_exports();
+        }
     }
 
     pub(super) fn exported(&mut self, outcome: Outcome) {

@@ -16,7 +16,11 @@ pub fn show(ui: &ui::App, model: &Model) {
     let culling = ui.global::<ui::Culling>();
     let (form, options, found) = (&model.cull_form, &model.cull, &model.cull_form.found);
     let all = photos(form.photos.len());
-    let scope = if form.is_selection { "selected" } else { "on show" };
+    let scope = match form.are_unseen {
+        true => "that had not been looked at",
+        false if form.is_selection => "selected",
+        false => "on show",
+    };
     let hidden = match form.hidden {
         0 => String::new(),
         n => format!(" {n} more are left out, as the filter or a closed stack hides them."),
@@ -24,7 +28,7 @@ pub fn show(ui: &ui::App, model: &Model) {
     culling.set_scope(format!("Suggestions for the {all} {scope}.{hidden}").into());
     culling.set_unseen(match found.unseen.len() {
         0 => "".into(),
-        n if n == form.photos.len() => "They have not been analysed yet.".into(),
+        n if n == form.photos.len() => "None of them has been looked at yet.".into(),
         1 => "1 of them has not been looked at yet.".into(),
         n => format!("{n} of them have not been looked at yet.").into(),
     });

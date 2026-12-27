@@ -6,11 +6,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use anyhow::Result;
-use pm_catalog::{Notes, write_whole, xmp};
+use pm_catalog::{Notes, PhotoId, write_whole, xmp};
 
 pub struct Batch {
     /// Each photo, with what to write about it.
-    pub photos: Vec<(PathBuf, Notes)>,
+    pub photos: Vec<(PhotoId, PathBuf, Notes)>,
     /// Asked for by the user, who wants to hear how it went.
     pub tell: bool,
 }
@@ -20,6 +20,9 @@ pub struct Written {
     pub count: usize,
     /// The first thing that went wrong, and how many did.
     pub problem: Option<(String, usize)>,
+    /// Photos that are not there right now, unless the user has asked for this. They get
+    /// their files once they are back.
+    pub away: Vec<PhotoId>,
     pub tell: bool,
 }
 
@@ -34,8 +37,12 @@ impl Sidecars {
         let (send, batches) = channel::<Batch>();
         let thread = std::thread::spawn(move || {
             for Batch { photos, tell } in batches {
-                let mut written = Written { count: 0, problem: None, tell };
-                for (photo, notes) in photos {
+                let mut written = Written { count: 0, problem: None, away: Vec::new(), tell };
+                for (id, photo, notes) in photos {
+                    if !tell && !photo.exists() {
+                        written.away.push(id);
+                        continue;
+                    }
                     match crate::crash::guard(|| write(&photo, &notes)) {
                         Ok(()) => written.count += 1,
                         Err(e) => {
@@ -81,4 +88,34 @@ fn write(photo: &std::path::Path, notes: &Notes) -> Result<()> {
         write_whole(&sidecar, text.as_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photos_that_are_not_there_are_only_a_problem_if_someone_asked() {
+        let folder = std::env::temp_dir().join(format!("pm-sidecars-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let there = folder.join("one.CR3");
+        std::fs::write(&there, "x").unwrap();
+        let (send, results) = channel();
+        let sidecars = Sidecars::new(move |written| send.send(written).unwrap());
+        let photos = |tell| Batch {
+            photos: vec![
+                (PhotoId(1), there.clone(), Notes::default()),
+                (PhotoId(2), folder.join("two.CR3"), Notes::default()),
+            ],
+            tell,
+        };
+        sidecars.write(photos(false));
+        let written = results.recv().unwrap();
+        assert_eq!((written.count, written.away), (1, vec![PhotoId(2)]));
+        assert!(written.problem.is_none() && xmp::sidecar_of(&there).exists());
+        sidecars.write(photos(true));
+        let written = results.recv().unwrap();
+        assert_eq!((written.away.len(), written.problem.map(|p| p.1)), (0, Some(1)));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

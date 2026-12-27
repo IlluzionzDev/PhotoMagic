@@ -22,7 +22,7 @@ So far it is well tested on macOS only. See [what was tried where](docs/PHASE7.m
 
 ## First steps
 
-Press Cmd+O to open a folder, or drop one onto the window. Its photos join the library and stay where they are. To copy photos from a card, press Cmd+Shift+I. Next time it reopens where you left off.
+Press Cmd+O to open a folder, or drop one onto the window. Its photos join the library and stay where they are. To copy photos from a card, press Cmd+Shift+I. They can get new names on the way, such as the name of a job and a number, and the next card of that job goes on with the next number. Next time PhotoMagic reopens where you left off.
 
 Press F1 for help, and Cmd+Shift+P to find any command, workflow, slider, preset or profile by typing part of its name. Every shortcut below can be changed under Cmd+/.
 
@@ -170,7 +170,7 @@ Your own presets are readable files in the `presets` folder, next to `edits` bel
 
 ## Export
 
-Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. Tick several presets to make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing. With the filter "State" the grid shows which photos were exported, which were not, and which have changed since.
+Cmd+Shift+E exports the selected photos as JPEG, TIFF, PNG, AVIF, JPEG XL, HEIC (on a Mac), linear DNG, or as copies of the originals with their edits in an XMP file. With "Use several", ticked presets make several files of each photo. Exports run in the background, can be paused, and carry on past photos that fail. If you stop one, or quit, it can go on later with the files that are missing. With the filter "State" the grid shows which photos were exported, which were not, and which have changed since. The export window can take just those that have changed.
 
 Photos with an HDR amount above 0 shine on screens that can show it. As JPEG they get a gain map, so they also look right everywhere else.
 

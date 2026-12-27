@@ -40,6 +40,7 @@ Is everything too small? {LargerInterface} and {SmallerInterface} change the siz
 - Double-click a photo, or press Space, to see it large. The arrow keys go to the others.
 - {Pick} ticks the photo, and {Reject} takes the tick away. With Shift, they go on to the next one.
 - Copy leaves the originals as they are, Move removes them once the copies were checked, and Add uses the photos where they are.
+- Names can stay as they are, or be made of the date or the name of a job and a number. The next card of the same job goes on with the next number.
 - A preset, a workflow, keywords and a collection can go to all of them at once.
 
 ## Choosing the best photos
@@ -118,17 +119,18 @@ Rest the pointer on a preset to see it on your photo, and click it to use it. Th
 
 ## Exporting
 
-{Export} makes finished files of the selected photos. Tick several presets to make several kinds at once. Exports run in the background, so you can go on editing. If you stop one, “Export the rest” makes the files that are missing.
+{Export} makes finished files of the selected photos. “Use several” lets you tick more than one preset, to make several kinds at once. Exports run in the background, so you can go on editing. If you stop one, “Export the rest” makes the files that are missing.
 
+- “Changed since export” brings files up to date: it takes only the photos that you edited after they were exported.
 - {ExportAgain} exports with the last settings.
 - {SoftProof} shows how a photo will look in print or in a smaller range of colours.
 - {EditIn} hands the photo to another app, and puts the result next to it.
 
 ## Where your work is kept
 
-Your edits, ratings and collections are in one file, the catalog. PhotoMagic makes a copy of it once a day while you use it. {Settings} shows where it is.
+Your edits, ratings and collections are in one file, the catalogue. PhotoMagic makes a copy of it once a day while you use it. {Settings} shows where it is.
 
-Your photos are not in the catalog. Back them up as you would any other files.
+Your photos are not in the catalogue. Back them up as you would any other files.
 
 To keep edits next to the photos too, turn on XMP files in {Settings}. Other apps can read the ratings and keywords in them.
 

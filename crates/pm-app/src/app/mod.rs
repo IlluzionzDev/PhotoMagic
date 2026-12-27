@@ -484,6 +484,7 @@ impl App {
             return;
         }
         self.resume_imports();
+        self.resume_sidecars();
         if let Some(path) = path {
             self.open(path, None);
         } else if let Some(source) = &session.source {
@@ -649,6 +650,9 @@ impl App {
         self.keep_left_over();
         self.finish_changes();
         self.save_session();
+        // Should anything go wrong with those, they are written the next time.
+        self.keep_unwritten();
+        self.flush(false);
         if self.sidecars_due.is_some() {
             self.sidecars_due = Some(Instant::now());
             self.write_sidecars();
@@ -728,8 +732,13 @@ impl App {
                 let force = touch.force.map_or(1.0, |f| f.normalized() as f32);
                 self.model.borrow_mut().pressure = force;
             }
+            // Whoever types is not looking for a hint.
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                panels::hold_hints(&self.ui);
+            }
             WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => {
                 self.model.borrow_mut().pressure = pen::pressure().unwrap_or(1.0);
+                self.ui.global::<ui::Tip>().set_held(false);
             }
             _ => {}
         }
@@ -780,7 +789,8 @@ impl App {
         if model.dialog == Some(crate::model::Dialog::Settings) {
             self.panels.cache_bytes = self.cache.bytes();
         }
-        let models_open = model.dialog == Some(crate::model::Dialog::Models);
+        use crate::model::Dialog;
+        let models_open = matches!(model.dialog, Some(Dialog::Models | Dialog::Noise));
         if models_open != self.assist.listed {
             self.assist.listed = models_open;
             drop(model);
@@ -1029,7 +1039,7 @@ impl App {
                 return false;
             }
             Screen::Survey => {
-                self.draw_survey(encoder, model);
+                model.dirty = self.draw_survey(encoder, model);
                 return false;
             }
             Screen::Loupe | Screen::Compare | Screen::Develop => {}

@@ -40,6 +40,8 @@ impl Default for CullOptions {
 pub struct CullForm {
     pub photos: Vec<PhotoId>,
     pub is_selection: bool,
+    /// Those that a filter for flaws has nothing to say about.
+    pub are_unseen: bool,
     /// Photos of the same place that the filter or a closed stack hides.
     pub hidden: usize,
     /// How many photos were looked at and how many there are, while that goes on.
@@ -90,6 +92,31 @@ impl Model {
         }
         let going = self.cull_form.going;
         self.cull_form = CullForm { photos, is_selection, hidden, going, ..CullForm::default() };
+        self.show_culling();
+    }
+
+    /// The photos that a filter for flaws leaves out only because nobody has looked at
+    /// them yet.
+    pub fn not_looked_at(&self) -> Vec<PhotoId> {
+        if !self.filter_on || self.flaws_shown() == 0 {
+            return Vec::new();
+        }
+        let mut query = self.query.clone();
+        (query.filter.soft_below, query.filter.closed_eyes) = (None, false);
+        let is_missing = |id: PhotoId| self.library.file_of(id).is_none_or(|f| f.missing);
+        let mut photos = self.library.list(&query).photos;
+        photos.retain(|id| self.looked(*id).is_none() && !is_missing(*id));
+        photos
+    }
+
+    /// Opens the dialog for those.
+    pub fn cull_unseen(&mut self) {
+        let photos = self.not_looked_at();
+        if photos.is_empty() || !self.has_or_ask(Skill::Cull, Then::Cull) {
+            return;
+        }
+        let going = self.cull_form.going;
+        self.cull_form = CullForm { photos, are_unseen: true, going, ..CullForm::default() };
         self.show_culling();
     }
 
@@ -272,9 +299,8 @@ impl Model {
         }
     }
 
-    /// Goes through what the filter bar can look for: nothing, photos out of
-    /// focus, closed eyes, or either.
-    /// Nothing special, out of focus, eyes closed, or either of them.
+    /// What the filter bar can look for: nothing special, photos out of focus, closed
+    /// eyes, or either of them.
     pub fn look_for_flaws(&mut self, which: usize) {
         let below = Some(self.cull.soft_below);
         self.change_filter(|f| {
@@ -285,5 +311,14 @@ impl Model {
                 _ => (None, false),
             };
         });
+        // If nothing is found at all, it says so in place of the photos.
+        let unseen = self.not_looked_at().len();
+        if unseen > 0 && !self.photos.is_empty() {
+            let text = match unseen {
+                1 => "One photo here has not been looked at yet".into(),
+                n => format!("{n} photos here have not been looked at yet"),
+            };
+            self.actions.push(Action::Say { text, offer: Some(super::Offer::CullUnseen) });
+        }
     }
 }

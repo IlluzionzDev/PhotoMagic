@@ -717,6 +717,28 @@ fn a_survey_of_many_photos_shows_the_part_with_the_current_one() {
 }
 
 #[test]
+fn the_rows_of_a_survey_are_as_long_as_each_other() {
+    let mut library = Library::default();
+    (0..12).for_each(|i| _ = library.add_file(&arrival(i), 1));
+    let mut m = empty(library);
+    m.area = (1500.0, 1000.0);
+    m.browse_source(Source::Folder("/photos".into()), None);
+    for (photos, wanted) in [(2, vec![2]), (4, vec![2, 2]), (8, vec![3, 3, 2]), (11, vec![4, 4, 3])]
+    {
+        m.selection = (0..photos).collect();
+        m.show_screen(Screen::Survey);
+        let mut rows: Vec<(f32, usize)> = Vec::new();
+        for (_, rect) in m.survey_rects() {
+            match rows.last_mut() {
+                Some((y, count)) if *y == rect[1] => *count += 1,
+                _ => rows.push((rect[1], 1)),
+            }
+        }
+        assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), wanted, "{photos} photos");
+    }
+}
+
+#[test]
 fn a_key_takes_photos_out_of_the_survey_one_after_the_other() {
     let mut m = grid();
     press(&mut m, "/");

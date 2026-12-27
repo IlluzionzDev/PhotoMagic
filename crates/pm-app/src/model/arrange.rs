@@ -56,6 +56,44 @@ pub fn shape_of(facts: Option<&Facts>) -> f32 {
     }
 }
 
+/// Shares photos and their shapes out to so many rows, in order: so that they can be as
+/// high as possible, and then so that the rows are as equal as possible. The last one
+/// is the shortest if they cannot be. `high` tells how high those in a row can be.
+fn in_rows(
+    photos: &[(usize, f32)],
+    count: usize,
+    high: impl Fn(&[(usize, f32)]) -> f32,
+) -> (f32, Vec<&[(usize, f32)]>) {
+    // The best way for the first so many photos: how high, how uneven, and where the
+    // last row starts.
+    let mut ways = vec![vec![None; photos.len() + 1]; count + 1];
+    ways[0][0] = Some((f32::MAX, 0.0, 0));
+    for row in 1..=count {
+        for end in row..=photos.len() {
+            for start in (row - 1..end).rev() {
+                let Some((before, uneven, _)) = ways[row - 1][start] else { continue };
+                let inside = &photos[start..end];
+                let wide: f32 = inside.iter().map(|(_, s)| s).sum();
+                let way = (high(inside).min(before), uneven + wide * wide, start);
+                let is_better = ways[row][end].is_none_or(|best: (f32, f32, usize)| {
+                    way.0 > best.0 + 0.01 || way.0 > best.0 - 0.01 && way.1 < best.1 - 0.001
+                });
+                if is_better {
+                    ways[row][end] = Some(way);
+                }
+            }
+        }
+    }
+    let (mut rows, mut end) = (Vec::new(), photos.len());
+    let best = ways[count][end].map_or(1.0, |w| w.0);
+    for row in (1..=count).rev() {
+        let start = ways[row][end].map_or(0, |w| w.2);
+        rows.insert(0, &photos[start..end]);
+        end = start;
+    }
+    (best, rows)
+}
+
 impl Model {
     /// Other photos are listed, or something about them has changed.
     pub(super) fn rearrange(&mut self) {
@@ -262,23 +300,13 @@ impl Model {
         // The bar with the actions stays clear of them.
         let bar = if self.has_selection_bar() { SELECTION_BAR * self.scale } else { 0.0 };
         let (width, height) = (self.area.0, (self.area.1 - bar).max(1.0));
-        let total: f32 = shown.iter().map(|(_, s)| s).sum();
         let arranged = (1..=shown.len()).map(|count| {
-            // A photo belongs to the row that its middle falls into.
-            let mut rows = vec![Vec::new(); count];
-            let mut along = 0.0;
-            for photo in &shown {
-                let row = ((along + photo.1 / 2.0) / total * count as f32) as usize;
-                rows[row.min(count - 1)].push(*photo);
-                along += photo.1;
-            }
-            rows.retain(|r| !r.is_empty());
-            let across = |row: &Vec<(usize, f32)>| {
+            let down = (height - gap * (count + 1) as f32) / count as f32;
+            let (high, rows) = in_rows(&shown, count, |row| {
                 let sum: f32 = row.iter().map(|(_, s)| s).sum();
-                (width - gap * (row.len() + 1) as f32) / sum
-            };
-            let down = (height - gap * (rows.len() + 1) as f32) / rows.len() as f32;
-            (rows.iter().map(across).fold(down, f32::min).max(1.0), rows)
+                ((width - gap * (row.len() + 1) as f32) / sum).min(down)
+            });
+            (high.max(1.0), rows)
         });
         let Some((high, rows)) = arranged.max_by(|a, b| a.0.total_cmp(&b.0)) else {
             return Vec::new();
@@ -288,7 +316,7 @@ impl Model {
         for (row, photos) in rows.iter().enumerate() {
             let wide: f32 = photos.iter().map(|(_, s)| s * high + gap).sum::<f32>() - gap;
             let mut x = (width - wide) / 2.0;
-            for (index, shape) in photos {
+            for (index, shape) in *photos {
                 let y = top + row as f32 * (high + gap);
                 rects.push((*index, [x.round(), y.round(), (shape * high).round(), high.round()]));
                 x += shape * high + gap;

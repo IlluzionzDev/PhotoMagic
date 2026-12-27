@@ -177,6 +177,8 @@ pub enum Action {
     UndoTask(i32),
     /// Clear what has ended out of the list.
     ForgetTasks,
+    /// What a report offers to try again is being done.
+    UseUp(Box<Report>),
     /// Tell why something was not done by itself, with a way to do it. It stays in the
     /// list, as nobody may have been there to see it.
     PutOff(Box<Wish>, String),
@@ -284,6 +286,8 @@ pub enum Offer {
     GetModel,
     /// Show what was found in the photos.
     Culling,
+    /// The same for those that a filter for flaws knows nothing about.
+    CullUnseen,
     /// Show the report of a crash.
     ShowProblem(String),
     /// Show where to get a new version.
@@ -295,6 +299,8 @@ pub enum ExportScope {
     ThisPhoto,
     SelectedPhotos,
     EditedPhotos,
+    /// Those whose files show an earlier state of them.
+    ChangedSince,
     /// Whatever other commands would act on.
     Targets,
 }

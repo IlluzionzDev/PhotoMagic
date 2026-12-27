@@ -1,4 +1,4 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import { ExportDialog } from "export.slint";
@@ -9,8 +9,9 @@ import { AboutDialog, HelpDialog, WelcomeDialog } from "help.slint";
 import { GetModelDialog, ModelsDialog } from "models.slint";
 import { NoiseDialog, WorkflowDialog } from "workflow.slint";
 import {
-    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field, DialogSwitch as Switch,
-    DialogTick as Tick, DoneButton, KeyCap, More, Reach, Sheet, SheetTitle,
+    DialogButton as TextButton, DialogChoice as Choice, DialogField as Field,
+    DialogSwitch as Switch, DialogTick as Tick, DoneButton, KeyCap, Reach, Scroll, ScrollMarks,
+    Sheet, SheetTitle
 } from "controls.slint";
 
 export struct ItemRow {
@@ -217,8 +218,9 @@ component Palette inherits Sheet {
             min-height: 0px;
             if Dialogs.items.length == 0: Text { text: "Nothing matches that."; color: Theme.quiet; }
             list := ListView {
-            width: 100%;
-            height: 100%;
+                width: 100%;
+                height: 100%;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
             for item[index] in Dialogs.items: Rectangle {
                 private property <bool> chosen: index == Dialogs.item;
                 height: root.line;
@@ -255,6 +257,13 @@ component Palette inherits Sheet {
                 touch := TouchArea { clicked => { Dialogs.choose-item(index); } }
             }
             }
+            ScrollMarks {
+                width: 100%;
+                height: 100%;
+                ground: Theme.raised;
+                all: list.content-height;
+                at <=> list.content-y;
+            }
         }
         HorizontalLayout {
             padding-left: 4px;
@@ -281,64 +290,77 @@ component Shortcuts inherits Sheet {
             confirms: false;
             edited(text) => { Dialogs.search-shortcuts(text); }
         }
-        ListView {
+        Rectangle {
             vertical-stretch: 1;
-            for row in Dialogs.shortcuts: entry := Rectangle {
-                height: row.menu != "" ? 54px : 28px;
-                private property <bool> hovered: touch.has-hover || clear.hovered || usual.hovered;
-                private property <bool> tools: hovered || Keys.tabbing;
-                if row.menu != "": Text {
-                    x: 8px;
-                    y: 8px;
-                    text: row.menu;
-                    color: Theme.quiet;
-                    font-size: Theme.small;
-                    font-weight: 600;
-                }
-                Rectangle {
-                    y: parent.height - 28px;
-                    height: 28px;
-                    border-radius: Theme.corner;
-                    background: row.waiting ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
-                    touch := TouchArea { clicked => { Dialogs.change-shortcut(row.id); Keys.release(); } }
-                    // Space and Return can be shortcuts too, so let them through then.
-                    Reach { in-dialog: true; usable: !row.waiting; used => { Dialogs.change-shortcut(row.id); } }
-                    Text {
+            rows-view := ListView {
+                width: 100%;
+                height: 100%;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                for row in Dialogs.shortcuts: entry := Rectangle {
+                    height: row.menu != "" ? 54px : 28px;
+                    private property <bool> hovered: touch.has-hover || clear.hovered || usual.hovered;
+                    private property <bool> tools: hovered || Keys.tabbing;
+                    if row.menu != "": Text {
                         x: 8px;
-                        width: 270px;
-                        text: row.label;
-                        overflow: elide;
-                        color: Theme.text;
+                        y: 8px;
+                        text: row.menu;
+                        color: Theme.quiet;
+                        font-size: Theme.small;
+                        font-weight: 600;
                     }
-                    if row.waiting: Text {
-                        x: parent.width - self.width - 12px;
-                        text: "Press keys…";
-                        color: Theme.accent;
-                    }
-                    if !row.waiting && row.keys != "": KeyCap {
-                        x: parent.width - self.width - 12px;
-                        text: row.keys;
-                    }
-                    HorizontalLayout {
-                        x: parent.width - self.width - (row.keys == "" && !row.waiting ? 8px : 132px);
-                        width: self.preferred-width;
-                        y: 3px;
-                        height: 22px;
-                        visible: entry.tools;
-                        usual := TextButton {
-                            text: "Usual";
-                            compact: true;
-                            enabled: !row.usual;
-                            clicked => { Dialogs.restore-shortcut(row.id); }
+                    Rectangle {
+                        y: parent.height - 28px;
+                        height: 28px;
+                        border-radius: Theme.corner;
+                        background: row.waiting ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
+                        animate background { duration: Theme.quick; }
+                        touch := TouchArea { clicked => { Dialogs.change-shortcut(row.id); Keys.release(); } }
+                        // Space and Return can be shortcuts too, so let them through then.
+                        Reach { in-dialog: true; usable: !row.waiting; used => { Dialogs.change-shortcut(row.id); } }
+                        Text {
+                            x: 8px;
+                            width: 270px;
+                            text: row.label;
+                            overflow: elide;
+                            color: Theme.text;
                         }
-                        clear := TextButton {
-                            text: "None";
-                            compact: true;
-                            enabled: row.keys != "";
-                            clicked => { Dialogs.clear-shortcut(row.id); }
+                        if row.waiting: Text {
+                            x: parent.width - self.width - 12px;
+                            text: "Press keys…";
+                            color: Theme.accent;
+                        }
+                        if !row.waiting && row.keys != "": KeyCap {
+                            x: parent.width - self.width - 12px;
+                            text: row.keys;
+                        }
+                        HorizontalLayout {
+                            x: parent.width - self.width - (row.keys == "" && !row.waiting ? 8px : 132px);
+                            width: self.preferred-width;
+                            y: 3px;
+                            height: 22px;
+                            visible: entry.tools;
+                            usual := TextButton {
+                                text: "Usual";
+                                compact: true;
+                                enabled: !row.usual;
+                                clicked => { Dialogs.restore-shortcut(row.id); }
+                            }
+                            clear := TextButton {
+                                text: "None";
+                                compact: true;
+                                enabled: row.keys != "";
+                                clicked => { Dialogs.clear-shortcut(row.id); }
+                            }
                         }
                     }
                 }
+            }
+            ScrollMarks {
+                width: 100%;
+                height: 100%;
+                ground: Theme.raised;
+                all: rows-view.content-height;
+                at <=> rows-view.content-y;
             }
         }
         HorizontalLayout {
@@ -470,13 +492,25 @@ component Report inherits Sheet {
         padding: 18px;
         spacing: 10px;
         SheetTitle { text: Dialogs.report-title; }
-        ListView {
+        Rectangle {
             vertical-stretch: 1;
-            for line in Dialogs.report: HorizontalLayout {
-                padding-top: 2px;
-                padding-bottom: 2px;
-                padding-right: 12px;
-                Text { text: line; color: Theme.text; wrap: word-wrap; }
+            rows-view := ListView {
+                width: 100%;
+                height: 100%;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                for line in Dialogs.report: HorizontalLayout {
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    padding-right: 12px;
+                    Text { text: line; color: Theme.text; wrap: word-wrap; }
+                }
+            }
+            ScrollMarks {
+                width: 100%;
+                height: 100%;
+                ground: Theme.raised;
+                all: rows-view.content-height;
+                at <=> rows-view.content-y;
             }
         }
         HorizontalLayout {
@@ -518,7 +552,8 @@ component Problem inherits Sheet {
             vertical-stretch: 1;
             border-radius: Theme.corner;
             background: Theme.sunken;
-            ScrollView {
+            Scroll {
+                ground: Theme.sunken;
                 x: 8px;
                 y: 8px;
                 width: parent.width - 16px;
@@ -615,7 +650,8 @@ component RuleList inherits Sheet {
             private property <bool> long: count > 9;
             height: min(count, 9) * 34px - 6px;
             changed count => { list.content-y = min(0px, self.height - (count * 34px - 6px)); }
-            list := ScrollView {
+            list := Scroll {
+                ground: Theme.raised;
                 width: 100%;
                 height: 100%;
                 content-width: self.visible-width;
@@ -702,17 +738,30 @@ component Keywords inherits Sheet {
             color: Theme.quiet;
             vertical-alignment: center;
         }
-        if Dialogs.keyword-hints.length > 0: ListView {
+        if Dialogs.keyword-hints.length > 0: Rectangle {
             height: min(Dialogs.keyword-hints.length, 8) * 24px;
-            for hint[i] in Dialogs.keyword-hints: Rectangle {
-                height: 24px;
-                border-radius: Theme.corner;
-                background: touch.has-hover ? Theme.hover : transparent;
-                accessible-role: button;
-                accessible-label: hint;
-                Text { x: 8px; text: hint; color: Theme.text; }
-                touch := TouchArea { clicked => { Dialogs.use-keyword(i); } }
-                Reach { in-dialog: true; used => { Dialogs.use-keyword(i); } }
+            rows-view := ListView {
+                width: 100%;
+                height: 100%;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                for hint[i] in Dialogs.keyword-hints: Rectangle {
+                    height: 24px;
+                    border-radius: Theme.corner;
+                    background: touch.has-hover ? Theme.hover : transparent;
+                    animate background { duration: Theme.quick; }
+                    accessible-role: button;
+                    accessible-label: hint;
+                    Text { x: 8px; text: hint; color: Theme.text; }
+                    touch := TouchArea { clicked => { Dialogs.use-keyword(i); } }
+                    Reach { in-dialog: true; used => { Dialogs.use-keyword(i); } }
+                }
+            }
+            ScrollMarks {
+                width: 100%;
+                height: 100%;
+                ground: Theme.raised;
+                all: rows-view.content-height;
+                at <=> rows-view.content-y;
             }
         }
         HorizontalLayout {
@@ -838,7 +887,8 @@ component Settings inherits Sheet {
         Rectangle { height: 4px; }
         Rectangle {
             vertical-stretch: 1;
-            scroll := ScrollView {
+            scroll := Scroll {
+                ground: Theme.raised;
                 width: 100%;
                 height: 100%;
                 content-width: self.visible-width;
@@ -883,7 +933,7 @@ component Settings inherits Sheet {
                     SettingsPart { text: "Files"; }
                     Setting {
                         name: "Write XMP files next to photos";
-                        about: "Other apps can then read ratings, labels and keywords. The catalog always has everything.";
+                        about: "Other apps can then read ratings, labels and keywords. The catalogue always has everything.";
                         Switch { on: Dialogs.sidecars; toggled => { Dialogs.toggle-sidecars(); } }
                     }
                     Hairline { }
@@ -899,10 +949,10 @@ component Settings inherits Sheet {
                     }
                     Hairline { }
                     Setting {
-                        name: "Catalog";
+                        name: "Catalogue";
                         about: "Holds every edit, rating and collection. Backed up once a day.";
                         TextButton { text: "Back up now"; active: true; clicked => { Dialogs.back-up(); } }
-                        TextButton { text: "Show"; active: true; clicked => { Dialogs.show-catalog(); } }
+                        TextButton { text: "Show in folder"; active: true; clicked => { Dialogs.show-catalog(); } }
                     }
                     if Dialogs.has-page: Hairline { }
                     if Dialogs.has-page: Setting {
@@ -912,7 +962,6 @@ component Settings inherits Sheet {
                     }
                 }
             }
-            More { there: scroll.content-height + scroll.content-y > scroll.height + 6px; }
         }
         Rectangle { height: 12px; }
         HorizontalLayout {

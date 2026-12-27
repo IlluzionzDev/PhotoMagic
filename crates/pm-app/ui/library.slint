@@ -1,8 +1,9 @@
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
 import {
-    Choice, CommandButton, Field, Gap, PartHeader, Reach, Tabs, TextButton, Tick, Touch,
+    Choice, CommandButton, Field, Gap, PartHeader, Reach, Scroll, ScrollMarks, Tabs, TextButton,
+    Tick, Touch
 } from "controls.slint";
 
 // Headings, then what photos can come from.
@@ -44,128 +45,142 @@ export global Sources {
 
 export component SourceList inherits Rectangle {
     out property <length> list-y: list.absolute-position.y;
-    list := ListView {
-        for row[index] in Sources.rows: entry := Rectangle {
-            private property <bool> heading:
-                row.kind == RowKind.folder-heading || row.kind == RowKind.collection-heading;
-            private property <bool> has-menu: row.kind != RowKind.built-in || row.takes;
-            private property <bool> hovered: touch.has-hover || more.hovered;
-            // Its button is there. With Tab there is no other way to find it.
-            private property <bool> has-tools: entry.has-menu && (entry.hovered || Keys.walking);
-            // Photos are being dragged over it.
-            private property <bool> under: Sources.carrying != "" && row.takes
-                && Sources.carry-x >= self.absolute-position.x
-                && Sources.carry-x < self.absolute-position.x + self.width
-                && Sources.carry-y >= self.absolute-position.y
-                && Sources.carry-y < self.absolute-position.y + self.height;
-            changed under => {
-                if (self.under) {
-                    Sources.over = index;
-                } else if (Sources.over == index) {
-                    Sources.over = -1;
-                }
-            }
-            height: heading ? 34px : 24px;
-            opacity: Sources.carrying != "" && !row.takes ? 0.4 : 1;
-            accessible-role: list-item;
-            accessible-label: row.name;
-            if !entry.heading: Rectangle {
-                x: 6px;
-                width: parent.width - 12px;
-                border-radius: Theme.corner;
-                border-width: entry.under ? 1.5px : 0px;
-                border-color: Theme.accent;
-                background: entry.under ? Theme.accent-soft
-                    : row.current ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
-            }
-            touch := TouchArea {
-                enabled: !entry.heading;
-                clicked => { Sources.choose(index); }
-                pointer-event(event) => {
-                    if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down
-                        && entry.has-menu) {
-                        Sources.menu(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    Rectangle {
+        vertical-stretch: 1;
+        list := ListView {
+            width: 100%;
+            height: 100%;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            for row[index] in Sources.rows: entry := Rectangle {
+                private property <bool> heading:
+                    row.kind == RowKind.folder-heading || row.kind == RowKind.collection-heading;
+                private property <bool> has-menu: row.kind != RowKind.built-in || row.takes;
+                private property <bool> hovered: touch.has-hover || more.hovered;
+                // Its button is there. With Tab there is no other way to find it.
+                private property <bool> has-tools: entry.has-menu && (entry.hovered || Keys.walking);
+                // Photos are being dragged over it.
+                private property <bool> under: Sources.carrying != "" && row.takes
+                    && Sources.carry-x >= self.absolute-position.x
+                    && Sources.carry-x < self.absolute-position.x + self.width
+                    && Sources.carry-y >= self.absolute-position.y
+                    && Sources.carry-y < self.absolute-position.y + self.height;
+                changed under => {
+                    if (self.under) {
+                        Sources.over = index;
+                    } else if (Sources.over == index) {
+                        Sources.over = -1;
                     }
                 }
-            }
-            Reach { usable: !entry.heading; used => { Sources.choose(index); } }
-            if entry.heading: Text {
-                x: 12px;
-                y: 13px;
-                text: row.name;
-                color: Theme.quiet;
-                font-size: Theme.small;
-                font-weight: 600;
-            }
-            if row.kind == RowKind.folder-heading: HorizontalLayout {
-                x: parent.width - self.preferred-width - 7px;
-                y: 8px;
-                width: self.preferred-width;
-                height: 22px;
-                CommandButton { icon: Icons.plus; compact: true; command: "OpenFolder"; }
-            }
-            if row.kind == RowKind.collection-heading: HorizontalLayout {
-                x: parent.width - self.preferred-width - 7px;
-                y: 8px;
-                width: self.preferred-width;
-                height: 22px;
-                TextButton {
-                    icon: Icons.plus;
-                    compact: true;
-                    tip: "New collection, smart collection or set";
-                    clicked => { Sources.add-menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
+                height: heading ? 34px : 24px;
+                opacity: Sources.carrying != "" && !row.takes ? 0.4 : 1;
+                accessible-role: list-item;
+                accessible-label: row.name;
+                if !entry.heading: Rectangle {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    border-radius: Theme.corner;
+                    border-width: entry.under ? 1.5px : 0px;
+                    border-color: Theme.accent;
+                    background: entry.under ? Theme.accent-soft
+                        : row.current ? Theme.chosen : entry.hovered ? Theme.hover : transparent;
+                    animate background { duration: Theme.quick; }
                 }
-            }
-            if row.has-inside: Rectangle {
-                x: 6px + row.depth * 12px;
-                width: 17px;
-                Icon { path: row.open ? Icons.down : Icons.right; size: 11px; colour: Theme.quiet; }
-                TouchArea { clicked => { Sources.toggle(index); } }
-                Reach { used => { Sources.toggle(index); } }
-            }
-            if !entry.heading: Icon {
-                x: 24px + row.depth * 12px;
-                path: row.icon;
-                size: 14px;
-                colour: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.quiet;
-            }
-            if !entry.heading: HorizontalLayout {
-                x: 45px + row.depth * 12px;
-                width: parent.width - self.x - 50px;
-                spacing: 6px;
-                Text {
+                touch := TouchArea {
+                    enabled: !entry.heading;
+                    clicked => { Sources.choose(index); }
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down
+                            && entry.has-menu) {
+                            Sources.menu(index, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+                Reach { usable: !entry.heading; used => { Sources.choose(index); } }
+                if entry.heading: Text {
+                    x: 12px;
+                    y: 13px;
                     text: row.name;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    color: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.text;
+                    color: Theme.quiet;
+                    font-size: Theme.small;
+                    font-weight: 600;
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    text: row.place;
-                    overflow: elide;
-                    vertical-alignment: center;
+                if row.kind == RowKind.folder-heading: HorizontalLayout {
+                    x: parent.width - self.preferred-width - 7px;
+                    y: 8px;
+                    width: self.preferred-width;
+                    height: 22px;
+                    CommandButton { icon: Icons.plus; compact: true; command: "OpenFolder"; }
+                }
+                if row.kind == RowKind.collection-heading: HorizontalLayout {
+                    x: parent.width - self.preferred-width - 7px;
+                    y: 8px;
+                    width: self.preferred-width;
+                    height: 22px;
+                    TextButton {
+                        icon: Icons.plus;
+                        compact: true;
+                        tip: "New collection, smart collection or set";
+                        clicked => { Sources.add-menu(self.absolute-position.x, self.absolute-position.y + self.height + 2px); }
+                    }
+                }
+                if row.has-inside: Rectangle {
+                    x: 6px + row.depth * 12px;
+                    width: 17px;
+                    Icon { path: row.open ? Icons.down : Icons.right; size: 11px; colour: Theme.quiet; }
+                    TouchArea { clicked => { Sources.toggle(index); } }
+                    Reach { used => { Sources.toggle(index); } }
+                }
+                if !entry.heading: Icon {
+                    x: 24px + row.depth * 12px;
+                    path: row.icon;
+                    size: 14px;
+                    colour: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.quiet;
+                }
+                if !entry.heading: HorizontalLayout {
+                    x: 45px + row.depth * 12px;
+                    width: parent.width - self.x - 50px;
+                    spacing: 6px;
+                    Text {
+                        text: row.name;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        color: row.missing ? Theme.faint : row.current ? Theme.bright : Theme.text;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.place;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        color: Theme.quiet;
+                        font-size: Theme.small;
+                    }
+                }
+                if !entry.heading: Text {
+                    x: parent.width - self.width - 12px;
+                    visible: !entry.has-tools;
+                    text: (row.missing ? "?  " : "") + row.count;
                     color: Theme.quiet;
                     font-size: Theme.small;
                 }
+                more := TextButton {
+                    x: parent.width - self.width - 7px;
+                    visible: entry.has-tools && Sources.carrying == "";
+                    width: 24px;
+                    height: 22px;
+                    icon: Icons.dots;
+                    name: "More about " + row.name;
+                    compact: true;
+                    tint: Theme.quiet;
+                    clicked => { Sources.menu(index, self.absolute-position.x, self.absolute-position.y + self.height); }
+                }
             }
-            if !entry.heading: Text {
-                x: parent.width - self.width - 12px;
-                visible: !entry.has-tools;
-                text: (row.missing ? "?  " : "") + row.count;
-                color: Theme.quiet;
-                font-size: Theme.small;
-            }
-            more := TextButton {
-                x: parent.width - self.width - 7px;
-                visible: entry.has-tools && Sources.carrying == "";
-                width: 24px;
-                height: 22px;
-                icon: Icons.dots;
-                name: "More about " + row.name;
-                compact: true;
-                tint: Theme.quiet;
-                clicked => { Sources.menu(index, self.absolute-position.x, self.absolute-position.y + self.height); }
-            }
+        }
+        ScrollMarks {
+            width: 100%;
+            height: 100%;
+            ground: Theme.panel;
+            all: list.content-height;
+            at <=> list.content-y;
         }
     }
 }
@@ -199,7 +214,7 @@ export global Filters {
     callback search(string);
     callback toggle-flag(int);
     callback set-stars(int);
-    callback next-compare;
+    callback compare-menu(length, length);
     callback toggle-label(int);
     // Where in the window the menu should open.
     callback state-menu(length, length);
@@ -209,6 +224,11 @@ export global Filters {
     // How many photos in other places the filter would find.
     in property <int> elsewhere;
     callback look-everywhere;
+    // How many it may be wrong about, as nobody has looked for flaws in them.
+    in property <int> unseen;
+    callback cull-unseen;
+    // Where a menu is open, to mark the button that it belongs to.
+    in property <length> menu-x: -1px;
     callback set-sort(int);
     callback turn-sort;
     callback set-thumb-size(float);
@@ -249,6 +269,7 @@ export component FlagButton inherits Rectangle {
     height: 22px;
     border-radius: Theme.small-corner;
     background: on ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.quick; }
     accessible-role: button;
     accessible-label: ["Rejected", "Not flagged", "Picked"][root.flag];
     accessible-action-default => { root.clicked(); }
@@ -351,7 +372,23 @@ export component MarkRow inherits HorizontalLayout {
 component FilterMarks inherits HorizontalLayout {
     spacing: 8px;
     HorizontalLayout {
-        padding-left: 4px;
+        spacing: 2px;
+        // Its place is kept, so that nothing moves when a filter comes and goes.
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                if Filters.empty: Icon { path: Icons.filter; size: 14px; colour: Theme.quiet; }
+                if !Filters.empty: TextButton {
+                    icon: Icons.cross;
+                    tip: "Clear filter";
+                    about: "Shows all photos again.";
+                    compact: true;
+                    clicked => { Filters.clear(); }
+                }
+            }
+        }
         Text { text: "Show only"; color: Filters.empty ? Theme.quiet : Theme.accent; vertical-alignment: center; }
     }
     VerticalLayout {
@@ -360,9 +397,12 @@ component FilterMarks inherits HorizontalLayout {
             TextButton {
                 text: ["at least", "exactly", "at most"][Filters.compare];
                 tip: ["Photos with this many stars or more", "Photos with exactly this many stars", "Photos with this many stars or fewer"][Filters.compare];
-                about: "Click to change it.";
+                arrow: Icons.down;
                 compact: true;
-                clicked => { Filters.next-compare(); }
+                active: abs(Filters.menu-x - self.absolute-position.x) < 1px;
+                clicked => {
+                    Filters.compare-menu(self.absolute-position.x, self.absolute-position.y + self.height + 4px);
+                }
             }
             // Marked like the others that are in use.
             Rectangle {
@@ -405,9 +445,9 @@ component FilterMarks inherits HorizontalLayout {
         TextButton {
             arrow: Icons.down;
             text: Filters.state == "" ? "State" : Filters.state;
-            tip: "Edited or not, out of focus, or with closed eyes";
+            tip: "Edited, exported, out of focus, or with closed eyes";
             compact: true;
-            active: Filters.state != "";
+            active: Filters.state != "" || abs(Filters.menu-x - self.absolute-position.x) < 1px;
             clicked => { Filters.state-menu(self.absolute-position.x, self.absolute-position.y + self.height + 4px); }
         }
     }
@@ -456,15 +496,6 @@ export component FilterBar inherits Rectangle {
                     active: Filters.has-columns;
                     clicked => { Filters.toggle-columns(); }
                 }
-                // Its room is kept, so that nothing moves when it comes and goes.
-                TextButton {
-                    visible: !Filters.empty;
-                    icon: Icons.cross;
-                    text: root.width > 800px ? "Clear filter" : "";
-                    tip: "Clear filter";
-                    compact: true;
-                    clicked => { Filters.clear(); }
-                }
             }
         }
         if !root.narrow: Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -503,33 +534,47 @@ export component FilterBar inherits Rectangle {
                         font-weight: 600;
                     }
                 }
-                ListView {
-                    for value[v] in column.rows: Rectangle {
-                        height: 21px;
-                        Rectangle {
-                            x: 4px;
-                            width: parent.width - 8px;
-                            border-radius: Theme.small-corner;
-                            background: value.on ? Theme.chosen : value-touch.has-hover ? Theme.hover : transparent;
+                Rectangle {
+                    vertical-stretch: 1;
+                    rows-view := ListView {
+                        width: 100%;
+                        height: 100%;
+                        vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+                        for value[v] in column.rows: Rectangle {
+                            height: 21px;
+                            Rectangle {
+                                x: 4px;
+                                width: parent.width - 8px;
+                                border-radius: Theme.small-corner;
+                                background: value.on ? Theme.chosen : value-touch.has-hover ? Theme.hover : transparent;
+                                animate background { duration: Theme.quick; }
+                            }
+                            accessible-role: list-item;
+                            accessible-label: value.label;
+                            Text {
+                                x: 11px + value.depth * 11px;
+                                width: parent.width - self.x - amount.width - 18px;
+                                text: value.label;
+                                overflow: elide;
+                                color: value.on ? Theme.bright : Theme.text;
+                                font-size: Theme.small;
+                            }
+                            amount := Text {
+                                x: parent.width - self.width - 12px;
+                                text: value.count;
+                                color: Theme.quiet;
+                                font-size: Theme.small;
+                            }
+                            value-touch := TouchArea { clicked => { Filters.toggle-value(c, v); } }
+                            Reach { used => { Filters.toggle-value(c, v); } }
                         }
-                        accessible-role: list-item;
-                        accessible-label: value.label;
-                        Text {
-                            x: 11px + value.depth * 11px;
-                            width: parent.width - self.x - amount.width - 18px;
-                            text: value.label;
-                            overflow: elide;
-                            color: value.on ? Theme.bright : Theme.text;
-                            font-size: Theme.small;
-                        }
-                        amount := Text {
-                            x: parent.width - self.width - 12px;
-                            text: value.count;
-                            color: Theme.quiet;
-                            font-size: Theme.small;
-                        }
-                        value-touch := TouchArea { clicked => { Filters.toggle-value(c, v); } }
-                        Reach { used => { Filters.toggle-value(c, v); } }
+                    }
+                    ScrollMarks {
+                        width: 100%;
+                        height: 100%;
+                        ground: Theme.sunken;
+                        all: rows-view.content-height;
+                        at <=> rows-view.content-y;
                     }
                 }
             }
@@ -638,7 +683,7 @@ component StepButton inherits TextButton {
 }
 
 export component DetailsPanel inherits VerticalLayout {
-    ScrollView {
+    Scroll {
         vertical-stretch: 1;
         content-width: self.visible-width;
         VerticalLayout {
@@ -688,6 +733,7 @@ export component DetailsPanel inherits VerticalLayout {
                         width: parent.width + 12px;
                         border-radius: Theme.small-corner;
                         background: line.hovered ? Theme.hover : transparent;
+                        animate background { duration: Theme.quick; }
                     }
                     tag-touch := TouchArea { double-clicked => { Details.edit(i); } }
                     Reach { used => { Details.edit(i); } }
@@ -725,6 +771,7 @@ export component DetailsPanel inherits VerticalLayout {
                         width: parent.width + 12px;
                         border-radius: Theme.small-corner;
                         background: use-touch.has-hover ? Theme.hover : transparent;
+                        animate background { duration: Theme.quick; }
                     }
                     accessible-role: button;
                     accessible-label: "Add " + tag.name;
@@ -782,6 +829,10 @@ export global Importing {
     in property <int> layout;
     in property <[string]> namings;
     in property <int> naming;
+    // The names contain that of a job, or a number.
+    in property <bool> wants-job;
+    in property <bool> counts;
+    in-out property <string> job;
     in property <[string]> presets;
     in property <int> preset;
     in property <[string]> workflows;
@@ -834,7 +885,7 @@ component Place inherits Line {
     in property <int> which;
     Text {
         horizontal-stretch: 1;
-        text: root.folder == "" ? "Not chosen" : root.folder;
+        text: root.folder != "" ? root.folder : root.which == 0 ? "Not chosen" : root.which == 1 ? "You choose it next" : "None";
         color: root.folder == "" ? Theme.quiet : Theme.text;
         overflow: elide;
         vertical-alignment: center;
@@ -855,7 +906,7 @@ component Place inherits Line {
 }
 
 export component ImportPanel inherits VerticalLayout {
-    ScrollView {
+    Scroll {
         vertical-stretch: 1;
         content-width: self.visible-width;
         VerticalLayout {
@@ -884,8 +935,8 @@ export component ImportPanel inherits VerticalLayout {
             if Importing.summary != "": HorizontalLayout {
                 Text {
                     text: !Importing.alone ? "Click a photo to tick it. Double-click it to see it large."
-                        : Commands.keys("Pick", Commands.version) + " ticks this photo, " + Commands.keys("Unflag", Commands.version)
-                            + " takes the tick away. " + Commands.keys("Library", Commands.version) + " goes back to all of them.";
+                        : Commands.keys("Pick", Commands.version) + " ticks it, " + Commands.keys("Unflag", Commands.version)
+                            + " unticks it, " + Commands.keys("Library", Commands.version) + " shows all.";
                     color: Theme.hint;
                     font-size: Theme.small;
                     wrap: word-wrap;
@@ -899,7 +950,7 @@ export component ImportPanel inherits VerticalLayout {
                 chosen(index) => { Importing.set-handling(index); }
             }
             Words {
-                text: Importing.handling == 0 ? "Copies the photos to a folder. The originals stay as they are."
+                text: Importing.handling == 0 ? "Copies the photos and keeps the originals."
                     : Importing.handling == 1 ? "Copies the photos to a folder, checks them, then removes the originals."
                     : "Leaves the photos where they are.";
             }
@@ -921,6 +972,13 @@ export component ImportPanel inherits VerticalLayout {
                     current: Importing.naming;
                     chosen(index) => { Importing.set-naming(index); }
                 }
+            }
+            if Importing.wants-job: Line {
+                name: "Job";
+                Field { horizontal-stretch: 1; text <=> Importing.job; edited => { Importing.write(); } }
+            }
+            if Importing.handling != 2 && Importing.counts: Words {
+                text: "Numbers go on where the last ones of the same name ended.";
             }
             if Importing.handling != 2: Place { name: "2nd copy"; folder: Importing.backup; which: 2; }
             Rectangle { height: 1px; background: Theme.line; }

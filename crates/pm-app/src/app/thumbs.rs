@@ -119,7 +119,8 @@ fn mark_of(model: &Model, index: usize) -> Mark {
 
 impl App {
     /// Asks for thumbnails that are not there yet, the most urgent first.
-    fn request(&mut self, model: &Model, side: u32, wanted: &[PhotoId]) {
+    /// `is_drawn` if the pictures that cameras make are not good enough.
+    fn request(&mut self, model: &Model, side: u32, wanted: &[PhotoId], is_drawn: bool) {
         let wanted: Vec<(i64, u64, u32)> =
             wanted.iter().map(|id| (id.0, model.look(*id), side)).collect();
         if wanted == self.thumbs.requested {
@@ -132,7 +133,7 @@ impl App {
         let jobs = missing.filter_map(|(key, look, side)| {
             let id = PhotoId(*key);
             let path = model.library.path(id)?;
-            Some(ThumbJob { key: *key, side: *side, path, photo: Some((id, *look)) })
+            Some(ThumbJob { key: *key, side: *side, path, photo: Some((id, *look)), is_drawn })
         });
         self.loader.thumbnails(jobs.collect());
         self.thumbs.requested = wanted;
@@ -167,13 +168,14 @@ impl App {
                     side,
                     path: model.import.found[*i].path.clone(),
                     photo: None,
+                    is_drawn: false,
                 });
                 self.loader.thumbnails(jobs.collect());
                 self.thumbs.requested = keys;
             }
         } else {
             let photos: Vec<PhotoId> = wanted.iter().map(|i| model.photos[*i]).collect();
-            self.request(model, side, &photos);
+            self.request(model, side, &photos, false);
         }
         let marks = model.thumb_marks;
         let tiles: Vec<Tile> = visible
@@ -235,6 +237,7 @@ impl App {
                 side: ALONE_SIDE,
                 path: import.found[*i].path.clone(),
                 photo: None,
+                is_drawn: false,
             });
             self.loader.thumbnails(jobs.collect());
             self.thumbs.requested = keys;
@@ -244,26 +247,50 @@ impl App {
         let (tick, known) = (Some(import.ticked.contains(&at)), import.found[at].known);
         let mark = Mark { tick, known, ..Mark::default() };
         let tile = Tile { key: import.key(at), rect, frame: 0.0, footer: 0.0, mark };
-        if let Some(grid) = &mut self.thumbs.survey {
-            (grid.scale, grid.surround) = (model.scale * 1.2, self.presenter.surround);
-            self.blank_cells = grid.render(encoder, &[tile], &self.photo_target);
+        self.draw_large(encoder, model, &[tile]);
+    }
+
+    /// Draws pictures of the size of the survey. The small one from the grid stands in
+    /// for any that is not there yet.
+    fn draw_large(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model, tiles: &[Tile]) {
+        let Some(large) = &mut self.thumbs.survey else { return };
+        let look = (model.scale * 1.2, self.presenter.surround);
+        (large.scale, large.surround) = look;
+        self.blank_cells = large.render(encoder, tiles, &self.photo_target);
+        let Some(small) = self.thumbs.grid.as_mut().filter(|_| self.blank_cells > 0) else {
+            return;
+        };
+        let stand_in = |t: &&Tile| !large.holds(t.key) && small.holds(t.key);
+        let tiles: Vec<Tile> = tiles.iter().filter(stand_in).copied().collect();
+        if !tiles.is_empty() {
+            (small.scale, small.surround) = look;
+            small.render_over(encoder, &tiles, &self.photo_target);
         }
     }
 
-    pub(super) fn draw_survey(&mut self, encoder: &mut wgpu::CommandEncoder, model: &Model) {
+    /// Returns whether it has to be drawn again right away.
+    pub(super) fn draw_survey(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+    ) -> bool {
         let rects = model.survey_rects();
-        let needed = (rects.len() as u32).next_multiple_of(4);
+        // Some more for those that fade away.
+        let needed = (rects.len() as u32).next_multiple_of(4) + 4;
         let largest = rects.iter().map(|(_, r)| r[2].max(r[3])).fold(0.0, f32::max);
         let side = SURVEY_SIDES[usize::from(largest > SURVEY_SIDES[0] as f32)];
         let suits = |g: &ThumbnailGrid| g.side() == side && g.capacity() >= needed;
         if !self.thumbs.survey.as_ref().is_some_and(suits) {
             self.thumbs.survey = None;
             self.thumbs.ask_again();
-            let survey = ThumbnailGrid::new(&self.gpu, self.display, side, needed);
+            let mut survey = ThumbnailGrid::new(&self.gpu, self.display, side, needed);
+            // What the camera made of it first stands in for the photo.
+            survey.fades = true;
             self.thumbs.survey = Some(survey);
         }
         let photos: Vec<PhotoId> = rects.iter().map(|(i, _)| model.photos[*i]).collect();
-        self.request(model, side, &photos);
+        // Next to each other, each has to look like it does everywhere else.
+        self.request(model, side, &photos, true);
         let tiles: Vec<Tile> = rects
             .into_iter()
             .map(|(i, rect)| {
@@ -274,10 +301,8 @@ impl App {
                 Tile { key: model.photos[i].0, rect, frame, footer: 0.0, mark }
             })
             .collect();
-        if let Some(grid) = &mut self.thumbs.survey {
-            (grid.scale, grid.surround) = (model.scale * 1.2, self.presenter.surround);
-            self.blank_cells = grid.render(encoder, &tiles, &self.photo_target);
-        }
+        self.draw_large(encoder, model, &tiles);
+        self.thumbs.survey.as_ref().is_some_and(ThumbnailGrid::is_fading)
     }
 
     /// Draws the filmstrip if anything in it has changed.
@@ -297,7 +322,7 @@ impl App {
             self.thumbs.grid(&self.gpu, self.display, cell, near.len() + 8);
         }
         let side = self.thumbs.grid.as_ref().map_or(0, ThumbnailGrid::side);
-        self.request(model, side, &near);
+        self.request(model, side, &near, false);
         let best = match model.compare {
             Compare::Reference(id) if model.screen == Screen::Compare => Some(id),
             _ => None,

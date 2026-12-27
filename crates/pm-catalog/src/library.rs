@@ -387,8 +387,10 @@ pub struct Library {
     /// difference, and those of each photo.
     exported: HashMap<Box<str>, Exported>,
     exported_from: HashMap<PhotoId, Vec<Box<str>>>,
-    /// How each photo looked when it was last exported.
-    last_exported: HashMap<PhotoId, u64>,
+    /// How each photo looks in the files that were made from it, see `see_exports`.
+    exported_looks: HashMap<PhotoId, Vec<u64>>,
+    /// Exported files that are not there any more, as far as anyone has looked.
+    gone: HashSet<Box<str>>,
     last_id: i64,
 
     recording: Option<Vec<Row>>,
@@ -526,11 +528,11 @@ impl Library {
     }
 }
 
-/// What the last export of a photo means for it now.
-pub(crate) fn state_after(last: Option<&u64>, photo: &Photo) -> ExportState {
-    match last {
+/// What the exports of a photo mean for it now, by how it looked in each of them.
+pub(crate) fn state_after(looks: Option<&Vec<u64>>, look: u64) -> ExportState {
+    match looks {
         None => ExportState::Never,
-        Some(look) if *look == photo.look => ExportState::Done,
+        Some(looks) if looks.iter().all(|l| *l == look) => ExportState::Done,
         Some(_) => ExportState::Outdated,
     }
 }
@@ -567,10 +569,69 @@ impl Library {
 
     pub(crate) fn load_exported(&mut self, exported: Exported) {
         let key: Box<str> = exported.path.to_lowercase().into();
-        self.last_exported.insert(exported.photo, exported.look);
-        let old = self.exported.insert(key.clone(), exported.clone());
-        if old.is_none_or(|old| old.photo != exported.photo) {
-            self.exported_from.entry(exported.photo).or_default().push(key);
+        let (photo, look) = (exported.photo, exported.look);
+        self.gone.remove(&key);
+        let old = self.exported.insert(key.clone(), exported);
+        if old.is_none_or(|old| old.photo != photo) {
+            self.exported_from.entry(photo).or_default().push(key);
+        }
+        self.see_exports(photo, look);
+    }
+
+    /// Sums up how a photo looks in the files that were made from it. `last` counts if none
+    /// of them is there.
+    fn see_exports(&mut self, photo: PhotoId, last: u64) {
+        let looks: Vec<u64> = self.last_files(photo).map(|made| made.look).collect();
+        self.exported_looks.insert(photo, if looks.is_empty() { vec![last] } else { looks });
+    }
+
+    /// The last file of each kind that was made from a photo in each folder.
+    fn last_files(&self, photo: PhotoId) -> impl Iterator<Item = &Exported> {
+        let mut last: Vec<&Exported> = Vec::new();
+        for made in self.files_made(photo).filter(|m| !self.is_gone(m)) {
+            let folder = Path::new(&*made.path).parent();
+            let is_like_it =
+                |m: &&mut &Exported| m.kind == made.kind && Path::new(&*m.path).parent() == folder;
+            match last.iter_mut().find(is_like_it) {
+                Some(other) if other.at <= made.at => *other = made,
+                Some(_) => {}
+                None => last.push(made),
+            }
+        }
+        last.into_iter()
+    }
+
+    fn is_gone(&self, made: &Exported) -> bool {
+        !self.gone.is_empty() && self.gone.contains(made.path.to_lowercase().as_str())
+    }
+
+    /// The files made from a photo that show it as it was before its last changes.
+    pub fn old_files(&self, photo: &Photo) -> impl Iterator<Item = &Exported> {
+        let look = photo.look;
+        self.last_files(photo.id).filter(move |made| made.look != look)
+    }
+
+    /// Looks whether old files of these photos are still there. Those that are not do not
+    /// have to be made again.
+    pub fn look_for_old_files(&mut self, photos: &[PhotoId]) {
+        let is_gone = |path: &Path| {
+            // A disk that is not connected may be back later.
+            path.parent().is_some_and(Path::is_dir) && !path.exists()
+        };
+        for id in photos {
+            let Some(photo) = self.photos.get(id) else { continue };
+            let gone = self.old_files(photo).filter(|made| is_gone(Path::new(&*made.path)));
+            let gone: Vec<Box<str>> = gone.map(|made| made.path.to_lowercase().into()).collect();
+            if gone.is_empty() {
+                continue;
+            }
+            let last = photo.look;
+            self.gone.extend(gone);
+            // Without any left, what was made last says whether it is up to date.
+            let made = self.files_made(*id).max_by_key(|made| made.at);
+            let last = made.map_or(last, |made| made.look);
+            self.see_exports(*id, last);
+            self.revision += 1;
         }
     }
 
@@ -586,13 +647,13 @@ impl Library {
         self.exported.get(path.to_string_lossy().to_lowercase().as_str())
     }
 
-    /// The look that each photo had when it was last exported.
-    pub(crate) fn last_exports(&self) -> &HashMap<PhotoId, u64> {
-        &self.last_exported
+    /// The looks that each photo has in the files that were made from it.
+    pub(crate) fn exported_looks(&self) -> &HashMap<PhotoId, Vec<u64>> {
+        &self.exported_looks
     }
 
     pub fn export_state(&self, photo: &Photo) -> ExportState {
-        state_after(self.last_exported.get(&photo.id), photo)
+        state_after(self.exported_looks.get(&photo.id), photo.look)
     }
 
     pub fn is_export(&self, path: &Path) -> bool {
@@ -1095,8 +1156,8 @@ impl Library {
         // What is listed can depend on whether anyone has changed it.
         let is_new = !photo.saved || photo.is_changed() != photo.is_change(look);
         // Or on whether it was exported like this.
-        let exported = self.last_exported.get(&id);
-        let is_outdated = exported.is_some_and(|e| (*e == photo.look) != (*e == look));
+        let looks = self.exported_looks.get(&id);
+        let is_outdated = state_after(looks, photo.look) != state_after(looks, look);
         self.revision += u64::from(is_new || is_outdated);
         (photo.saved, photo.look, photo.edited) = (true, look, time::now());
         self.writes.push(Write::Photo(Box::new(photo.clone())));

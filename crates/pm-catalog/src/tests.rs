@@ -9,6 +9,7 @@ use std::time::Duration;
 use pm_edit::{History, Settings};
 use pm_raw::sample::Sample;
 
+use crate::import::SetAside;
 use crate::scratch::Scratch;
 use crate::time::Civil;
 use crate::*;
@@ -658,7 +659,132 @@ fn copying_from_a_card_sorts_photos_by_date() {
     let again = ImportPlan { skip_known: false, ..plan };
     import(again, &scratch.0, &mut library);
     assert_eq!(std::fs::read(&found[0]).unwrap(), other);
-    assert!(scratch.0.join("Photos/2026/2026-12-23/2026-12-23-0001-2.DNG").exists());
+    let found = find_photos(&scratch.0.join("Photos"), &|| false).unwrap().photos;
+    assert_eq!(found.len(), 5);
+    assert!(scratch.0.join("Photos/2026/2026-12-23/2026-12-23-0003.DNG").exists());
+}
+
+#[test]
+fn numbers_go_on_with_the_next_card_of_a_job() {
+    let scratch = Scratch::new("job");
+    let files = card(&scratch);
+    let plan = |id: i64, files: &[PathBuf]| ImportPlan {
+        id,
+        files: files.to_vec(),
+        into: scratch.0.join("Photos"),
+        layout: Layout::Day,
+        naming: "{job}-{number}".into(),
+        job: " Smith/Lee ".into(),
+        first: 1,
+        skip_known: true,
+        ..Default::default()
+    };
+    let (mut library, _) = library(0);
+    import(plan(5, &files[..2]), &scratch.0, &mut library);
+    let sample = Sample { seed: 9, taken: "2026:12:23 18:00:00".into(), ..Default::default() };
+    let second = scratch.file("card2/IMG_0001.DNG", &sample.dng());
+    // Its last photo was copied before the app went away, but is in no catalog yet.
+    std::fs::create_dir_all(scratch.0.join("Photos/2026-12-24")).unwrap();
+    std::fs::copy(&files[3], scratch.0.join("Photos/2026-12-24/Smith_Lee-0005.DNG")).unwrap();
+    import(plan(6, &[second, files[2].clone(), files[3].clone()]), &scratch.0, &mut library);
+    let mut found = find_photos(&scratch.0.join("Photos"), &|| false).unwrap().photos;
+    found.sort();
+    let name = |p: &PathBuf| p.strip_prefix(scratch.0.join("Photos")).unwrap().to_owned();
+    let names = found.iter().map(name).collect::<Vec<_>>();
+    // No number is there twice, even in different folders.
+    let expected = [
+        "2026-12-23/Smith_Lee-0001.DNG",
+        "2026-12-23/Smith_Lee-0002.DNG",
+        "2026-12-23/Smith_Lee-0003.DNG",
+        "2026-12-24/Smith_Lee-0005.DNG",
+        "2026-12-24/Smith_Lee-0006.DNG",
+    ];
+    assert_eq!(names, expected.map(PathBuf::from));
+}
+
+#[test]
+fn numbers_are_set_aside_only_while_a_job_is_being_copied() {
+    let around = |job: &str| (PathBuf::from("/set aside"), format!("{job}-"), String::new());
+    let mut elsewhere = SetAside::default();
+    assert_eq!(elsewhere.take(around("Lee"), 1, 50), 1);
+    let (mut one, mut two) = (SetAside::default(), SetAside::default());
+    assert_eq!(one.take(around("Smith"), 1, 10), 1);
+    assert_eq!(two.take(around("Smith"), 1, 5), 11);
+    assert_eq!(one.take(around("Smith"), 11, 3), 16);
+    drop(one);
+    assert_eq!(two.take(around("Smith"), 16, 1), 19, "the other card still counts");
+    drop(two);
+    // Whatever else is going on, only what is on disk counts from here.
+    assert_eq!(SetAside::default().take(around("Smith"), 4, 1), 4);
+}
+
+#[test]
+fn two_cards_of_a_job_can_be_copied_at_once() {
+    let scratch = Scratch::new("two-cards");
+    let card = |card: u32| -> Vec<PathBuf> {
+        let photo = |n: u32| {
+            let taken = format!("2026:12:24 1{card}:00:{n:02}");
+            let sample = Sample { seed: (card * 100 + n) as _, taken, ..Default::default() };
+            scratch.file(&format!("card{card}/IMG_{n:04}.DNG"), &sample.dng())
+        };
+        (1..=20).map(photo).collect()
+    };
+    let cards = [card(1), card(2)];
+    // By job, where the numbers go on, and by the camera's names, which are the same.
+    for (round, naming) in ["{job}-{number}", "{name}"].into_iter().enumerate() {
+        let into = scratch.0.join(format!("Photos {round}"));
+        let backup = scratch.0.join(format!("Second {round}"));
+        let plan = |which: usize| ImportPlan {
+            id: (round * 2 + which) as i64 + 20,
+            files: cards[which].clone(),
+            into: into.clone(),
+            backup: Some(backup.clone()),
+            layout: Layout::Day,
+            naming: naming.into(),
+            job: "Smith".into(),
+            first: 1,
+            ..Default::default()
+        };
+        let (library, _) = library(0);
+        let both = [0, 1].map(|which| start(plan(which), &scratch.0, &library));
+        let mut names = [Vec::new(), Vec::new()];
+        for (which, (_, events)) in both.iter().enumerate() {
+            loop {
+                match events.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    ImportEvent::Arrived(arrivals, _) => {
+                        names[which].extend(arrivals.into_iter().map(|a| a.path));
+                    }
+                    ImportEvent::Finished { problems, .. } => {
+                        assert!(problems.is_empty(), "{problems:?}");
+                        break;
+                    }
+                    ImportEvent::Progress { .. } | ImportEvent::Arranged(_) => {}
+                }
+            }
+        }
+        // Every photo is there twice, whole and by itself.
+        for (which, names) in names.iter().enumerate() {
+            assert_eq!(names.len(), 20);
+            for (copy, original) in names.iter().zip(&cards[which]) {
+                assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(original).unwrap());
+            }
+        }
+        for folder in [&into, &backup] {
+            let all = std::fs::read_dir(folder.join("2026-12-24")).unwrap();
+            assert_eq!(all.count(), 40, "nothing else is left over");
+        }
+        if round == 0 {
+            // Those of one card follow each other.
+            for names in &names {
+                let number = |p: &PathBuf| -> usize {
+                    let stem = p.file_stem().unwrap().to_str().unwrap();
+                    stem.strip_prefix("Smith-").unwrap().parse().unwrap()
+                };
+                let numbers: Vec<_> = names.iter().map(number).collect();
+                assert!(numbers.windows(2).all(|n| n[1] == n[0] + 1), "{numbers:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -856,6 +982,56 @@ fn it_is_known_what_was_exported_and_what_has_changed_since() {
             assert_eq!(l.live().filter(|(p, f)| suits(p, f)).count(), count, "{value}");
         }
     }
+}
+
+#[test]
+fn a_photo_is_up_to_date_once_all_of_its_files_are() {
+    let scratch = Scratch::new("kinds");
+    let (mut l, photos) = library(1);
+    let id = photos[0];
+    let (full, web) = (scratch.file("Full/one.jpg", b"1"), scratch.file("Web/one.jpg", b"1"));
+    let export = |l: &mut Library, path: &Path, kind: &str| {
+        let look = l.photo(id).unwrap().look;
+        l.note_made(path, id, look, ("{name}", kind));
+    };
+    let brighter = |l: &mut Library, exposure: f32| {
+        let settings = Settings { exposure, ..Settings::default() };
+        let look = look_of(&settings, false);
+        l.save_edit(id, look, Edit { settings, ..Edit::default() }, Default::default());
+    };
+    let state = |l: &Library| l.export_state(l.photo(id).unwrap());
+    let old = |l: &Library| {
+        let old = l.old_files(l.photo(id).unwrap());
+        old.map(|made| PathBuf::from(&*made.path)).collect::<Vec<_>>()
+    };
+    export(&mut l, &full, "JPEG, full size");
+    export(&mut l, &web, "JPEG, small");
+    assert_eq!(state(&l), ExportState::Done);
+    brighter(&mut l, 1.0);
+    assert_eq!(old(&l), [full.clone(), web.clone()]);
+    // Only one of the two is made again.
+    export(&mut l, &web, "JPEG, small");
+    assert_eq!((state(&l), old(&l)), (ExportState::Outdated, vec![full.clone()]));
+    let opened = open(&scratch.0);
+    opened.catalog.write(std::mem::take(&mut l.writes));
+    drop(opened);
+    assert_eq!(state(&open(&scratch.0).library), ExportState::Outdated);
+    // The same kind in the same place has a new name now, and the old one is not used.
+    let mut again = open(&scratch.0).library;
+    let renamed = scratch.file("Full/first.jpg", b"1");
+    export(&mut again, &renamed, "JPEG, full size");
+    assert_eq!(state(&again), ExportState::Done);
+    // Nobody has to make a file again that was deleted.
+    l.look_for_old_files(&[id]);
+    assert_eq!(state(&l), ExportState::Outdated, "it is still there");
+    std::fs::remove_file(&full).unwrap();
+    l.look_for_old_files(&[id]);
+    assert_eq!((state(&l), old(&l)), (ExportState::Done, vec![]));
+    // Its folder may only be out of reach.
+    let mut far = open(&scratch.0).library;
+    std::fs::remove_dir_all(full.parent().unwrap()).unwrap();
+    far.look_for_old_files(&[id]);
+    assert_eq!(state(&far), ExportState::Outdated);
 }
 
 #[test]

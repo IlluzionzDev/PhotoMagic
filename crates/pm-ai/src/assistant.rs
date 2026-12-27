@@ -17,7 +17,9 @@ use crate::picture::{self, Picture};
 use crate::saved::{name, pack, pack_bytes, unpack, unpack_bytes};
 use crate::{Models, Report, Runtime, Saved, Skill, denoise, remove};
 
-/// Bytes that results may take up. A photo without noise needs about 25 MB.
+/// About how many bytes a photo without its noise takes up.
+pub const CLEAN_BYTES: u64 = 25_000_000;
+/// Bytes that results may take up at least.
 const ROOM: u64 = 5 << 30;
 
 /// Works out what a photo needs, or finds it among what was worked out before.
@@ -61,7 +63,7 @@ impl Assistant {
         let elsewhere = std::env::var_os("PHOTOMAGIC_MODELS").map(PathBuf::from);
         let models = Models::new(elsewhere.unwrap_or_else(|| data.join("Models")));
         models.tidy();
-        Self::new(Runtime::new(models), Saved::new(cache.join("AI"), ROOM))
+        Self::new(Runtime::new(models), Saved::growing(cache.join("AI"), ROOM))
     }
 
     fn denoised_name(&self, content: &Content, raw: &RawPhoto) -> String {
@@ -76,16 +78,34 @@ impl Assistant {
         self.saved.has(&self.denoised_name(content, raw))
     }
 
+    /// Whether one more photo without noise can be kept, next to all that is still needed.
+    pub fn has_room(&self) -> bool {
+        self.saved.has_room(CLEAN_BYTES)
+    }
+
     /// The photo's samples without noise.
     pub fn clean(&self, content: &Content, raw: &RawPhoto, report: Report<'_>) -> Result<Vec<u16>> {
+        self.clean_to(content, raw, false, report)
+    }
+
+    /// `ends` if there is nothing more to do with the photo after this.
+    fn clean_to(
+        &self,
+        content: &Content,
+        raw: &RawPhoto,
+        ends: bool,
+        report: Report<'_>,
+    ) -> Result<Vec<u16>> {
         let name = self.denoised_name(content, raw);
         let count = raw.width as usize * raw.height as usize;
-        if let Some(samples) = self.saved.load(&name).and_then(|b| unpack(&b, count).ok()) {
+        let known = if ends { self.saved.load_last(&name) } else { self.saved.load(&name) };
+        if let Some(samples) = known.and_then(|b| unpack(&b, count).ok()) {
             return Ok(samples);
         }
         let samples = denoise(&self.runtime, raw, report)?;
+        let keep = if ends { Saved::keep_spare } else { Saved::keep };
         // Without room on the disk, it is only slower the next time.
-        let _ = pack(&samples).and_then(|packed| self.saved.keep(&name, &packed));
+        let _ = pack(&samples).and_then(|packed| keep(&self.saved, &name, &packed));
         Ok(samples)
     }
 
@@ -297,7 +317,8 @@ impl Assistant {
         self.add_maps(develop, content, &mut photo, &settings.finds(), report)
             .context("something that a mask is about was not found")?;
         if settings.denoise > 0.0 && photo.is_mosaic() {
-            let samples = self.clean(content, raw, report).context("the noise is still there")?;
+            let samples = self.clean_to(content, raw, true, report);
+            let samples = samples.context("the noise is still there")?;
             let clean = develop.upload_clean(&photo, &samples, true)?;
             photo = develop.denoised(&photo, &clean, settings.denoise / 100.0, true);
         }

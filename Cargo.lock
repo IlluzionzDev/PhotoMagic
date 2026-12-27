@@ -4421,12 +4421,14 @@ dependencies = [
  "fast_image_resize",
  "flate2",
  "half",
+ "libc",
  "ort",
  "pm-edit",
  "pm-engine",
  "pm-raw",
  "rayon",
  "sha2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

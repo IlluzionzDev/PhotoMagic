@@ -277,6 +277,8 @@ impl Model {
             "Choose a folder or a memory card"
         } else if import.ticked.is_empty() {
             "Click the photos to import"
+        } else if import.plan.wants_job() && import.plan.job.trim().is_empty() {
+            "Type a name for the job"
         } else {
             ""
         }

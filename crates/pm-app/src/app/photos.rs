@@ -180,7 +180,17 @@ impl App {
                     Source::All => "No photos match the filter".into(),
                     _ => format!("No photos in “{}” match the filter", model.source_name()),
                 };
+                let unseen = model.not_looked_at().len();
                 match elsewhere {
+                    _ if unseen > 0 => {
+                        let text = match unseen {
+                            1 => "One photo here has not been looked at yet, so it may".to_owned(),
+                            n => {
+                                format!("{n} photos here have not been looked at yet, so they may")
+                            }
+                        };
+                        format!("{text} still have such flaws.")
+                    }
                     0 => format!("Clear it to see all {}.", count(model.unfiltered, "photo")),
                     1 => "One photo in another place does.".into(),
                     n => format!("{n} in other places do."),

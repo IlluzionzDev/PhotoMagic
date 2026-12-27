@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, ensure};
 use flate2::Compression;
@@ -14,15 +14,41 @@ use flate2::write::DeflateEncoder;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
+use crate::disk;
+
 /// Samples packed together. Pieces can be packed at the same time.
 const PIECE: usize = 1 << 20;
+const DAY: Duration = Duration::from_secs(24 * 3600);
+/// Whatever was of use in this time is still needed, unless somebody said otherwise.
+const NEEDED: Duration = DAY.saturating_mul(30);
+/// So long ago was that of use which nobody needs any more.
+const DONE_WITH: Duration = DAY.saturating_mul(365);
 
 /// A folder of results. The ones not used for longest go first when it is full.
 #[derive(Clone, Debug)]
 pub struct Saved {
     folder: PathBuf,
-    /// Bytes.
-    limit: u64,
+    /// Bytes that there is always room for.
+    least: u64,
+    /// More than that is kept while the disk has plenty of room.
+    grows: bool,
+}
+
+/// How much there is, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    pub used: u64,
+    /// As much as there may be.
+    pub limit: u64,
+    /// What is used by things that are not to be pushed out by others.
+    pub needed: u64,
+}
+
+impl Room {
+    /// For what is still to come.
+    pub fn left(&self) -> u64 {
+        self.limit.saturating_sub(self.needed)
+    }
 }
 
 /// The name of a result: what it was made from, and how. A change to any of it
@@ -38,25 +64,53 @@ pub(crate) fn name(parts: &[&[u8]]) -> String {
 
 impl Saved {
     pub fn new(folder: PathBuf, limit: u64) -> Self {
-        Self { folder, limit }
+        Self { folder, least: limit, grows: false }
+    }
+
+    /// Takes up to a third of what would be free without it, and at least so much.
+    pub fn growing(folder: PathBuf, least: u64) -> Self {
+        Self { folder, least, grows: true }
+    }
+
+    /// How many bytes it may take up, when it takes up so many now.
+    fn limit(&self, now: u64) -> u64 {
+        let free = if self.grows { disk::free(&self.folder) } else { None };
+        free.map_or(self.least, |free| self.least.max((free + now) / 3))
     }
 
     fn path(&self, name: &str) -> PathBuf {
         self.folder.join(&name[..2]).join(name)
     }
 
+    /// Whether it is there. Whoever asks has a use for it.
     pub(crate) fn has(&self, name: &str) -> bool {
-        self.path(name).is_file()
+        touch(&self.path(name))
     }
 
     pub(crate) fn load(&self, name: &str) -> Option<Vec<u8>> {
         let path = self.path(name);
         let bytes = std::fs::read(&path).ok()?;
-        // Remember that it is still of use.
-        if let Ok(file) = std::fs::File::options().append(true).open(&path) {
-            let _ = file.set_modified(SystemTime::now());
-        }
+        touch(&path);
         Some(bytes)
+    }
+
+    /// The same for the last time, as far as anyone knows. It goes before all that is
+    /// still needed.
+    pub(crate) fn load_last(&self, name: &str) -> Option<Vec<u8>> {
+        let path = self.path(name);
+        let bytes = std::fs::read(&path).ok()?;
+        used_at(&path, SystemTime::now() - DONE_WITH);
+        Some(bytes)
+    }
+
+    /// Keeps something that has been of use already, and may never be again. So it takes
+    /// no room from what is still needed.
+    pub(crate) fn keep_spare(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        if self.size().left() >= bytes.len() as u64 {
+            self.keep(name, bytes)?;
+            used_at(&self.path(name), SystemTime::now() - DONE_WITH);
+        }
+        Ok(())
     }
 
     pub(crate) fn keep(&self, name: &str, bytes: &[u8]) -> Result<()> {
@@ -81,9 +135,10 @@ impl Saved {
         let mut files: Vec<_> = self.files().filter(|(path, ..)| path != newest).collect();
         let kept = std::fs::metadata(newest).map_or(0, |m| m.len());
         let mut total = kept + files.iter().map(|(_, size, _)| size).sum::<u64>();
+        let limit = self.limit(total);
         files.sort_by_key(|(.., used)| *used);
         for (path, size, _) in files {
-            if total <= self.limit {
+            if total <= limit {
                 break;
             }
             if std::fs::remove_file(path).is_ok() {
@@ -101,9 +156,31 @@ impl Saved {
         })
     }
 
-    /// Bytes on disk.
-    pub fn size(&self) -> u64 {
-        self.files().map(|(_, size, _)| size).sum()
+    pub fn size(&self) -> Room {
+        let (room, _) = self.look();
+        room
+    }
+
+    /// Whether something of about this size can be kept without pushing out anything
+    /// that is still needed.
+    pub(crate) fn has_room(&self, size: u64) -> bool {
+        let (room, largest) = self.look();
+        room.left() >= size.max(largest)
+    }
+
+    /// Also returns how large the largest of what is needed is.
+    fn look(&self) -> (Room, u64) {
+        let since = SystemTime::now() - NEEDED;
+        let (mut room, mut largest) = (Room::default(), 0);
+        for (_, size, used) in self.files() {
+            room.used += size;
+            if used >= since {
+                room.needed += size;
+                largest = largest.max(size);
+            }
+        }
+        room.limit = self.limit(room.used);
+        (room, largest)
     }
 
     /// Forgets everything. It is made again when it is needed.
@@ -112,6 +189,19 @@ impl Saved {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+/// Remembers that a file is still of use. False if it is not there.
+fn touch(path: &Path) -> bool {
+    used_at(path, SystemTime::now())
+}
+
+fn used_at(path: &Path, when: SystemTime) -> bool {
+    let Ok(file) = std::fs::File::options().append(true).open(path) else {
+        return path.is_file();
+    };
+    let _ = file.set_modified(when);
+    true
 }
 
 /// Packs numbers that have nothing special about them.
@@ -215,8 +305,7 @@ mod tests {
         let saved = Saved::new(folder.0.clone(), 250);
         let names: Vec<String> = (0..4u8).map(|i| name(&[&[i]])).collect();
         let long_ago = |name: &str, seconds: u64| {
-            let file = std::fs::File::options().append(true).open(saved.path(name)).unwrap();
-            file.set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();
+            assert!(used_at(&saved.path(name), SystemTime::now() - Duration::from_secs(seconds)));
         };
         saved.keep(&names[0], &[0; 100]).unwrap();
         saved.keep(&names[1], &[1; 100]).unwrap();
@@ -226,12 +315,54 @@ mod tests {
         assert_eq!(saved.load(&names[0]).unwrap(), [0; 100]);
         saved.keep(&names[2], &[2; 100]).unwrap();
         assert_eq!([0, 1, 2].map(|i| saved.has(&names[i])), [true, false, true]);
-        assert_eq!(saved.size(), 200);
+        assert_eq!(saved.size(), Room { used: 200, limit: 250, needed: 200 });
         // Something too large for the limit is still kept while it is needed.
         saved.keep(&names[3], &[3; 1000]).unwrap();
         assert_eq!([0, 2, 3].map(|i| saved.has(&names[i])), [false, false, true]);
         saved.clear();
-        assert!(saved.size() == 0 && saved.load(&names[3]).is_none());
+        assert!(saved.size().used == 0 && saved.load(&names[3]).is_none());
+    }
+
+    #[test]
+    fn what_is_still_needed_is_not_pushed_out() {
+        let folder = Folder::new("room");
+        let saved = Saved::new(folder.0.clone(), 350);
+        let names: Vec<String> = (0..4u8).map(|i| name(&[&[i]])).collect();
+        saved.keep(&names[0], &[0; 100]).unwrap();
+        saved.keep(&names[1], &[0; 100]).unwrap();
+        for old in &names[..2] {
+            used_at(&saved.path(old), SystemTime::now() - 2 * NEEDED);
+        }
+        assert!(saved.has_room(350), "what is old does not count");
+        saved.keep(&names[2], &[0; 100]).unwrap();
+        // One that is found there is of use as well.
+        assert!(saved.has(&names[0]));
+        assert!(saved.has_room(150));
+        assert!(!saved.has_room(151));
+        saved.keep(&names[3], &[0; 100]).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| saved.has(&names[i])), [true, false, true, true]);
+        assert!(!saved.has_room(1), "the next one may be as large as the others");
+        assert_eq!(saved.size().left(), 50);
+
+        // What is worked out for an export only takes what is left over.
+        saved.keep_spare(&names[1], &[0; 100]).unwrap();
+        assert!(!saved.path(&names[1]).exists());
+        assert!(names[2..].iter().all(|name| saved.path(name).exists()));
+        // With its file made, a photo makes room for others.
+        assert_eq!(saved.load_last(&names[2]).unwrap(), [0; 100]);
+        assert!(saved.has_room(150));
+        saved.keep(&names[1], &[0; 100]).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| saved.has(&names[i])), [true, true, false, true]);
+        saved.load_last(&names[0]).unwrap();
+        saved.keep_spare(&names[2], &[0; 100]).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| saved.has(&names[i])), [false, true, true, true]);
+    }
+
+    #[test]
+    fn there_is_more_room_on_a_disk_with_plenty() {
+        let folder = Folder::new("plenty");
+        assert!(Saved::growing(folder.0.clone(), 1).size().limit > 1);
+        assert_eq!(Saved::growing(folder.0.clone(), u64::MAX).size().left(), u64::MAX);
     }
 
     #[test]

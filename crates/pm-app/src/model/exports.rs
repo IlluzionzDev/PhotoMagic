@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use pm_catalog::{Naming, PhotoId};
+use pm_catalog::{ExportState, Naming, PhotoId};
 use pm_edit::Canvas;
 use pm_export::{
     About, Afterwards, ColourSpace, Existing, ExportOptions, ExportPreset, MarkKind, Size,
@@ -62,12 +62,9 @@ impl ExportList {
         }
     }
 
-    /// The ticked ones, each with a folder of its own.
     fn all_ticked(&self) -> Vec<ExportPreset> {
         let ticked = self.presets.iter().filter(|p| self.ticked.contains(&p.name));
-        let mut ticked: Vec<_> = ticked.cloned().collect();
-        keep_apart(&mut ticked);
-        ticked
+        ticked.cloned().collect()
     }
 
     /// Replaces the one of the same name, if there is one.
@@ -107,19 +104,22 @@ fn folder_for(name: &str) -> String {
     name.replace(['/', '\\', ':'], "-")
 }
 
+fn inside(folder: &str, name: &str) -> String {
+    match folder.trim() {
+        "" => name.into(),
+        folder => format!("{folder}/{name}"),
+    }
+}
+
 /// Gives each its own, where several would share one.
-pub fn keep_apart(presets: &mut [ExportPreset]) {
+fn keep_apart(presets: &mut [ExportPreset]) {
     let place =
         |p: &ExportPreset| (p.options.folder.clone(), p.options.subfolder.trim().to_owned());
     let places: Vec<_> = presets.iter().map(place).collect();
     for (i, preset) in presets.iter_mut().enumerate() {
         let is_shared = places.iter().enumerate().any(|(j, p)| j != i && *p == places[i]);
         if is_shared {
-            let name = folder_for(&preset.name);
-            preset.options.subfolder = match places[i].1.as_str() {
-                "" => name,
-                inside => format!("{inside}/{name}"),
-            };
+            preset.options.subfolder = inside(&places[i].1, &folder_for(&preset.name));
         }
     }
 }
@@ -185,6 +185,13 @@ impl Model {
             ExportScope::ThisPhoto => self.current().into_iter().collect(),
             ExportScope::SelectedPhotos => self.selected(),
             ExportScope::EditedPhotos => self.edited(),
+            ExportScope::ChangedSince => {
+                let is_outdated = |id: &PhotoId| {
+                    let photo = self.library.photo(*id);
+                    photo.is_some_and(|p| self.library.export_state(p) == ExportState::Outdated)
+                };
+                self.photos.iter().copied().filter(is_outdated).collect()
+            }
             ExportScope::Targets => self.targets(),
         }
     }
@@ -205,6 +212,8 @@ impl Model {
         };
         self.skip_rejected = true;
         self.exports.before = None;
+        let changed = self.photos_of(ExportScope::ChangedSince);
+        self.library.look_for_old_files(&changed);
         self.dialog = Some(Dialog::Export);
         self.export_form += 1;
     }
@@ -220,7 +229,42 @@ impl Model {
             0 => {}
             edited => scopes.push((ExportScope::EditedPhotos, format!("{edited} edited"))),
         }
+        match self.photos_of(ExportScope::ChangedSince).len() {
+            0 => {}
+            n => scopes.push((ExportScope::ChangedSince, format!("{n} changed since export"))),
+        }
         scopes
+    }
+
+    /// Where the files are that show photos as they were before they changed. Someone who
+    /// makes only one kind of them again should know of the others.
+    pub fn old_files_text(&self) -> String {
+        if self.export_scope != ExportScope::ChangedSince {
+            return String::new();
+        }
+        let mut folders: Vec<(PathBuf, usize)> = Vec::new();
+        for id in self.photos_to_export(self.export_scope) {
+            let Some(photo) = self.library.photo(id) else { continue };
+            for made in self.library.old_files(photo) {
+                let folder = Path::new(&*made.path).parent().unwrap_or(Path::new(""));
+                match folders.iter_mut().find(|(f, _)| f == folder) {
+                    Some((_, count)) => *count += 1,
+                    None => folders.push((folder.to_owned(), 1)),
+                }
+            }
+        }
+        folders.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        let part =
+            |(folder, n): &(PathBuf, usize)| format!("{n} in “{}”", crate::folders::name(folder));
+        let mut parts: Vec<String> = folders.iter().take(3).map(part).collect();
+        if folders.len() > 3 {
+            let more: usize = folders[3..].iter().map(|(_, n)| n).sum();
+            parts.push(format!("{more} elsewhere"));
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        format!("Files that are out of date: {}", parts.join(", "))
     }
 
     /// What the main button says: how many files there will be, or photos if that is the same.
@@ -240,18 +284,52 @@ impl Model {
             let options = &preset.options;
             let folder = options.folder.as_ref().or(self.export.folder.as_ref());
             let mut place =
-                folder.map_or("No folder chosen yet".into(), |f| crate::folders::name(f));
+                folder.map_or("In the folder you choose".into(), |f| crate::folders::name(f));
             if !options.subfolder.trim().is_empty() {
                 place += &format!(" / {}", options.subfolder.trim());
             }
             (preset.name.clone(), describe(options), place)
         };
-        self.exports.all_ticked().into_iter().map(kind).collect()
+        self.ticked_kinds().into_iter().map(kind).collect()
+    }
+
+    /// The ticked presets, each with the folder that its files go to.
+    fn ticked_kinds(&self) -> Vec<ExportPreset> {
+        let mut ticked = self.exports.all_ticked();
+        self.keep_in_place(&mut ticked, &self.photos_to_export(self.export_scope));
+        ticked
+    }
+
+    /// Together with other kinds a preset has a folder of its own. Alone it stays there if
+    /// that is where the files of these photos are.
+    pub(super) fn keep_in_place(&self, presets: &mut [ExportPreset], photos: &[PhotoId]) {
+        keep_apart(presets);
+        if let [only] = presets
+            && let Some(own) = self.own_folder(only, self.export.folder.as_ref(), photos)
+        {
+            only.options.subfolder = own;
+        }
+    }
+
+    fn own_folder(
+        &self,
+        preset: &ExportPreset,
+        usual: Option<&PathBuf>,
+        photos: &[PhotoId],
+    ) -> Option<String> {
+        let folder = preset.options.folder.as_ref().or(usual)?;
+        let own = inside(&preset.options.subfolder, &folder_for(&preset.name));
+        let folder = folder.join(&own);
+        let is_in = |made: &pm_catalog::Exported| {
+            let path = Path::new(&*made.path);
+            path.parent() == Some(&folder) && path.exists()
+        };
+        photos.iter().any(|id| self.library.files_made(*id).any(is_in)).then_some(own)
     }
 
     /// What to make of each photo: all ticked presets, or else what is in the form.
     pub fn export_outputs(&self) -> Vec<ExportOptions> {
-        let ticked = self.exports.all_ticked().into_iter();
+        let ticked = self.ticked_kinds().into_iter();
         let mut outputs: Vec<_> = ticked.map(|p| p.options).collect();
         if outputs.is_empty() {
             outputs.push(self.export.clone());
@@ -271,23 +349,14 @@ impl Model {
             // The form is not there, and ticks are easily lost otherwise.
             return self.exports.tick(index);
         }
-        let (name, mut options) = (preset.name.clone(), preset.options.clone());
-        options.folder = options.folder.or_else(|| self.export.folder.take());
-        // Together with other kinds it had a folder of its own, where its files are.
-        let own = folder_for(&name);
-        if let Some(folder) =
-            options.folder.as_ref().filter(|_| options.subfolder.trim().is_empty())
-        {
-            let folder = folder.join(&own);
-            let is_in = |made: &pm_catalog::Exported| {
-                let path = Path::new(&*made.path);
-                path.parent() == Some(&folder) && path.exists()
-            };
-            let photos = self.photos_to_export(self.export_scope);
-            if photos.iter().any(|id| self.library.files_made(*id).any(is_in)) {
-                options.subfolder = own;
-            }
+        let mut preset = preset.clone();
+        let folder = preset.options.folder.take().or_else(|| self.export.folder.take());
+        let photos = self.photos_to_export(self.export_scope);
+        if let Some(own) = self.own_folder(&preset, folder.as_ref(), &photos) {
+            preset.options.subfolder = own;
         }
+        let ExportPreset { name, options } = preset;
+        let options = ExportOptions { folder, ..options };
         self.export = options;
         self.exports.chosen = Some(name);
         self.export_form += 1;

@@ -1,7 +1,9 @@
-import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
+import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icon, Icons } from "icons.slint";
-import { DialogButton as TextButton, DialogTick as Tick, DoneButton, Reach, Sheet, SheetTitle } from "controls.slint";
+import {
+    DialogButton as TextButton, DialogTick as Tick, DoneButton, Reach, Scroll, Sheet, SheetTitle
+} from "controls.slint";
 
 export struct HelpLine { text: string, point: bool }
 
@@ -42,6 +44,7 @@ export component HelpDialog inherits Sheet {
                 height: 28px;
                 border-radius: Theme.corner;
                 background: index == Helping.topic ? Theme.chosen : touch.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.quick; }
                 accessible-role: list-item;
                 accessible-label: title;
                 accessible-item-selected: index == Helping.topic;
@@ -58,7 +61,8 @@ export component HelpDialog inherits Sheet {
         VerticalLayout {
             spacing: 10px;
             SheetTitle { text: Helping.topics[Helping.topic]; }
-            scroll := ScrollView {
+            scroll := Scroll {
+                ground: Theme.raised;
                 vertical-stretch: 1;
                 property <int> topic: Helping.topic;
                 changed topic => { self.content-y = 0px; }
@@ -168,11 +172,13 @@ export component WelcomeDialog inherits Sheet {
             // Its words start where everything above does.
             Rectangle {
                 width: steps.width - 12px;
+                height: steps.height;
                 steps := TextButton { x: -12px; text: "Read the first steps"; clicked => { Helping.read-help(); } }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
                 width: around.width - 12px;
+                height: around.height;
                 around := TextButton { x: 0px; text: "Look around first"; clicked => { Helping.close(); } }
             }
         }

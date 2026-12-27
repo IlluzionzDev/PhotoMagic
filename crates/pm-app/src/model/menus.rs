@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use pm_catalog::{CollectionId, ExportState, QUICK, Source};
+use pm_catalog::{CollectionId, Compare as Stars, ExportState, QUICK, Source};
 
 use super::{Action, Dialog, Model, RowKind, Screen, SourceRow, StepKind, Tool};
 use crate::commands::Command;
@@ -49,6 +49,8 @@ pub enum Act {
     ImportFrom(Option<PathBuf>),
     /// Shows only photos with or without edits, or all of them again.
     Edited(Option<bool>),
+    /// Shows only photos with at least, exactly or at most so many stars.
+    Compare(Stars),
     /// Shows only photos that were exported, or not, or have changed since.
     Exported(Option<ExportState>),
     /// Takes away what an action did to the selected photos.
@@ -60,7 +62,7 @@ pub enum Act {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     pub text: String,
-    /// Nothing for a line between groups.
+    /// Nothing for the name of a group, or a line between two.
     pub act: Option<Act>,
     pub usable: bool,
     pub on: bool,
@@ -91,6 +93,11 @@ impl Menu {
 
     fn command(&mut self, command: Command, usable: bool) {
         self.add(command.words(), Act::Run(command)).usable = usable;
+    }
+
+    /// The name of a group.
+    fn heading(&mut self, text: &str) {
+        self.lines.push(Line { text: text.into(), act: None, usable: false, on: false });
     }
 
     /// A line between groups, unless there is one already.
@@ -250,6 +257,18 @@ impl Model {
         self.menu = Some(menu);
     }
 
+    /// How the stars to filter by are meant.
+    pub fn open_compare_menu(&mut self, at: [f32; 2]) {
+        let mut menu = Menu::new(at);
+        for (name, which) in
+            [("At least", Stars::AtLeast), ("Exactly", Stars::Exactly), ("At most", Stars::AtMost)]
+        {
+            menu.add(name, Act::Compare(which)).on = self.query.filter.compare == which;
+        }
+        self.menu = Some(menu);
+        self.dirty = true;
+    }
+
     /// What photos have to be like to be shown. Choosing a line that is on already
     /// turns it off.
     pub fn open_state_menu(&mut self, at: [f32; 2]) {
@@ -293,7 +312,7 @@ impl Model {
         }
     }
 
-    fn flaws_shown(&self) -> usize {
+    pub(super) fn flaws_shown(&self) -> usize {
         let filter = &self.query.filter;
         usize::from(filter.soft_below.is_some()) + 2 * usize::from(filter.closed_eyes)
     }
@@ -348,17 +367,23 @@ impl Model {
         self.dirty = true;
     }
 
-    /// What does not fit on the bar in a small window.
-    pub fn open_more_list(&mut self, at: [f32; 2]) {
+    /// What does not fit on the bar in a small window. In a tiny one that is even more.
+    pub fn open_more_list(&mut self, at: [f32; 2], is_tiny: bool) {
         const MOST: usize = 5;
         let mut menu = Menu { upwards: true, ..Menu::new(at) };
-        menu.command(Command::PasteSettings, self.copied.is_some());
+        if is_tiny {
+            menu.command(Command::PasteSettings, self.copied.is_some());
+        }
         menu.command(Command::MatchLight, true);
         menu.rule();
+        if !self.workflows.workflows.is_empty() {
+            menu.heading("Workflows");
+        }
         for (i, flow) in self.workflows.workflows.iter().enumerate().take(2 * MOST) {
             menu.add(&flow.name, Act::RunWorkflow(i));
         }
         menu.rule();
+        menu.heading("Presets");
         for entry in self.presets.favourites().into_iter().take(MOST) {
             menu.add(&entry.preset.name, Act::UsePreset(entry.id()));
         }
@@ -456,11 +481,11 @@ impl Model {
         // Named like the buttons that are there without any masks.
         let found = [
             (C::SubjectMask, "Subject"),
+            (C::BackgroundMask, "Background"),
             (C::SkyMask, "Sky"),
             (C::PeopleMask, "People"),
-            (C::BackgroundMask, "Background"),
             (C::ObjectMask, "Object"),
-            (C::DepthMask, "Depth"),
+            (C::DepthMask, "Depth range"),
         ];
         let drawn = [
             (C::BrushMask, "Brush"),
@@ -564,6 +589,7 @@ impl Model {
                 self.actions.push(Action::ChooseImportFolder(super::ImportFolder::From));
             }
             Act::Edited(edited) => self.change_filter(|f| f.edited = edited),
+            Act::Compare(compare) => self.change_filter(|f| f.compare = compare),
             Act::Exported(state) => self.change_filter(|f| f.exported = state),
             Act::TakeAway(kind) => self.take_away(kind),
             Act::Flaws(which) => self.look_for_flaws(which),

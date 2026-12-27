@@ -12,6 +12,8 @@ struct Cell {
     @location(3) state: u32,
     @location(4) stack: u32,     // place, and count in the upper half
     @location(5) around: vec2f,  // room for a ring, and below that for stars and flags
+    @location(6) before: u32,    // the layer that this picture takes the place of
+    @location(7) share: f32,     // how much of the new one is there already
 }
 struct Vertex {
     @builtin(position) position: vec4f,
@@ -22,6 +24,8 @@ struct Vertex {
     @location(4) @interpolate(flat) state: u32,
     @location(5) @interpolate(flat) stack: u32,
     @location(6) @interpolate(flat) around: vec2f,
+    @location(7) @interpolate(flat) before: u32,
+    @location(8) @interpolate(flat) share: f32,
 }
 
 const NONE = 0xffffffffu;
@@ -54,6 +58,8 @@ fn vertex(@builtin(vertex_index) index: u32, cell: Cell) -> Vertex {
     out.state = cell.state;
     out.stack = cell.stack;
     out.around = cell.around;
+    out.before = cell.before;
+    out.share = cell.share;
     return out;
 }
 
@@ -137,7 +143,11 @@ fn fragment(in: Vertex) -> @location(0) vec4f {
     let photo_middle = in.photo.xy + in.photo.zw * 0.5;
     let photo_edge = box(in.at - photo_middle, in.photo.zw * 0.5, 3.0 * s);
     let uv = (in.at - in.photo.xy) / in.photo.zw;
-    let image = textureSampleLevel(atlas, smooth_sampler, uv, min(in.layer, 1023u), 0.0).rgb;
+    var image = textureSampleLevel(atlas, smooth_sampler, uv, min(in.layer, 1023u), 0.0).rgb;
+    if in.share < 1.0 {
+        let before = textureSampleLevel(atlas, smooth_sampler, uv, in.before, 0.0).rgb;
+        image = mix(before, image, in.share);
+    }
     let blank = vec3f(p.surround + select(0.045, -0.05, is_light));
     var picture = select(shown(image), blank, in.layer == NONE);
     if (in.state & 0x2000u) != 0u {

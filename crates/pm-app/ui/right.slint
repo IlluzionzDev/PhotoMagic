@@ -1,9 +1,8 @@
-import { ScrollView } from "std-widgets.slint";
 import { Commands, Keys, Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import {
-    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Gap, Handle, PartHeader, Reach, SliderRow, Switch, Tabs,
-    TextButton, ToolTab,
+    AdjustmentSlider, Choice, ColourWheel, CommandButton, CurveEditor, Gap, Handle, PartHeader,
+    Reach, Scroll, SliderRow, Switch, Tabs, TextButton, ToolTab, Touch
 } from "controls.slint";
 import { Details, DetailsPanel, ImportPanel } from "library.slint";
 import { HealPanel, MaskPanel, Retouch } from "retouch.slint";
@@ -133,7 +132,12 @@ component Histogram inherits Rectangle {
             fill: !lit ? (on ? Theme.text : Theme.unset) : highlights ? #ff6a55 : #6a94ff;
             commands: "M 4 1 L 7.6 7 L 0.4 7 Z";
         }
-        clip-touch := TouchArea { clicked => { Adjust.toggle-warning(highlights); } }
+        clip-touch := Touch {
+            tip: highlights ? "Mark clipped highlights" : "Mark clipped shadows";
+            about: highlights ? "Shows on the photo where bright parts have lost all detail."
+                : "Shows on the photo where dark parts have lost all detail.";
+            clicked => { Adjust.toggle-warning(highlights); }
+        }
         Reach { x: -3px; y: -3px; width: 22px; height: 22px; used => { Adjust.toggle-warning(highlights); } }
     }
     HorizontalLayout {
@@ -217,11 +221,11 @@ component CropPanel inherits Rectangle {
         AdjustmentSlider { data: Adjust.angle; }
         HorizontalLayout {
             padding: 8px;
-            padding-left: 4px;
+            padding-left: 12px;
             alignment: start;
             spacing: 4px;
-            CommandButton { icon: Icons.level; text: "Straighten"; compact: true; command: "Straighten"; }
-            TextButton { icon: Icons.reset; text: "Reset crop"; compact: true; clicked => { Adjust.reset-crop(); } }
+            CommandButton { icon: Icons.level; text: "Straighten"; compact: true; filled: true; command: "Straighten"; }
+            TextButton { icon: Icons.reset; text: "Reset crop"; compact: true; filled: true; clicked => { Adjust.reset-crop(); } }
         }
         HorizontalLayout {
             padding-left: 12px;
@@ -487,7 +491,7 @@ export component RightPanel inherits Rectangle {
         if root.mode == 2: ImportPanel { vertical-stretch: 1; }
         if root.mode == 0: ToolRow { }
         crop := CropPanel { }
-        scroll := ScrollView {
+        scroll := Scroll {
             animate content-y { duration: 160ms; easing: ease-out; }
             // Kept while hidden, so that it stays where it was scrolled to.
             visible: root.sectioned;
@@ -524,7 +528,7 @@ export component RightPanel inherits Rectangle {
                 }
             }
         }
-        tools := ScrollView {
+        tools := Scroll {
             visible: root.retouching;
             vertical-stretch: root.retouching ? 1 : 0;
             min-height: root.retouching ? 60px : 0px;
@@ -547,18 +551,20 @@ export component RightPanel inherits Rectangle {
             Switch {
                 horizontal-stretch: 1;
                 text: Flow.widen;
+                enabled: Flow.has-others;
                 tip: Commands.tip("AutoSync", Commands.version);
+                about: Flow.widen-about;
                 on: Adjust.auto-sync;
                 toggled => { Commands.run("AutoSync"); }
             }
-            CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; active: true; command: "Sync"; }
+            CommandButton { icon: Icons.sync; text: "Sync…"; compact: true; filled: true; enabled: Flow.has-others; command: "Sync"; }
         }
         // The bar over the photos has the rest.
         if root.mode == 1 && Details.count > 1: HorizontalLayout {
             padding: 8px;
             padding-left: 12px;
-            padding-right: 4px;
-            spacing: 2px;
+            padding-right: 12px;
+            spacing: 4px;
             Text {
                 horizontal-stretch: 1;
                 text: Flow.edits;
@@ -566,29 +572,30 @@ export component RightPanel inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            CommandButton { text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
-            CommandButton { text: "Sync…"; compact: true; enabled: root.usable; command: "Sync"; }
-            CommandButton { text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
+            CommandButton { text: "Copy…"; compact: true; filled: true; enabled: root.usable; command: "CopySettings"; }
+            CommandButton { text: "Sync…"; compact: true; filled: true; enabled: root.usable; command: "Sync"; }
+            CommandButton { text: "Reset"; compact: true; filled: true; enabled: root.usable; command: "Reset"; }
         }
         // Always in the same place, so that it is found without looking.
         if root.edits && !Adjust.cropping && !(root.mode == 1 && Details.count > 1): HorizontalLayout {
             padding: 8px;
-            // The words are where everything else begins and ends.
-            padding-left: 4px;
-            padding-right: 4px;
-            alignment: space-between;
-            CommandButton { text: "Auto tone"; compact: true; enabled: root.usable; command: "AutoTone"; }
-            CommandButton { text: "Copy…"; compact: true; enabled: root.usable; command: "CopySettings"; }
-            CommandButton { text: "Paste"; compact: true; enabled: root.usable && Flow.can-paste; command: "PasteSettings"; }
-            CommandButton { text: "Reset"; compact: true; enabled: root.usable; command: "Reset"; }
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 4px;
+            CommandButton { text: "Auto tone"; compact: true; filled: true; enabled: root.usable; command: "AutoTone"; }
+            CommandButton { text: "Copy…"; compact: true; filled: true; enabled: root.usable; command: "CopySettings"; }
+            CommandButton { text: "Paste"; compact: true; filled: true; enabled: root.usable && Flow.can-paste; command: "PasteSettings"; }
+            Rectangle { horizontal-stretch: 1; }
+            // A mask has one of its own.
+            CommandButton { text: root.retouching ? "Reset all" : "Reset"; compact: true; filled: true; enabled: root.usable; command: "Reset"; }
         }
         if root.edits && Adjust.cropping: HorizontalLayout {
             padding: 8px;
             padding-right: 12px;
             alignment: end;
             spacing: 4px;
-            TextButton { text: "Cancel"; clicked => { Adjust.cancel-crop(); } }
-            CommandButton { text: "Done"; primary: true; command: "Crop"; }
+            TextButton { text: "Cancel"; compact: true; filled: true; clicked => { Adjust.cancel-crop(); } }
+            CommandButton { text: "Done"; compact: true; primary: true; command: "Crop"; }
         }
     }
     // There is nothing to work on.
