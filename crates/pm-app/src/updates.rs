@@ -51,10 +51,16 @@ fn is_newer(version: &str, than: &str) -> bool {
 pub fn look() -> Result<Option<Release>> {
     let address = address(HOME).context("this copy of PhotoMagic has no page on GitHub")?;
     let release = ask(&address, "=https")?;
-    Ok(is_newer(&release.version, env!("CARGO_PKG_VERSION")).then_some(release))
+    Ok(release.filter(|r| is_newer(&r.version, env!("CARGO_PKG_VERSION"))))
 }
 
-fn ask(address: &str, allowed: &str) -> Result<Release> {
+/// Whether curl was told that there is no such page.
+fn is_absent(complaint: &[u8]) -> bool {
+    String::from_utf8_lossy(complaint).trim_end().ends_with("error: 404")
+}
+
+/// `None` if nothing has been released yet.
+fn ask(address: &str, allowed: &str) -> Result<Option<Release>> {
     let mut command = Command::new("curl");
     command
         .args(["--fail", "--silent", "--show-error", "--location", "--proto", allowed])
@@ -68,12 +74,15 @@ fn ask(address: &str, allowed: &str) -> Result<Release> {
         command.creation_flags(0x0800_0000);
     }
     let answer = command.output().context("this needs “curl”, which is not installed")?;
+    if is_absent(&answer.stderr) {
+        return Ok(None);
+    }
     ensure!(answer.status.success(), "the page with new versions could not be reached");
     let release: Release =
         serde_json::from_slice(&answer.stdout).context("the answer makes no sense")?;
     // It is opened in the browser, so it has to be a page.
     ensure!(release.page.starts_with("https://"), "the answer has no page to open");
-    Ok(release)
+    Ok(Some(release))
 }
 
 #[cfg(test)]
@@ -103,6 +112,13 @@ mod tests {
     }
 
     #[test]
+    fn a_project_without_releases_is_no_problem() {
+        assert!(is_absent(b"curl: (22) The requested URL returned error: 404\n"));
+        assert!(!is_absent(b"curl: (22) The requested URL returned error: 403\n"));
+        assert!(!is_absent(b"curl: (6) Could not resolve host: api.github.com\n"));
+    }
+
+    #[test]
     fn an_answer_is_read_and_nonsense_is_refused() {
         let folder = std::env::temp_dir().join(format!("pm-updates-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -113,7 +129,7 @@ mod tests {
             ask(&format!("file:///{}", path.trim_start_matches('/')), "=file")
         };
         let good = r#"{"tag_name": "v9.1.0", "html_url": "https://github.com/a/b", "id": 5}"#;
-        assert_eq!(ask_for(good).unwrap().version, "v9.1.0");
+        assert_eq!(ask_for(good).unwrap().unwrap().version, "v9.1.0");
         assert!(ask_for(r#"{"tag_name": "v9.1.0", "html_url": "file:///etc"}"#).is_err());
         assert!(ask_for("<html>").is_err());
         std::fs::remove_dir_all(folder).unwrap();

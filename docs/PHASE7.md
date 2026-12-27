@@ -7,7 +7,7 @@ Measured 25 December 2026 on a MacBook with an M1 and 16 GB, while other program
 ## What works
 
 - **Packages:** a `.dmg` for macOS, a `.deb` and a `.tar.xz` for Linux, and a `.zip` for Windows. One command makes the one for your system. They are not signed, and [INSTALL.md](INSTALL.md) says how to open them anyway.
-- **Releases:** pushing a tag such as `v0.9.0` makes the packages for all systems on GitHub, as a draft. This has never run, as nothing is on GitHub yet.
+- **Releases:** pushing a tag such as `v0.9.0` makes the packages for all systems on GitHub, as a draft. No version has been released this way yet.
 - **New versions** are announced if you turn that on. PhotoMagic does not replace itself.
 - **Welcome and help:** new users are greeted once. F1 opens the help, which names shortcuts as you have set them.
 - **Crash reports** stay on the computer. After a crash, PhotoMagic offers to show the report, and you choose whether to pass it on.
@@ -59,8 +59,7 @@ Not tried: unplugging a drive while photos on it are being edited.
 ## Before the first public release
 
 1. Try the package on a real Windows computer and a Linux computer with a graphics chip.
-2. Put the project's address in `repository` in `Cargo.toml`. The notice about new versions and the link for reporting problems need it.
-3. Let a few people use it for a while.
+2. Let a few people use it for a while.
 
 ## Trying it
 

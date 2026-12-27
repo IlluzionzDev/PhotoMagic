@@ -8,6 +8,7 @@ mod flows;
 mod lightroom;
 mod looks;
 mod merging;
+mod readme;
 mod retouch;
 mod sharing;
 mod states;
@@ -207,6 +208,9 @@ pub fn run(app: &mut App, folder: &Path) -> Result<()> {
     }
     if part == "resizing" {
         return windows::resized_while_busy(app);
+    }
+    if part == "readme" {
+        return readme::run(app, folder);
     }
     if part == "states" {
         return states::run(app, folder);

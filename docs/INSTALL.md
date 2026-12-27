@@ -49,7 +49,7 @@ It says so if a library is missing.
 
 ## New versions
 
-Turn on "Look for a new version once a week" under F1, or choose Help > Look for a New Version at any time. PhotoMagic only tells you about a new version and opens its page. It never replaces itself. Copies that were built without an address for this, such as your own, do not offer it.
+Turn on "Look for a new version once a week" under F1, or choose Help > Look for a New Version at any time. PhotoMagic only tells you about a new version and opens its page. It never replaces itself.
 
 ## Where your work is kept
 
@@ -71,4 +71,4 @@ cargo run --release -p pm-pack
 
 This builds the app and puts the package for your system in `target/packages`. It takes about 5 GB of memory. If the build is stopped for lack of it, set `CARGO_BUILD_JOBS=1`. To try PhotoMagic without a package, use `cargo run --release -p pm-app`.
 
-To let your copy look for new versions on GitHub, set `repository` in `Cargo.toml` to its address first.
+If you publish a version of your own, set `repository` in `Cargo.toml` to its address first. That is where the app looks for new versions, and where it sends people who want to report a problem.
