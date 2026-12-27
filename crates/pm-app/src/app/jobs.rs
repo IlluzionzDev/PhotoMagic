@@ -40,6 +40,9 @@ pub(super) const DOWNLOADS: i32 = 100;
 pub(super) const IMPORTS: i32 = 1000;
 const JOBS: i32 = 1_000_000;
 
+/// Seconds to find the sky or a subject in one photo, until that is known better.
+const FINDING: f32 = 3.0;
+
 struct Job {
     id: i32,
     run: Arc<Run>,
@@ -61,6 +64,8 @@ struct Job {
     ready: usize,
     /// Seconds that one photo takes, once that is known.
     pace: [Option<f32>; 2],
+    /// Whether noise is taken out of any, which takes by far the longest.
+    is_noisy: bool,
     failures: Vec<String>,
     /// These are not as they should be, so no files are made of them.
     failed: HashSet<PhotoId>,
@@ -94,8 +99,9 @@ impl Job {
     }
 
     /// Seconds done and seconds left, as far as anyone can tell. `usual` is what
-    /// a model takes for one photo.
+    /// it takes to remove the noise of one photo.
     fn work(&self, usual: f32) -> (f32, f32) {
+        let usual = if self.is_noisy { usual } else { FINDING };
         let [edit, prepare] = [self.pace[0].unwrap_or(0.4), self.pace[1].unwrap_or(usual)];
         let edits_left = (self.to_edit.len() + self.editing.len()) as f32;
         // Any of those may need a model as well.
@@ -150,6 +156,18 @@ impl Job {
             passed.extend(waiting.iter().copied().filter(|id| is_rejected(*id)));
             waiting.retain(|id| !is_rejected(*id));
             waiting.extend(back);
+        }
+    }
+
+    /// How it went for the photos, if it was not stopped. Often only some of those that
+    /// were changed need a model as well, and nobody has to know about them.
+    fn outcome(&self, changed: usize) -> String {
+        match changed {
+            _ if self.ready > 0 && self.prepared >= self.edited => {
+                format!("{} ready", count(self.ready, "photo"))
+            }
+            0 => "Nothing was changed".into(),
+            n => format!("{} changed", count(n, "photo")),
         }
     }
 
@@ -483,6 +501,7 @@ impl App {
                 && run.photos[..] == model.current().into_iter().collect::<Vec<_>>()
         };
         let gathers = run.prepare && export.is_none() && run.deeds.is_empty() && !on_screen;
+        let is_noisy = run.deeds.iter().any(|d| matches!(d, Deed::Denoise(_)));
         let to_edit: VecDeque<_> = match run.deeds.is_empty() {
             true => VecDeque::new(),
             false => run.photos.iter().copied().collect(),
@@ -509,6 +528,7 @@ impl App {
             prepared: 0,
             ready: 0,
             pace: [None; 2],
+            is_noisy,
             failures: Vec::new(),
             failed: HashSet::new(),
             unready: Vec::new(),
@@ -586,8 +606,10 @@ impl App {
                 }
                 job.gathers = false;
                 for id in &job.run.photos {
-                    if model.settings_for(*id).is_some_and(|s| !needed(&s).is_empty()) {
+                    let Some(settings) = model.settings_for(*id) else { continue };
+                    if !needed(&settings).is_empty() {
                         job.to_prepare.push_back(*id);
+                        job.is_noisy |= settings.denoise > 0.0;
                     }
                 }
             }
@@ -725,12 +747,14 @@ impl App {
                         if let Some(new) = settings {
                             let prepares = job.run.prepare && job.export.is_none();
                             let prepares = prepares && !needed(&new).is_empty();
+                            let is_noisy = prepares && new.denoise > 0.0;
                             let (batch, name) = (job.run.batch, &job.run.name);
                             if model.worked_out(batch, name, photo, &base, *new, job.run.together())
                             {
                                 model.mark_worked(&job.run, photo);
                                 job.edited += 1;
                                 job.to_prepare.extend(prepares.then_some(photo));
+                                job.is_noisy |= is_noisy;
                             } else {
                                 // Somebody is at it. It has its turn after the others.
                                 job.to_edit.push_back(photo);
@@ -760,8 +784,11 @@ impl App {
                     Ok(help) => {
                         job.ready += 1;
                         if help == Help::Cleaned {
-                            average(&mut job.pace[1], seconds);
                             model.noise_took(seconds);
+                        }
+                        // What was there already says nothing about the others.
+                        if help == Help::Cleaned || !job.is_noisy {
+                            average(&mut job.pace[1], seconds);
                         }
                     }
                     Err(e) => {
@@ -808,10 +835,7 @@ impl App {
             if goes_on { model.count_batch(run.batch) } else { model.close_batch(run.batch) }
         };
         let failed = job.failures.len();
-        let mut about = match changed {
-            0 => "Nothing was changed".into(),
-            n => format!("{} changed", count(n, "photo")),
-        };
+        let mut about = job.outcome(changed);
         let took = took(job.began);
         if stopped {
             let done = match changed {
@@ -829,9 +853,7 @@ impl App {
                 0 => done,
                 left => format!("{done}{exports}, {left} left"),
             };
-        } else if job.ready > 0 {
-            about = format!("{} ready{took}", count(job.ready, "photo"));
-        } else if changed > 0 {
+        } else if job.ready > 0 || changed > 0 {
             about += &took;
         }
         let export = job.export.clone().filter(|_| !stopped);
@@ -1183,6 +1205,7 @@ mod tests {
             prepared: 0,
             ready: 0,
             pace: [None; 2],
+            is_noisy: false,
             failures: Vec::new(),
             failed: HashSet::new(),
             unready: Vec::new(),
@@ -1192,6 +1215,31 @@ mod tests {
             stop: Arc::default(),
             export: Some(Arc::default()),
         }
+    }
+
+    #[test]
+    fn only_noise_takes_as_long_as_noise() {
+        let mut job = job(&[]);
+        job.to_prepare = [1, 2].map(PhotoId).into();
+        assert_eq!(job.work(30.0).1, 2.0 * FINDING);
+        job.is_noisy = true;
+        assert_eq!(job.work(30.0).1, 60.0);
+        job.pace[1] = Some(20.0);
+        assert_eq!(job.work(30.0).1, 40.0);
+    }
+
+    #[test]
+    fn the_end_tells_of_all_photos_that_were_changed() {
+        let mut job = job(&[]);
+        assert_eq!(job.outcome(0), "Nothing was changed");
+        (job.edited, job.prepared, job.ready) = (32, 3, 3);
+        assert_eq!(job.outcome(32), "32 photos changed");
+        // With noise to remove, all of them had to wait for the model.
+        (job.edited, job.prepared, job.ready) = (2, 2, 1);
+        assert_eq!(job.outcome(2), "1 photo ready");
+        // They were changed at once, and only the model was left to do.
+        (job.edited, job.prepared, job.ready) = (0, 4, 4);
+        assert_eq!(job.outcome(4), "4 photos ready");
     }
 
     #[test]
