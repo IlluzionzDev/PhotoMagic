@@ -402,7 +402,7 @@ impl RawFile {
         let meta = reading(|| {
             Ok(self.decoder.raw_metadata(&self.source, &RawDecodeParams::default())?)
         })?;
-        let ratio = |n: u32, d: u32| (d != 0).then(|| n as f32 / d as f32);
+        let ratio = |n: u32, d: u32| (d != 0).then_some(n as f32 / d as f32);
         let exif = &meta.exif;
         Ok(PhotoInfo {
             camera: format!("{} {}", meta.make, meta.model).trim().to_owned(),
