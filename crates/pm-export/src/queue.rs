@@ -73,8 +73,9 @@ struct Waiting {
     closed: bool,
     /// Counts how often everything that was waiting has been dropped.
     round: u64,
-    /// How many files are wanted of the photo that is read ahead: one that is
-    /// not waiting any more, and is not being drawn yet.
+    /// How many files are wanted of the photos that are read ahead: those that are
+    /// not waiting any more, and are not being drawn yet. There can be two, as the
+    /// next one is taken as soon as the last one has been handed over.
     ahead: usize,
 }
 
@@ -109,16 +110,16 @@ impl Shared {
             if !waiting.paused
                 && let Some(job) = waiting.jobs.pop_front()
             {
-                waiting.ahead = job.outputs.len();
+                waiting.ahead += job.outputs.len();
                 return Some((job, waiting.round));
             }
             waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    /// Whether a photo that was read ahead in `round` is to be drawn now. Waits
-    /// for as long as the queue is paused.
-    fn turn(&self, round: u64) -> Turn {
+    /// Whether a photo that was read ahead in `round`, and of which so many files
+    /// are wanted, is to be drawn now. Waits for as long as the queue is paused.
+    fn turn(&self, round: u64, files: usize) -> Turn {
         let mut waiting = self.waiting();
         loop {
             if waiting.closed {
@@ -128,11 +129,23 @@ impl Shared {
                 return Turn::Skip;
             }
             if !waiting.paused {
-                waiting.ahead = 0;
+                waiting.ahead -= files;
                 return Turn::Draw;
             }
             waiting = self.changed.wait(waiting).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Drops every photo that is not being drawn yet, and says how many files
+    /// those would have been.
+    fn cancel(&self) -> usize {
+        let mut waiting = self.waiting();
+        waiting.round += 1;
+        let ahead = std::mem::take(&mut waiting.ahead);
+        let dropped = ahead + waiting.jobs.drain(..).map(|j| j.outputs.len()).sum::<usize>();
+        drop(waiting);
+        self.changed.notify_all();
+        dropped
     }
 }
 
@@ -239,7 +252,7 @@ impl Exporter {
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
                     };
-                    match waiting.turn(job.round) {
+                    match waiting.turn(job.round, job.outputs.len()) {
                         Turn::Draw => {}
                         Turn::Skip => continue,
                         Turn::End => break,
@@ -269,14 +282,7 @@ impl Exporter {
     /// Drops everything still waiting, and says how many files that were. The
     /// photo in progress is finished.
     pub fn cancel_waiting(&self) -> usize {
-        let mut waiting = self.shared.waiting();
-        // The photo that was read ahead has not begun either.
-        waiting.round += 1;
-        let ahead = std::mem::take(&mut waiting.ahead);
-        let dropped = ahead + waiting.jobs.drain(..).map(|j| j.outputs.len()).sum::<usize>();
-        drop(waiting);
-        self.shared.changed.notify_all();
-        dropped
+        self.shared.cancel()
     }
 
     /// Stops after the photo in progress, or carries on.
@@ -373,5 +379,57 @@ fn write_all(receive: &Receiver<Drawn>, pool: &Pool, done: &dyn Fn(Outcome)) {
         let is_numbered = matches!(&result, Ok(Made::File(path))
             if path.file_stem().is_some_and(|stem| *stem != *name));
         done(Outcome { tag, source, options, result, beside, is_numbered, reduced });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A queue of photos of which as many files are wanted as the numbers say.
+    fn queue(files: &[usize]) -> Shared {
+        let output = Output { name: "a".into(), options: Arc::default(), check: None };
+        let job = |files: &usize| Job {
+            tag: 0,
+            source: PathBuf::new(),
+            read: Box::new(|| Err(anyhow!("nobody reads it"))),
+            complete: None,
+            settings: Settings::default(),
+            about: About::default(),
+            sidecar: None,
+            outputs: vec![output.clone(); *files],
+        };
+        let shared = Shared::default();
+        shared.waiting().jobs.extend(files.iter().map(job));
+        shared
+    }
+
+    /// The next photo is read while the one before it still waits to be drawn.
+    #[test]
+    fn every_file_that_is_dropped_counts_wherever_its_photo_is() {
+        let shared = queue(&[1, 2, 4, 8]);
+        let read = || shared.next().map(|(job, round)| (round, job.outputs.len())).unwrap();
+        let (first, second) = (read(), read());
+        assert!(matches!(shared.turn(first.0, first.1), Turn::Draw));
+        let third = read();
+        // The first is being drawn. Two were read, and one has not been.
+        assert_eq!(shared.cancel(), 2 + 4 + 8);
+        for (round, files) in [second, third] {
+            assert!(matches!(shared.turn(round, files), Turn::Skip));
+        }
+        assert_eq!(shared.cancel(), 0, "each counts once");
+    }
+
+    #[test]
+    fn photos_that_were_dropped_do_not_count_as_those_after_them() {
+        let shared = queue(&[1, 2]);
+        let read = || shared.next().map(|(job, round)| (round, job.outputs.len())).unwrap();
+        let old = read();
+        assert_eq!(shared.cancel(), 1 + 2);
+        shared.waiting().jobs.append(&mut queue(&[4, 8]).waiting().jobs);
+        let new = read();
+        assert!(matches!(shared.turn(old.0, old.1), Turn::Skip));
+        assert!(matches!(shared.turn(new.0, new.1), Turn::Draw));
+        assert_eq!(shared.cancel(), 8, "the one that is being drawn is finished");
     }
 }
