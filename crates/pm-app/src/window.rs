@@ -14,15 +14,18 @@ use slint::platform::{
     Clipboard, Key, Platform, PointerEventButton, Renderer, WindowAdapter, WindowEvent as UiEvent,
 };
 use slint::{LogicalPosition, LogicalSize, PhysicalSize, PlatformError, SharedString};
+use winit::dpi;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
+use winit::monitor::MonitorHandle;
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Window, WindowAttributes};
 
-/// What all windows have in common. On a Mac the icon belongs to the app instead.
+/// What all windows have in common. On a Mac the icon belongs to the app instead, and on
+/// Windows to [`give_icon`].
 pub fn attributes(title: &str) -> WindowAttributes {
     let attributes = Window::default_attributes().with_title(title);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let attributes = {
         let icon = include_bytes!("../../../assets/icon/photomagic.png");
         let icon = image::load_from_memory(icon).ok().map(image::DynamicImage::into_rgba8);
@@ -32,6 +35,9 @@ pub fn attributes(title: &str) -> WindowAttributes {
         });
         attributes.with_window_icon(icon)
     };
+    // The system draws the title bar, which is to be as dark as what is below it.
+    #[cfg(not(target_os = "macos"))]
+    let attributes = attributes.with_theme(Some(winit::window::Theme::Dark));
     // Tells the desktop which entry in its menu these windows belong to.
     #[cfg(target_os = "linux")]
     let attributes = {
@@ -41,6 +47,66 @@ pub fn attributes(title: &str) -> WindowAttributes {
         WindowAttributesExtWayland::with_name(attributes, "photomagic", "photomagic")
     };
     attributes
+}
+
+/// Gives this window, and all others of the app, the icon that `build.rs` puts into the
+/// program.
+///
+/// It belongs to the kind of window. The taskbar asks a window for its own icon only once,
+/// when it appears, and by then this one is too busy to answer.
+#[cfg(windows)]
+pub fn give_icon(window: &Window) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging as ui;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+    let places = [(ui::GCLP_HICON, ui::SM_CXICON), (ui::GCLP_HICONSM, ui::SM_CXSMICON)];
+    for (place, size) in places {
+        let number = std::ptr::without_provenance(1);
+        // SAFETY: the window exists, a program can always be asked for its own icons, and
+        // nobody deletes them while it runs.
+        unsafe {
+            let size = ui::GetSystemMetrics(size);
+            let program = GetModuleHandleW(std::ptr::null());
+            let icon = ui::LoadImageW(program, number, ui::IMAGE_ICON, size, size, 0);
+            if !icon.is_null() {
+                ui::SetClassLongPtrW(handle.hwnd.get() as _, place, icon as isize);
+            }
+        }
+    }
+}
+
+/// Opens a window of this size, or as large as the screen has room for.
+pub fn fitting(
+    attributes: WindowAttributes,
+    screen: Option<&MonitorHandle>,
+    wanted: [f64; 2],
+) -> WindowAttributes {
+    let Some(screen) = screen else {
+        return attributes.with_inner_size(dpi::LogicalSize::<f64>::from(wanted));
+    };
+    let scale = screen.scale_factor();
+    let (size, place) = fitted(screen.size().to_logical::<f64>(scale).into(), wanted);
+    let attributes = attributes.with_inner_size(dpi::LogicalSize::<f64>::from(size));
+    // Only Windows places a window without looking at its size.
+    if !cfg!(windows) {
+        return attributes;
+    }
+    let (corner, place) = (screen.position(), place.map(|v| (v * scale) as i32));
+    attributes.with_position(dpi::PhysicalPosition::new(corner.x + place[0], corner.y + place[1]))
+}
+
+/// The size of a window without its title bar, and its place in the middle of a screen.
+fn fitted(room: [f64; 2], wanted: [f64; 2]) -> ([f64; 2], [f64; 2]) {
+    // The title bar, and what the system shows along an edge of the screen.
+    const TITLE: f64 = 32.0;
+    const BAR: f64 = 48.0;
+    const GAP: f64 = 20.0;
+    let free = [room[0], room[1] - BAR - TITLE];
+    let size: [f64; 2] = std::array::from_fn(|i| wanted[i].min(free[i] - 2.0 * GAP).max(100.0));
+    (size, std::array::from_fn(|i| ((free[i] - size[i]) / 2.0).max(0.0).floor()))
 }
 
 /// One window's worth of interface.
@@ -419,6 +485,19 @@ impl Platform for UiPlatform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_fits_on_its_screen() {
+        for room in [[1024.0, 768.0], [1366.0, 768.0], [1536.0, 864.0], [1920.0, 1080.0]] {
+            let (size, place) = fitted(room, [1280.0, 780.0]);
+            assert!(size[0] <= 1280.0 && size[1] <= 780.0, "{size:?}");
+            assert!(place[0] + size[0] <= room[0], "{room:?}: {size:?} at {place:?}");
+            assert!(place[1] + 32.0 + size[1] + 48.0 <= room[1], "{room:?}: {size:?} at {place:?}");
+        }
+        assert_eq!(fitted([1920.0, 1080.0], [1280.0, 780.0]), ([1280.0, 780.0], [320.0, 110.0]));
+        // Too small for anything, but still a window.
+        assert_eq!(fitted([80.0, 60.0], [1280.0, 780.0]), ([100.0, 100.0], [0.0, 0.0]));
+    }
 
     #[test]
     fn every_key_that_can_be_a_shortcut_arrives() {

@@ -62,12 +62,12 @@ fn in_view(centre: [f32; 2], size: [f32; 2], area: [f32; 2]) -> [f32; 2] {
 
 impl Second {
     fn open(app: &App, event_loop: &ActiveEventLoop) -> Result<Self> {
+        let here = app.window.current_monitor();
         let mut attributes = window::attributes("PhotoMagic: second window")
-            .with_inner_size(LogicalSize::new(960.0, 640.0))
             .with_min_inner_size(LogicalSize::new(320.0, 240.0))
             .with_visible(false);
+        attributes = window::fitting(attributes, here.as_ref(), [960.0, 640.0]);
         // On another screen, if there is one.
-        let here = app.window.current_monitor();
         let other = event_loop.available_monitors().find(|m| Some(m) != here.as_ref());
         if let Some(other) = &other {
             attributes = attributes.with_position(other.position()).with_maximized(true);

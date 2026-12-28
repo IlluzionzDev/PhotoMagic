@@ -247,9 +247,10 @@ impl App {
             }
         };
 
+        let screen = event_loop.primary_monitor();
         let mut attributes = crate::window::attributes("PhotoMagic")
-            .with_inner_size(LogicalSize::new(1280.0, 780.0))
             .with_min_inner_size(LogicalSize::new(SMALLEST[0], SMALLEST[1]));
+        attributes = crate::window::fitting(attributes, screen.as_ref(), [1280.0, 780.0]);
         #[cfg(target_os = "macos")]
         {
             use winit::platform::macos::WindowAttributesExtMacOS;
@@ -261,6 +262,8 @@ impl App {
         // Stay hidden until the first frame is ready, to avoid a flash.
         attributes = attributes.with_visible(false);
         let window = Arc::new(event_loop.create_window(attributes)?);
+        #[cfg(windows)]
+        crate::window::give_icon(&window);
         lap("window");
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
