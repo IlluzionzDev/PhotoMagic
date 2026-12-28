@@ -52,8 +52,8 @@ pub fn attributes(title: &str) -> WindowAttributes {
 /// Gives this window, and all others of the app, the icon that `build.rs` puts into the
 /// program.
 ///
-/// It belongs to the kind of window. The taskbar asks a window for its own icon only once,
-/// when it appears, and by then this one is too busy to answer.
+/// It belongs to the kind of window. Given to the window itself, it was missing in the
+/// taskbar, probably because a window that has just opened is too busy to be asked for it.
 #[cfg(windows)]
 pub fn give_icon(window: &Window) {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
