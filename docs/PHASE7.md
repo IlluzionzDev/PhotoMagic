@@ -2,7 +2,7 @@
 
 Measured 25 December 2026 on a MacBook with an M1 and 16 GB, while other programs kept it busy. Made on the branch `phase-7`. Version 0.9.0.
 
-**The goal is met in part.** Installing, updating and uninstalling work on macOS and on clean Linux systems. **Windows has not been tried,** and nobody outside has tested PhotoMagic yet, so there are no reports from beta testers.
+**The goal is met in part.** Installing, updating and uninstalling work on macOS and on clean Linux systems. **On Windows,** the tests pass, and the package is made and starts, but only on GitHub's computers. Nobody has worked with it there yet. Nobody outside has tested PhotoMagic either, so there are no reports from beta testers.
 
 ## What works
 
@@ -45,11 +45,12 @@ Not tried: unplugging a drive while photos on it are being edited.
 |---|---|
 | macOS 15 on an M1 | All tests, the self-test on two folders of photos, and the package |
 | Ubuntu 24.04 and Fedora 42, ARM | In containers, without a graphics chip: tests, parts of the self-test, and installing, updating and removing |
-| Windows | **Only checked by the compiler** |
-| Linux on Intel and AMD | **Only checked by the compiler** |
+| Windows, on GitHub's computers | Without a graphics card (28 December): all tests, making the package, and starting it. The library, Develop and the help look as they should. The self-test stops early there, as the computer is too slow for it and the window smaller |
+| Ubuntu 24.04 and 26.04 on Intel and AMD, on GitHub's computers | Without a graphics card (28 December): all tests, and making the packages |
 
 ## Known gaps
 
+- **Windows without a graphics card,** as in many virtual machines, crashes as soon as something is healed. The fault is in the software that comes with Windows for drawing there. The tests use a newer version of it, which does not have the fault.
 - **Screen readers** cannot read the interface, although controls have names.
 - **The point curve** cannot be edited with the keyboard. Its four region sliders can.
 - **Macs with Intel chips** are not supported, as the AI tools' engine has no ready-made version for them.

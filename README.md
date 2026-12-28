@@ -18,7 +18,7 @@
 
 PhotoMagic does what you would use Lightroom Classic for: it keeps your photos in order, develops them, and exports them. It is written in Rust, and the graphics chip draws every photo, so sliders follow your hand. There is no account, no subscription and no cloud. Your original files are never changed.
 
-**Status: version 0.9.** It works as an everyday editor on a Mac. It has hardly been tried on Windows and Linux so far, and there are no ready-made downloads yet, so you [build it yourself](#install-it) with one command. [Reports of problems](https://github.com/IlluzionzDev/PhotoMagic/issues) are very welcome.
+**Status: version 0.9.** It works as an everyday editor on a Mac. On Windows and Linux it passes all tests, but has hardly been used so far. There are no ready-made downloads yet, so you [build it yourself](#install-it) with one command. [Reports of problems](https://github.com/IlluzionzDev/PhotoMagic/issues) are very welcome.
 
 ## What it can do
 
@@ -121,7 +121,7 @@ Measured on a MacBook with an M1 chip and 16 GB of memory, with RAW photos of 24
 - **Fujifilm X-Trans sensors,** which most of Fujifilm's X cameras have. The library shows these photos, but they cannot be edited. Its older diagonal Super CCD sensors come out tilted.
 - **Cameras in general:** it is tested most with Canon's CR3 files. Most RAW files with an ordinary Bayer sensor should open, thanks to [rawler](https://github.com/dnglab/dnglab/blob/main/SUPPORTED_CAMERAS.md). If yours looks wrong, please [say so](https://github.com/IlluzionzDev/PhotoMagic/issues).
 - **Macs with Intel chips** are not supported.
-- **Windows without a graphics card,** as in many virtual machines. Windows then draws with software of its own, and a fault in that makes PhotoMagic crash as soon as you heal something.
+- **Windows without a graphics card,** as in many virtual machines. Windows then draws with software of its own. That is slow, and a fault in it makes PhotoMagic crash as soon as you heal something.
 - **Smaller things,** such as flipping a photo, renaming many files at once, or showing RAW and JPEG as one photo. [The list](docs/DESIGN.md#what-could-still-be-better) is in the design notes.
 
 ## For developers
