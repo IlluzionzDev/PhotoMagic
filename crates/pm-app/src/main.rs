@@ -173,7 +173,10 @@ fn main() -> Result<()> {
         // Never touches the real edits.
         start.data = std::env::temp_dir().join(format!("photomagic-test-{}", std::process::id()));
         let result = run(start.clone());
-        std::fs::remove_dir_all(&start.data)?;
+        // Windows keeps files that a thread still has open. What the test found counts more.
+        if let Err(e) = std::fs::remove_dir_all(&start.data) {
+            eprintln!("{} is still there: {e}", start.data.display());
+        }
         return result;
     }
     let data = if start.data.as_os_str().is_empty() {
