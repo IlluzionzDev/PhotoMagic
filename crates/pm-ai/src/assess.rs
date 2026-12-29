@@ -538,7 +538,7 @@ mod tests {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (state >> 24) as u8
         };
-        for (width, height) in [(4000u32, 2600u32), (3100, 4100), (700, 500)] {
+        for (width, height) in [(3700u32, 600u32), (500, 3300), (700, 500)] {
             let smooth = scene(width, height, 3);
             let rgb: Vec<u8> = smooth.rgb.iter().map(|v| v / 2 + noise() / 2).collect();
             let rgba = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]);

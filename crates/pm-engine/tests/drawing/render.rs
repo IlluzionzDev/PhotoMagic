@@ -1,10 +1,10 @@
 //! Renders made-up photos and checks the pixels. Skipped without a GPU.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::{SIZE, Studio, difference, gradient, on_screen, photo_of, pixel, samples, studio};
+use crate::common::{
+    SIZE, Studio, difference, gradient, on_screen, photo_of, pixel, samples, small_photo_of, studio,
+};
 use half::f16;
 use pm_edit::{
     Crop, Find, PointColour, Profile, Settings, Slider, Upright, UprightMode, WhiteBalance,
@@ -90,7 +90,7 @@ fn a_blown_sun_is_no_grey_hole_in_the_sky() {
 }
 
 /// Brought down far enough to see what is left of the brightest parts.
-fn brought_down(studio: &common::Studio, scene: impl Fn(u32, u32) -> [f32; 3]) -> pm_engine::Still {
+fn brought_down(studio: &Studio, scene: impl Fn(u32, u32) -> [f32; 3]) -> pm_engine::Still {
     let settings = Settings { exposure: -2.5, ..Default::default() };
     studio.still(&studio.load(&photo_of(scene, 0)), &settings)
 }
@@ -102,7 +102,7 @@ fn a_bright_colour_keeps_its_colour_where_one_channel_was_full() {
     // A leaf in the sun, with more green than can be counted, in front of a
     // bright wall that would lend it white.
     let leaf = |x: u32, y: u32| (200..400).contains(&x) && (100..300).contains(&y);
-    let still = brought_down(&studio, |x, y| {
+    let still = brought_down(studio, |x, y| {
         if leaf(x, y) { [0.3, 1.0 + x as f32 / 400.0, 0.2] } else { [0.8; 3] }
     });
     for x in [220, 300, 380] {
@@ -116,7 +116,7 @@ fn what_was_measured_under_a_full_channel_is_kept() {
     let Some(studio) = studio() else { return };
     // Red is full all over. Blue has stripes that only it can see.
     let stripes = |x: u32, _| [2.6, 0.5, if (x / 20).is_multiple_of(2) { 0.5 } else { 0.25 }];
-    let still = brought_down(&studio, stripes);
+    let still = brought_down(studio, stripes);
     let blue = |x: u32| pixel(&still.rgb, SIZE.0, x, 200)[2];
     assert!(blue(210) > blue(230) + 12, "{} and {}", blue(210), blue(230));
 }
@@ -127,7 +127,7 @@ fn white_brighter_than_green_can_count_is_white_whatever_is_around_it() {
     for around in [[0.8, 0.8, 0.8], [0.9, 0.2, 0.1], [0.1, 0.3, 0.9]] {
         // Brighter to the right, up to where blue is full too.
         let cloud = |x: u32, y: u32| (150..450).contains(&x) && (100..300).contains(&y);
-        let still = brought_down(&studio, |x, y| {
+        let still = brought_down(studio, |x, y| {
             if cloud(x, y) { [1.1 + (x - 150) as f32 / 600.0; 3] } else { around }
         });
         for x in [170, 250, 330, 430] {
@@ -142,7 +142,7 @@ fn a_rebuilt_colour_gets_brighter_as_the_light_does() {
     let Some(studio) = studio() else { return };
     // A warm sky that grows brighter to the right: green is full from a third
     // of the way, blue never.
-    let still = brought_down(&studio, |x, _| [1.0, 0.8, 0.4].map(|c| c * x as f32 / 300.0));
+    let still = brought_down(studio, |x, _| [1.0, 0.8, 0.4].map(|c| c * x as f32 / 300.0));
     let mut before = [0; 3];
     for x in (30..570).step_by(30) {
         let now = pixel(&still.rgb, SIZE.0, x, 200);
@@ -289,13 +289,13 @@ fn a_view_between_half_and_full_size_shows_all_that_each_pixel_covers() {
         [0.18 + 0.05 * ((x as f32 * 0.37 + y as f32 * 0.21) * std::f32::consts::TAU).sin(); 3]
     };
     let photo = studio.load(&photo_of(stripes, 0));
-    let (full_width, full) = shown_at(&studio, &photo, &settings, 1.0);
+    let (full_width, full) = shown_at(studio, &photo, &settings, 1.0);
     let full_height = full.len() / full_width;
     let mean = full.iter().sum::<f32>() / full.len() as f32;
     // Read once in the middle, the four zooms were off by 0.0046, 0.0091, 0.0107
     // and 0.0270.
     for (zoom, most) in [(0.9, 0.0045), (0.75, 0.0055), (2.0 / 3.0, 0.006), (0.55, 0.004)] {
-        let (width, small) = shown_at(&studio, &photo, &settings, zoom);
+        let (width, small) = shown_at(studio, &photo, &settings, zoom);
         let height = small.len() / width;
         let scale = 1.0 / zoom;
         let (mut off, mut left, mut count) = (0.0f64, 0.0f64, 0.0f64);
@@ -347,7 +347,7 @@ fn tiles_join_without_seams() {
     let Some(studio) = studio() else { return };
     // Large enough for several tiles.
     let mut raw = photo_of(gradient, 0);
-    let (width, height) = (4200u32, 2200u32);
+    let (width, height) = (2200u32, 1200u32);
     let mut flat = photo_of(|_, _| [0.2, 0.1, 0.05], 0);
     let flat = samples(&mut flat);
     *samples(&mut raw) = (0..height)
@@ -371,7 +371,7 @@ fn tiles_join_without_seams() {
 fn the_screen_and_the_export_agree() {
     let Some(studio) = studio() else { return };
     for turns in 0..4 {
-        let photo = studio.load(&photo_of(gradient, turns));
+        let photo = studio.load(&small_photo_of(gradient, turns));
         let size = photo.size(1);
         let settings = Settings {
             white_balance: Some(WhiteBalance { kelvin: 6200.0, tint: 8.0 }),
@@ -398,7 +398,7 @@ fn the_screen_and_the_export_agree() {
         };
         let still = studio.still(&photo, &settings);
         // Shown at exactly the exported size, so pixels correspond one to one.
-        let screen = on_screen(&studio, &mut View::default(), &photo, &settings, 40);
+        let screen = on_screen(studio, &mut View::default(), &photo, &settings, 40);
         let mut worst = 0;
         for (a, b) in screen.iter().zip(still.rgb.as_chunks::<3>().0) {
             worst = (0..3).map(|i| (a[i] - i32::from(b[i])).abs()).max().unwrap().max(worst);
@@ -456,9 +456,9 @@ fn busy(x: u32, y: u32) -> [f32; 3] {
     [0.0, 2.1, 4.2].map(|shift| level * edge * speck * (1.0 + 0.7 * (hue + shift).cos()))
 }
 
-/// The same photo, with everything on the left near and on the right far away.
-fn busy_with_distances(studio: &Studio) -> Photo {
-    let mut photo = studio.load(&photo_of(busy, 0));
+/// A photo with everything on the left near and on the right far away.
+fn with_distances(studio: &Studio, raw: &RawPhoto) -> Photo {
+    let mut photo = studio.load(raw);
     let texels = (0..60 * 40).map(|i| [0.0, 0.0, 0.0, (i % 60) as f32 / 59.0].map(f16::from_f32));
     let map = Map { width: 60, height: 40, texels: texels.collect(), focus: 0.0 };
     studio.stills.develop.set_maps(&mut photo, vec![(Find::Depth, Arc::new(map))]).unwrap();
@@ -468,7 +468,7 @@ fn busy_with_distances(studio: &Studio) -> Photo {
 #[test]
 fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
     let Some(studio) = studio() else { return };
-    let photo = busy_with_distances(&studio);
+    let photo = with_distances(studio, &photo_of(busy, 0));
     // Some sliders only matter once another one is up.
     let ready = Settings {
         profile: Some(Profile { name: "Vivid".into(), amount: 100.0 }),
@@ -516,6 +516,9 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
             slider.set(&mut settings, end, None);
             let moved = studio.still(&photo, &settings);
             most = most.max(difference(&moved, before));
+            if most > 0.0015 {
+                break;
+            }
         }
         assert!(most > 0.0015, "{slider:?} from {start} does nothing: {most}");
     }
@@ -525,7 +528,7 @@ fn every_slider_changes_the_picture_and_resetting_it_restores_it() {
 #[test]
 fn nothing_stale_is_shown_when_settings_change() {
     let Some(studio) = studio() else { return };
-    let photo = busy_with_distances(&studio);
+    let photo = with_distances(studio, &small_photo_of(busy, 0));
     let mut view = View::default();
     // Each step changes something in a different stage, forwards and back.
     let steps: Vec<Settings> = vec![
@@ -551,8 +554,8 @@ fn nothing_stale_is_shown_when_settings_change() {
         Settings::default(),
     ];
     for (i, settings) in steps.iter().enumerate() {
-        let kept = on_screen(&studio, &mut view, &photo, settings, 0);
-        let fresh = on_screen(&studio, &mut View::default(), &photo, settings, 0);
+        let kept = on_screen(studio, &mut view, &photo, settings, 0);
+        let fresh = on_screen(studio, &mut View::default(), &photo, settings, 0);
         assert!(kept == fresh, "step {i} shows something old");
     }
 }
@@ -597,7 +600,7 @@ fn clean_samples_take_the_place_of_noisy_ones_by_their_amount() {
     let settings = Settings::untouched();
     // Without full resolution, the half-size image is what the screen shows.
     let at_half_size =
-        |photo: &Photo| on_screen(&studio, &mut View::default(), &photo.share(), &settings, 0);
+        |photo: &Photo| on_screen(studio, &mut View::default(), &photo.share(), &settings, 0);
     let with = |amount: f32| {
         let mut photo = develop.denoised(&photo, &samples, amount, false);
         let fitted = at_half_size(&photo);
@@ -709,23 +712,17 @@ fn profiles_apply_by_their_amount_and_missing_ones_do_nothing() {
 /// went in. Greys that fall between its entries must not pick up any of that.
 #[test]
 fn a_table_whose_greys_are_grey_leaves_no_tint_between_its_entries() {
-    let Some(gpu) = common::gpu() else { return };
-    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("greys between entries");
-    let _ = std::fs::remove_dir_all(&folder);
-    let library = pm_profile::ProfileLibrary::open(&folder);
+    let Some(studio) = studio() else { return };
     let lut = pm_profile::Lut::from_fn(9, |[r, g, b]| {
         let off = (r - g).abs() + (g - b).abs() + (b - r).abs();
         if off < 1e-6 { [r; 3] } else { [r + 0.25, g, b - 0.15] }
     });
-    let name = library.add_lut("Tinted beside grey", &lut).unwrap();
-    let develop = pm_engine::Develop::new(&gpu, Arc::new(library));
-    let stills = pm_engine::StillRenderer::new(&gpu, Arc::new(develop));
+    let name = studio.profiles.add_lut("Tinted beside grey", &lut).unwrap();
     // From black to white, left to right.
-    let photo =
-        common::load(&stills, &photo_of(|x, _| [0.6 * (x as f32 / SIZE.0 as f32).powi(2); 3], 0));
+    let photo = studio.load(&photo_of(|x, _| [0.6 * (x as f32 / SIZE.0 as f32).powi(2); 3], 0));
     let profile = Some(Profile { name, amount: 100.0 });
     let settings = Settings { profile, ..Default::default() };
-    let still = stills.render(&photo, &settings, pm_engine::DisplaySpace::Srgb).unwrap();
+    let still = studio.still(&photo, &settings);
     let mut seen = std::collections::BTreeSet::new();
     for x in (4..SIZE.0 - 4).step_by(3) {
         let [r, g, b] = pixel(&still.rgb, SIZE.0, x, SIZE.1 / 2);

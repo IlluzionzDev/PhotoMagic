@@ -371,8 +371,7 @@ mod tests {
 
     #[test]
     fn private_details_stay_out() {
-        let holds =
-            |bytes: &[u8], text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        let holds = |bytes: &[u8], text: &str| String::from_utf8_lossy(bytes).contains(text);
         for format in [Format::Jpeg, Format::Tiff, Format::JpegXl, Format::Avif] {
             let make = |details, without_place, without_people| {
                 file(&ExportOptions {

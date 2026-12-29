@@ -234,11 +234,16 @@ impl Gpu {
     }
 
     /// For tests, which are skipped on a computer that cannot draw. So that nobody takes
-    /// that for a success, `PHOTOMAGIC_DRAWS` in the environment says that it must.
+    /// that for a success, `PHOTOMAGIC_DRAWS=1` in the environment says that it must. With
+    /// `PHOTOMAGIC_DRAWS=0`, they are left to another computer.
     #[doc(hidden)]
     pub fn for_tests() -> Option<Self> {
+        let asked = std::env::var("PHOTOMAGIC_DRAWS").ok();
+        if asked.as_deref() == Some("0") {
+            return None;
+        }
         let mut about = wgpu::InstanceDescriptor::new_without_display_handle();
-        // Every test opens a device of its own. The part of Linux that finds the graphics
+        // Tests may open several devices at once. The part of Linux that finds the graphics
         // drivers (Vulkan-Loader 1.4.341) crashes when one of them gives something a name
         // for debuggers while another opens or closes its device. The app has only one.
         if cfg!(target_os = "linux") {
@@ -246,7 +251,7 @@ impl Gpu {
         }
         match Self::new(wgpu::Instance::new(about), None) {
             Ok(gpu) => Some(gpu),
-            Err(e) if std::env::var_os("PHOTOMAGIC_DRAWS").is_some() => panic!("{e:#}"),
+            Err(e) if asked.is_some() => panic!("{e:#}"),
             Err(_) => {
                 eprintln!("skipped: nothing here can draw");
                 None
@@ -600,6 +605,7 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use pm_profile::ProfileLibrary;
+    use rayon::prelude::*;
 
     use super::*;
     use crate::{Develop, DisplaySpace, HistogramReader, Presenter, StillRenderer, ThumbnailGrid};
@@ -636,9 +642,7 @@ mod tests {
         let steps: Vec<Step> = gpu.steps.0.steps().iter_mut().flat_map(|s| s.drain(..)).collect();
         assert!(steps.len() > 30, "{}", steps.len());
         let start = Instant::now();
-        for step in &steps {
-            let _ = std::ops::Deref::deref(step);
-        }
+        steps.par_iter().for_each(|step| _ = std::ops::Deref::deref(step));
         println!("{} steps in {} ms", steps.len(), start.elapsed().as_millis());
         let problems = problems.lock().unwrap();
         assert!(

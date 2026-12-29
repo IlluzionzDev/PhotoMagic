@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use pm_edit::{History, HistoryRecord};
@@ -18,6 +19,8 @@ use crate::library::{
 
 /// The layout below. Raise it, and add a step to `upgrade`, whenever it changes.
 const LAYOUT: i64 = 4;
+/// How long to wait for another program that holds on to the catalog. A test does just that.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 5000 });
 
 const TABLES: &str = "
 CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL) STRICT;
@@ -107,7 +110,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     // a power cut. Reading and writing do not hold each other up.
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.pragma_update(None, "synchronous", "FULL")?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.busy_timeout(PATIENCE)?;
     let layout: i64 = connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match layout {
         LAYOUT => {}
@@ -128,7 +131,7 @@ pub fn tidy_on_close(connection: &Connection, on: bool) -> Result<()> {
 pub fn open_reader(path: &Path) -> Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags).context("cannot read the catalog")?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.busy_timeout(PATIENCE)?;
     Ok(connection)
 }
 

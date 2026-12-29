@@ -1,7 +1,7 @@
 //! Made-up photos, and ways to look at what they turn into.
-#![allow(dead_code)]
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use half::f16;
 use pm_edit::{Placement, Settings};
@@ -10,18 +10,30 @@ use pm_profile::ProfileLibrary;
 use pm_raw::{Mosaic, Pixels, RawPhoto};
 
 pub const SIZE: (u32, u32) = (600, 400);
+/// Half of it.
+pub const SMALL: (u32, u32) = (300, 200);
 /// As-shot gains, so a grey object records these values divided by them.
 pub const GAINS: [f32; 3] = [2.0, 1.0, 1.5];
 
-pub fn gpu() -> Option<Gpu> {
-    Gpu::for_tests()
-}
-
 /// A photo whose balanced linear RGB at each pixel is given by `scene`.
 pub fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> RawPhoto {
+    sized(SIZE, scene, quarter_turns)
+}
+
+/// The same scene at half the size, with a quarter of the work, for tests that do not
+/// depend on single pixels. Without a graphics card, drawing takes nearly all their time.
+pub fn small_photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> RawPhoto {
+    sized(SMALL, |x, y| scene(x * 2, y * 2), quarter_turns)
+}
+
+fn sized(
+    (width, height): (u32, u32),
+    scene: impl Fn(u32, u32) -> [f32; 3],
+    quarter_turns: u32,
+) -> RawPhoto {
     let cfa = [0, 1, 1, 2];
-    let samples = (0..SIZE.1)
-        .flat_map(|y| (0..SIZE.0).map(move |x| (x, y)))
+    let samples = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
         .map(|(x, y)| {
             let c = cfa[((y & 1) * 2 + (x & 1)) as usize] as usize;
             let level = (scene(x, y)[c] / GAINS[c]).clamp(0.0, 1.0);
@@ -29,8 +41,8 @@ pub fn photo_of(scene: impl Fn(u32, u32) -> [f32; 3], quarter_turns: u32) -> Raw
         })
         .collect();
     RawPhoto {
-        width: SIZE.0,
-        height: SIZE.1,
+        width,
+        height,
         pixels: Pixels::Mosaic(Mosaic {
             samples,
             cfa,
@@ -67,29 +79,37 @@ pub fn gradient(x: u32, y: u32) -> [f32; 3] {
 pub struct Studio {
     pub gpu: Gpu,
     pub stills: StillRenderer,
+    pub profiles: Arc<ProfileLibrary>,
 }
 
-/// `None` without a GPU.
-pub fn studio() -> Option<Studio> {
-    let gpu = gpu()?;
-    let develop = Develop::new(&gpu, Arc::new(ProfileLibrary::builtin()));
-    Some(Studio { stills: StillRenderer::new(&gpu, Arc::new(develop)), gpu })
+/// The one that every test draws with, like everything in the app does. `None` without
+/// a GPU.
+pub fn studio() -> Option<&'static Studio> {
+    static STUDIO: OnceLock<Option<Studio>> = OnceLock::new();
+    STUDIO.get_or_init(another_studio).as_ref()
+}
+
+/// One of its own, for a test that changes how it works. Slow, as all its steps are
+/// built again.
+pub fn another_studio() -> Option<Studio> {
+    let gpu = Gpu::for_tests()?;
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profiles");
+    let _ = std::fs::remove_dir_all(&folder);
+    let profiles = Arc::new(ProfileLibrary::open(&folder));
+    let develop = Develop::new(&gpu, profiles.clone());
+    Some(Studio { stills: StillRenderer::new(&gpu, Arc::new(develop)), gpu, profiles })
 }
 
 impl Studio {
     pub fn load(&self, raw: &RawPhoto) -> Photo {
-        load(&self.stills, raw)
+        let mut photo = self.stills.develop.load(raw);
+        self.stills.develop.add_detail(&mut photo, None);
+        photo
     }
 
     pub fn still(&self, photo: &Photo, settings: &Settings) -> Still {
         self.stills.render(photo, settings, DisplaySpace::Srgb).unwrap()
     }
-}
-
-pub fn load(renderer: &StillRenderer, raw: &RawPhoto) -> Photo {
-    let mut photo = renderer.develop.load(raw);
-    renderer.develop.add_detail(&mut photo, None);
-    photo
 }
 
 pub fn pixel(rgb: &[u8], width: u32, x: u32, y: u32) -> [i32; 3] {

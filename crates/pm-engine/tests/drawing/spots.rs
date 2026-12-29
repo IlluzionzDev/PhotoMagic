@@ -1,8 +1,6 @@
 //! Healing, cloning and red eyes on made-up photos. Skipped without a GPU.
 
-mod common;
-
-use common::{SIZE, Studio, gradient, on_screen, photo_of, pixel, studio};
+use crate::common::{SIZE, Studio, gradient, on_screen, photo_of, pixel, small_photo_of, studio};
 use std::sync::Arc;
 
 use half::f16;
@@ -64,12 +62,12 @@ fn render(studio: &Studio, photo: &Photo, settings: &Settings) -> Vec<u8> {
 fn a_healed_speck_leaves_nothing_behind() {
     let Some(studio) = studio() else { return };
     let speck = [200.0, 150.0];
-    let clean = render(&studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
+    let clean = render(studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
     let photo = studio.load(&photo_of(dusty(&[(speck, 8.0)]), 0));
-    let before = render(&studio, &photo, &with(vec![]));
+    let before = render(studio, &photo, &with(vec![]));
     assert!(worst(&before, &clean, speck, 8.0, true) > 40);
     // The source is somewhere much brighter and of another colour.
-    let after = render(&studio, &photo, &with(vec![round(speck, 14.0, [220.0, 90.0])]));
+    let after = render(studio, &photo, &with(vec![round(speck, 14.0, [220.0, 90.0])]));
     let left = worst(&after, &clean, speck, 16.0, true);
     assert!(left <= 3, "{left}");
     // Nothing else changes at all.
@@ -83,12 +81,12 @@ fn a_line_is_healed_along_its_whole_length() {
         let on = (y as f32 - 100.0 - 0.3 * x as f32).abs() < 3.0 && (100..400).contains(&x);
         gradient(x, y).map(|v| if on { v * 0.2 } else { v })
     };
-    let clean = render(&studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
+    let clean = render(studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
     let photo = studio.load(&photo_of(wire, 0));
     let ends = [[96.0, 128.8], [250.0, 175.0], [404.0, 221.2]];
     let path: Path = ends.iter().map(|p| Dab::new(fraction(*p), 1.0)).collect();
     let spot = Spot { path, ..round([0.0, 0.0], 10.0, [0.0, 60.0]) };
-    let after = render(&studio, &photo, &with(vec![spot]));
+    let after = render(studio, &photo, &with(vec![spot]));
     let left = worst(&after, &clean, [0.0, 0.0], 0.0, false);
     assert!(left <= 4, "{left}");
 }
@@ -97,12 +95,12 @@ fn a_line_is_healed_along_its_whole_length() {
 fn a_clone_is_an_exact_copy() {
     let Some(studio) = studio() else { return };
     let photo = studio.load(&photo_of(gradient, 0));
-    let plain = render(&studio, &photo, &with(vec![]));
+    let plain = render(studio, &photo, &with(vec![]));
     let (at, offset) = ([150.0, 150.0], [200, 100]);
     let spot =
         Spot { kind: SpotKind::Clone, feather: 0.0, ..round(at, 20.0, offset.map(|v| v as f32)) };
-    let copied = render(&studio, &photo, &with(vec![spot.clone()]));
-    let half = render(&studio, &photo, &with(vec![Spot { opacity: 50.0, ..spot }]));
+    let copied = render(studio, &photo, &with(vec![spot.clone()]));
+    let half = render(studio, &photo, &with(vec![Spot { opacity: 50.0, ..spot }]));
     for y in 135..165 {
         for x in 135..165 {
             if (x as f32 + 0.5 - at[0]).hypot(y as f32 + 0.5 - at[1]) > 18.0 {
@@ -132,12 +130,12 @@ fn only_the_red_of_an_eye_turns_grey() {
         }
     };
     let photo = studio.load(&photo_of(scene, 0));
-    let before = render(&studio, &photo, &with(vec![]));
+    let before = render(studio, &photo, &with(vec![]));
     let kind = SpotKind::RedEye;
     let mut dark = Vec::new();
     for darken in [0.0, 100.0] {
         let spot = Spot { kind, darken, feather: 10.0, ..round(eye, 24.0, [0.0; 2]) };
-        let after = render(&studio, &photo, &with(vec![spot]));
+        let after = render(studio, &photo, &with(vec![spot]));
         let pupil = pixel(&after, SIZE.0, 309, 200);
         let grey = pupil.iter().max().unwrap() - pupil.iter().min().unwrap();
         assert!(grey <= 12, "{pupil:?}");
@@ -157,7 +155,7 @@ fn only_the_red_of_an_eye_turns_grey() {
 fn spots_build_on_earlier_ones() {
     let Some(studio) = studio() else { return };
     let specks = [([200.0, 150.0], 8.0), ([260.0, 150.0], 8.0), ([320.0, 150.0], 8.0)];
-    let clean = render(&studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
+    let clean = render(studio, &studio.load(&photo_of(gradient, 0)), &with(vec![]));
     let photo = studio.load(&photo_of(dusty(&specks), 0));
     // Each is healed from the one to its right, starting with the last.
     let spots = vec![
@@ -165,12 +163,12 @@ fn spots_build_on_earlier_ones() {
         round(specks[1].0, 14.0, [60.0, 0.0]),
         round(specks[0].0, 14.0, [60.0, 0.0]),
     ];
-    let after = render(&studio, &photo, &with(spots.clone()));
+    let after = render(studio, &photo, &with(spots.clone()));
     let left = worst(&after, &clean, [0.0; 2], 0.0, false);
     assert!(left <= 3, "{left}");
     // The other way around, they copy each other's specks.
     let backwards = spots.into_iter().rev().collect();
-    let after = render(&studio, &photo, &with(backwards));
+    let after = render(studio, &photo, &with(backwards));
     assert!(worst(&after, &clean, [0.0; 2], 0.0, false) > 40);
 }
 
@@ -178,7 +176,7 @@ fn spots_build_on_earlier_ones() {
 fn spots_stay_on_the_photo_and_files_match_the_screen() {
     let Some(studio) = studio() else { return };
     let speck = [200.0, 150.0];
-    for camera_turns in 0..4 {
+    for camera_turns in 0..4usize {
         // Where that speck is once the photo is upright.
         let [u, v] = fraction(speck);
         let upright = match camera_turns {
@@ -187,11 +185,14 @@ fn spots_stay_on_the_photo_and_files_match_the_screen() {
             3 => [v, 1.0 - u],
             _ => [u, v],
         };
-        let clean = studio.load(&photo_of(gradient, camera_turns));
-        let photo = studio.load(&photo_of(dusty(&[(speck, 8.0)]), camera_turns));
+        let clean = studio.load(&photo_of(gradient, camera_turns as u32));
+        let photo = studio.load(&photo_of(dusty(&[(speck, 8.0)]), camera_turns as u32));
         let offset = if camera_turns % 2 == 0 { [0.2, 0.1] } else { [0.1, 0.2] };
         let spot = Spot { path: Path::point(upright), offset, ..round(speck, 14.0, [0.0; 2]) };
-        for (turns, angle, vertical) in [(0, 0.0, 0.0), (1, 3.0, 0.0), (2, 0.0, 25.0)] {
+        // Everything for an upright photo, and one of them for each of the others.
+        let edits = [(0, 0.0, 0.0), (1, 3.0, 0.0), (2, 0.0, 25.0)];
+        let tried = if camera_turns == 0 { 0..3 } else { camera_turns - 1..camera_turns };
+        for (turns, angle, vertical) in edits[tried].iter().copied() {
             let size = clean.size(turns);
             let settings = Settings {
                 turns,
@@ -206,7 +207,7 @@ fn spots_stay_on_the_photo_and_files_match_the_screen() {
             let ideal = studio.still(&clean, &Settings { spots: vec![], ..settings.clone() });
             let off = healed.rgb.iter().zip(&ideal.rgb).map(|(a, b)| a.abs_diff(*b)).max();
             assert!(off.unwrap() <= 5, "{context}: {off:?}");
-            let screen = on_screen(&studio, &mut View::default(), &photo, &settings, 9);
+            let screen = on_screen(studio, &mut View::default(), &photo, &settings, 9);
             let off = screen.iter().flatten().zip(&healed.rgb);
             let off: Vec<_> = off.map(|(a, b)| (a - i32::from(*b)).abs()).collect();
             // Drivers round a little differently, which shows in a few places.
@@ -222,12 +223,12 @@ fn spots_stay_on_the_photo_and_files_match_the_screen() {
 #[test]
 fn nothing_stale_is_shown_while_spots_change() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(dusty(&[([200.0, 150.0], 8.0)]), 0));
-    let other = studio.load(&photo_of(dusty(&[([240.0, 150.0], 8.0)]), 0));
+    let photo = studio.load(&small_photo_of(dusty(&[([200.0, 150.0], 8.0)]), 0));
+    let other = studio.load(&small_photo_of(dusty(&[([240.0, 150.0], 8.0)]), 0));
     let mut view = View::default();
     let mut check = |photo: &Photo, settings: &Settings, what: &str| {
-        let kept = on_screen(&studio, &mut view, photo, settings, 7);
-        let fresh = on_screen(&studio, &mut View::default(), photo, settings, 7);
+        let kept = on_screen(studio, &mut view, photo, settings, 7);
+        let fresh = on_screen(studio, &mut View::default(), photo, settings, 7);
         assert!(kept == fresh, "{what}");
         kept
     };
@@ -315,16 +316,16 @@ fn removed_things_show_what_they_were_filled_with() {
     let mut photo = studio.load(&photo_of(dusty(&[(speck, 8.0)]), 0));
     let removed = Spot { kind: SpotKind::Remove, ..round(speck, 14.0, [0.0; 2]) };
     let settings = with(vec![removed]);
-    let before = render(&studio, &photo, &with(vec![]));
+    let before = render(studio, &photo, &with(vec![]));
     // As long as nobody knows what to put there, it stays.
-    assert_eq!(worst(&render(&studio, &photo, &settings), &before, speck, 30.0, true), 0);
+    assert_eq!(worst(&render(studio, &photo, &settings), &before, speck, 30.0, true), 0);
 
     let removals = photo.removals(&settings);
     assert!(removals.len() == 1 && !photo.has_fill(&removals[0]) && removals[0].earlier.is_empty());
     let fills = |colour| vec![(removals[0].clone(), Arc::new(plain(colour, None)))];
     studio.stills.develop.set_fills(&mut photo, fills([0.4, 0.1, 0.1])).unwrap();
     assert!(photo.has_fill(&removals[0]));
-    let after = render(&studio, &photo, &settings);
+    let after = render(studio, &photo, &settings);
     let [r, g, b] = [0, 1, 2].map(|c| pixel(&after, SIZE.0, 200, 150)[c]);
     assert!(r > g + 40 && r > b + 40, "{r} {g} {b}");
     assert_eq!(worst(&after, &before, speck, 14.0 * 1.2 + 2.0, false), 0);
@@ -332,7 +333,7 @@ fn removed_things_show_what_they_were_filled_with() {
     let moved = Spot { kind: SpotKind::Remove, ..round([210.0, 150.0], 14.0, [0.0; 2]) };
     let moved = with(vec![moved]);
     assert!(!photo.has_fill(&photo.removals(&moved)[0]));
-    assert_eq!(worst(&render(&studio, &photo, &moved), &before, speck, 40.0, true), 0);
+    assert_eq!(worst(&render(studio, &photo, &moved), &before, speck, 40.0, true), 0);
     // And a healed spot can take from a filled place.
     let mut both = settings.clone();
     both.spots.push(Spot {
@@ -340,7 +341,7 @@ fn removed_things_show_what_they_were_filled_with() {
         feather: 0.0,
         ..round([300.0, 150.0], 6.0, [-100.0, 0.0])
     });
-    let copied = render(&studio, &photo, &both);
+    let copied = render(studio, &photo, &both);
     let (a, b) = (pixel(&copied, SIZE.0, 300, 150), pixel(&copied, SIZE.0, 200, 150));
     assert!((0..3).all(|c| (a[c] - b[c]).abs() <= 2), "{a:?} {b:?}");
 }

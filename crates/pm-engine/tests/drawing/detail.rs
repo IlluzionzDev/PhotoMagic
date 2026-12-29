@@ -1,8 +1,6 @@
 //! Filling in the sensor's mosaic at full size.
 
-mod common;
-
-use common::{GAINS, SIZE, photo_of, samples, studio};
+use crate::common::{GAINS, SIZE, photo_of, samples, studio};
 use pm_raw::Pixels;
 
 /// Fine detail in every colour, with hard edges.

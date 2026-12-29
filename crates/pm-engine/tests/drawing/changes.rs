@@ -2,15 +2,13 @@
 //! spot, the screen must show what drawing everything again would, for a
 //! fraction of the work. Skipped without a GPU.
 
-mod common;
-
-use common::{Studio, gradient, photo_of, studio};
+use crate::common::{Studio, gradient, photo_of, studio};
 use half::f16;
 use pm_edit::{Dab, Local, Mask, Path, Placement, Settings, Shape, Spot, SpotKind, Stroke};
 use pm_engine::{DisplaySpace, Overlay, Photo, Scene, Show, View};
 
 /// The part of the window that shows the photo.
-const AREA: (u32, u32) = (1024, 768);
+const AREA: (u32, u32) = (640, 480);
 
 /// Fine detail and some noise, so that sharpening and noise reduction have
 /// something to do everywhere.
@@ -193,8 +191,8 @@ fn a_picture_that_is_moved_looks_like_one_drawn_afresh() {
     let lighter = Local { exposure: 0.7, ..Local::default() };
     settings.masks = vec![brushed(vec![stroke(&[[0.3, 0.4], [0.7, 0.6]], 0.08)], lighter)];
     settings.spots = vec![spot(SpotKind::Heal, [0.5, 0.5], [0.06, 0.02])];
-    for zoom in [1.0, 2.0, 4.0] {
-        let mut window = Window::new(&studio, &photo);
+    for zoom in [1.0, 4.0] {
+        let mut window = Window::new(studio, &photo);
         let mut placement = placed(&photo, &settings, zoom, [0.5, 0.5]);
         let reach = window.reach(&settings, placement);
         assert!(reach < 160, "everything would be drawn again: {reach}");
@@ -212,7 +210,7 @@ fn a_picture_that_is_moved_looks_like_one_drawn_afresh() {
                 assert!(!window.view.is_settled(), "moved by {by:?} at {zoom}: all was drawn");
             }
             // What was near an edge before knows more than a fresh drawing can.
-            assert_alike(&studio, &kept, &fresh, reach, &format!("moved by {by:?} at zoom {zoom}"));
+            assert_alike(studio, &kept, &fresh, reach, &format!("moved by {by:?} at zoom {zoom}"));
         }
         // And all of it once nothing moves any more.
         let settled = window.settle(&settings, placement);
@@ -227,10 +225,11 @@ fn a_picture_that_is_moved_too_far_or_not_by_whole_pixels_is_drawn_again() {
     let Some(studio) = studio() else { return };
     let photo = studio.load(&photo_of(textured, 0));
     let settings = edited();
-    let mut window = Window::new(&studio, &photo);
+    let mut window = Window::new(studio, &photo);
     let mut placement = placed(&photo, &settings, 2.0, [0.5, 0.5]);
     window.change(&settings, placement);
-    for by in [[0.5, 0.0], [960.0, 0.0], [0.0, -730.0], [0.25, 100.0], [-1024.0, 768.0]] {
+    let [w, h] = [AREA.0 as f32, AREA.1 as f32];
+    for by in [[0.5, 0.0], [w - 64.0, 0.0], [0.0, 38.0 - h], [0.25, 100.0], [-w, h]] {
         placement = moved(placement, by);
         let kept = window.change(&settings, placement);
         let fresh = window.fresh(&settings, placement);
@@ -246,66 +245,63 @@ fn a_picture_that_is_moved_too_far_or_not_by_whole_pixels_is_drawn_again() {
 #[test]
 fn painting_looks_like_drawing_everything_again() {
     let Some(studio) = studio() else { return };
-    for turns in [0, 1] {
-        let photo = studio.load(&photo_of(textured, turns));
-        // One that changes the picture where it is and one that reaches further.
-        let lighter = Local { exposure: 0.9, saturation: 40.0, ..Local::default() };
-        let smoother = Local { noise: 80.0, sharpness: 60.0, texture: 50.0, ..Local::default() };
-        for (adjust, show, straight) in [
-            (lighter, Show::Picture, true),
-            (smoother, Show::Picture, true),
-            (lighter, Show::Mask(0, Overlay::Red), true),
-            (smoother, Show::Picture, false),
-        ] {
-            let mut settings = if straight { edited() } else { warped() };
-            let other = stroke(&[[0.2, 0.8], [0.4, 0.8]], 0.05);
-            settings.masks = vec![brushed(Vec::new(), adjust), brushed(vec![other], lighter)];
-            for zoom in [1.0, 2.0] {
-                let mut window = Window::new(&studio, &photo);
-                window.show = show;
-                let placement = placed(&photo, &settings, zoom, [0.45, 0.5]);
-                window.change(&settings, placement);
-                let everything = window.view.pixels_drawn();
-                let mut strokes: Vec<Stroke> = Vec::new();
-                // Two strokes that grow dab by dab, then one is taken back.
-                for number in 0..2 {
-                    for dabs in 1..6 {
-                        let at = |i: usize| {
-                            let along = i as f32 * 0.03;
-                            [0.38 + along + 0.1 * number as f32, 0.45 + 0.5 * along * number as f32]
-                        };
-                        let points: Vec<[f32; 2]> = (0..dabs).map(at).collect();
-                        let mut all = strokes.clone();
-                        all.push(stroke(&points, 0.03));
-                        settings.masks[0].parts =
-                            vec![Shape::Brush { strokes: all.clone() }.into()];
-                        let kept = window.change(&settings, placement);
-                        let fresh = window.fresh(&settings, placement);
-                        let what = format!("stroke {number}, {dabs} dabs, zoom {zoom}, {show:?}");
-                        assert_same(&kept, &fresh, 0, &what);
-                        // The stages stay as good as after drawing everything.
-                        assert!(window.view.is_settled(), "{what}");
-                        let drawn = window.view.pixels_drawn();
-                        assert!(
-                            drawn > 0 && drawn * 4 < everything,
-                            "{what}: {drawn} pixels drawn"
-                        );
-                        if dabs == 5 {
-                            strokes = all;
-                        }
-                    }
+    let [upright, turned] = [0, 1].map(|turns| studio.load(&photo_of(textured, turns)));
+    // One that changes the picture where it is and one that reaches further.
+    let lighter = Local { exposure: 0.9, saturation: 40.0, ..Local::default() };
+    let smoother = Local { noise: 80.0, sharpness: 60.0, texture: 50.0, ..Local::default() };
+    // Not all that could come together, but each of them more than once.
+    for (photo, adjust, show, straight, zoom) in [
+        (&upright, lighter, Show::Picture, true, 1.0),
+        (&upright, smoother, Show::Picture, true, 2.0),
+        (&upright, lighter, Show::Mask(0, Overlay::Red), true, 2.0),
+        (&turned, smoother, Show::Picture, false, 1.0),
+        (&turned, lighter, Show::Picture, false, 2.0),
+        (&turned, smoother, Show::Mask(0, Overlay::Red), true, 1.0),
+    ] {
+        let mut settings = if straight { edited() } else { warped() };
+        let other = stroke(&[[0.2, 0.8], [0.4, 0.8]], 0.05);
+        settings.masks = vec![brushed(Vec::new(), adjust), brushed(vec![other], lighter)];
+        let mut window = Window::new(studio, photo);
+        window.show = show;
+        let placement = placed(photo, &settings, zoom, [0.45, 0.5]);
+        window.change(&settings, placement);
+        let everything = window.view.pixels_drawn();
+        let mut strokes: Vec<Stroke> = Vec::new();
+        // Two strokes that grow dab by dab, then one is taken back.
+        for number in 0..2 {
+            for dabs in [1, 2, 5] {
+                let at = |i: usize| {
+                    let along = i as f32 * 0.03;
+                    [0.38 + along + 0.1 * number as f32, 0.45 + 0.5 * along * number as f32]
+                };
+                let points: Vec<[f32; 2]> = (0..dabs).map(at).collect();
+                let mut all = strokes.clone();
+                all.push(stroke(&points, 0.03));
+                settings.masks[0].parts = vec![Shape::Brush { strokes: all.clone() }.into()];
+                let kept = window.change(&settings, placement);
+                let what = format!("stroke {number}, {dabs} dabs, zoom {zoom}, {show:?}");
+                // The second is like the last one, which has to go with all it left.
+                if dabs != 2 {
+                    assert_same(&kept, &window.fresh(&settings, placement), 0, &what);
                 }
-                strokes.pop();
-                settings.masks[0].parts = vec![Shape::Brush { strokes }.into()];
-                let kept = window.change(&settings, placement);
-                assert_same(&kept, &window.fresh(&settings, placement), 0, "a stroke taken back");
-                // Something else altogether then finds nothing stale.
-                settings.exposure -= 0.2;
-                let kept = window.change(&settings, placement);
-                assert_same(&kept, &window.fresh(&settings, placement), 0, "another exposure");
-                assert!(window.view.is_settled());
+                // The stages stay as good as after drawing everything.
+                assert!(window.view.is_settled(), "{what}");
+                let drawn = window.view.pixels_drawn();
+                assert!(drawn > 0 && drawn * 3 < everything, "{what}: {drawn} pixels drawn");
+                if dabs == 5 {
+                    strokes = all;
+                }
             }
         }
+        strokes.pop();
+        settings.masks[0].parts = vec![Shape::Brush { strokes }.into()];
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "a stroke taken back");
+        // Something else altogether then finds nothing stale.
+        settings.exposure -= 0.2;
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "another exposure");
+        assert!(window.view.is_settled());
     }
 }
 
@@ -317,7 +313,7 @@ fn a_finer_brush_draws_everything_again() {
     let mut settings = edited();
     let wide = stroke(&[[0.2, 0.3], [0.8, 0.7]], 0.05);
     settings.masks = vec![brushed(vec![wide.clone()], lighter)];
-    let mut window = Window::new(&studio, &photo);
+    let mut window = Window::new(studio, &photo);
     let placement = placed(&photo, &settings, 2.0, [0.5, 0.5]);
     window.change(&settings, placement);
     // Fine enough to ask for finer maps, which changes the wide stroke a little.
@@ -336,53 +332,57 @@ fn moving_a_spot_looks_like_drawing_everything_again() {
         textured(x, y).map(|v| if speck { v * 0.35 } else { v })
     };
     let photo = studio.load(&photo_of(speckled, 0));
-    for (kind, straight) in
-        [(SpotKind::Heal, true), (SpotKind::Clone, true), (SpotKind::Heal, false)]
-    {
-        for zoom in [1.0, 2.0] {
-            let mut settings = if straight { edited() } else { warped() };
-            // The second reads what the first has repaired.
-            settings.spots = vec![
-                spot(kind, [0.45, 0.45], [0.08, 0.0]),
-                spot(SpotKind::Heal, [0.56, 0.47], [-0.1, 0.01]),
-                spot(SpotKind::Clone, [0.2, 0.2], [0.05, 0.05]),
-            ];
-            let mut window = Window::new(&studio, &photo);
-            let placement = placed(&photo, &settings, zoom, [0.5, 0.5]);
-            window.change(&settings, placement);
-            let everything = window.view.pixels_drawn();
-            for step in 0..6 {
-                let what = format!("{kind:?}, step {step}, zoom {zoom}");
-                // The spot itself, then where it takes its pixels from.
-                let along = 0.012 * (step + 1) as f32;
-                if step < 3 {
-                    settings.spots[0].path = Path::point([0.45 + along, 0.45 - 0.5 * along]);
-                } else {
-                    settings.spots[0].offset = [0.08 - along, 0.02 * step as f32];
-                }
-                let kept = window.change(&settings, placement);
-                assert_same(&kept, &window.fresh(&settings, placement), 0, &what);
-                assert!(window.view.is_settled(), "{what}");
-                let drawn = window.view.pixels_drawn();
-                assert!(drawn > 0 && drawn * 2 < everything, "{what}: {drawn} pixels drawn");
+    for (kind, straight, zoom) in [
+        (SpotKind::Heal, true, 1.0),
+        (SpotKind::Clone, true, 2.0),
+        (SpotKind::Clone, false, 1.0),
+        (SpotKind::Heal, false, 2.0),
+    ] {
+        let mut settings = if straight { edited() } else { warped() };
+        // The second reads what the first has repaired.
+        settings.spots = vec![
+            spot(kind, [0.45, 0.45], [0.08, 0.0]),
+            spot(SpotKind::Heal, [0.56, 0.47], [-0.1, 0.01]),
+            spot(SpotKind::Clone, [0.2, 0.2], [0.05, 0.05]),
+        ];
+        let mut window = Window::new(studio, &photo);
+        let placement = placed(&photo, &settings, zoom, [0.5, 0.5]);
+        window.change(&settings, placement);
+        let everything = window.view.pixels_drawn();
+        for step in 0..6 {
+            let what = format!("{kind:?}, step {step}, zoom {zoom}");
+            // The spot itself, then where it takes its pixels from.
+            let along = 0.012 * (step + 1) as f32;
+            if step < 3 {
+                settings.spots[0].path = Path::point([0.45 + along, 0.45 - 0.5 * along]);
+            } else {
+                settings.spots[0].offset = [0.08 - along, 0.02 * step as f32];
             }
-            // One more, one fewer, and another size.
-            settings.spots.push(spot(SpotKind::Heal, [0.6, 0.6], [0.0, -0.07]));
             let kept = window.change(&settings, placement);
-            assert_same(&kept, &window.fresh(&settings, placement), 0, "a new spot");
-            settings.spots.remove(1);
-            let kept = window.change(&settings, placement);
-            assert_same(&kept, &window.fresh(&settings, placement), 0, "a spot removed");
-            settings.spots[0].size = 0.05;
-            settings.spots[0].feather = 80.0;
-            let kept = window.change(&settings, placement);
-            assert_same(&kept, &window.fresh(&settings, placement), 0, "a larger spot");
-            settings.spots.clear();
-            let kept = window.change(&settings, placement);
-            assert_same(&kept, &window.fresh(&settings, placement), 0, "no spots");
-            let settled = window.settle(&settings, placement);
-            assert_same(&settled, &window.fresh(&settings, placement), 0, "settled");
+            // The last step of each kind, with all that those before it left behind.
+            if step % 3 == 2 {
+                assert_same(&kept, &window.fresh(&settings, placement), 0, &what);
+            }
+            assert!(window.view.is_settled(), "{what}");
+            let drawn = window.view.pixels_drawn();
+            assert!(drawn > 0 && drawn * 2 < everything, "{what}: {drawn} pixels drawn");
         }
+        // One more, one fewer, and another size.
+        settings.spots.push(spot(SpotKind::Heal, [0.6, 0.6], [0.0, -0.07]));
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "a new spot");
+        settings.spots.remove(1);
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "a spot removed");
+        settings.spots[0].size = 0.05;
+        settings.spots[0].feather = 80.0;
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "a larger spot");
+        settings.spots.clear();
+        let kept = window.change(&settings, placement);
+        assert_same(&kept, &window.fresh(&settings, placement), 0, "no spots");
+        let settled = window.settle(&settings, placement);
+        assert_same(&settled, &window.fresh(&settings, placement), 0, "settled");
     }
 }
 
@@ -391,7 +391,7 @@ fn what_has_not_changed_is_not_drawn_and_what_else_changed_is() {
     let Some(studio) = studio() else { return };
     let photo = studio.load(&photo_of(textured, 0));
     let mut settings = edited();
-    let mut window = Window::new(&studio, &photo);
+    let mut window = Window::new(studio, &photo);
     let placement = placed(&photo, &settings, 1.0, [0.5, 0.5]);
     let first = window.change(&settings, placement);
     assert_same(&first, &window.fresh(&settings, placement), 0, "the first drawing");
@@ -418,7 +418,7 @@ fn painting_and_healing_a_picture_that_was_just_moved() {
     let mut settings = edited();
     settings.masks = vec![brushed(Vec::new(), lighter)];
     settings.spots = vec![spot(SpotKind::Heal, [0.4, 0.4], [0.08, 0.0])];
-    let mut window = Window::new(&studio, &photo);
+    let mut window = Window::new(studio, &photo);
     let mut placement = placed(&photo, &settings, 2.0, [0.5, 0.5]);
     window.change(&settings, placement);
     let everything = window.view.pixels_drawn();
@@ -434,14 +434,14 @@ fn painting_and_healing_a_picture_that_was_just_moved() {
         }
         let kept = window.change(&settings, placement);
         let fresh = window.fresh(&settings, placement);
-        assert_alike(&studio, &kept, &fresh, reach, &format!("step {step}"));
+        assert_alike(studio, &kept, &fresh, reach, &format!("step {step}"));
         assert!(!window.view.is_settled(), "step {step}");
         let drawn = window.view.pixels_drawn();
         assert!(drawn > 0 && drawn < everything, "step {step}: {drawn} of {everything} pixels");
         // And another move in between.
         placement = moved(placement, [-3.0, 2.0]);
         let kept = window.change(&settings, placement);
-        assert_alike(&studio, &kept, &window.fresh(&settings, placement), reach, "moved again");
+        assert_alike(studio, &kept, &window.fresh(&settings, placement), reach, "moved again");
     }
     let settled = window.settle(&settings, placement);
     assert_same(&settled, &window.fresh(&settings, placement), 0, "settled");

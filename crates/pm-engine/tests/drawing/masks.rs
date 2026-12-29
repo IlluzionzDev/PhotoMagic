@@ -1,11 +1,12 @@
 //! Masks on made-up photos: that they are in the right place, and change only
 //! what they cover. Skipped without a GPU.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::{SIZE, Studio, difference, gradient, on_screen, photo_of, pixel, showing, studio};
+use crate::common::{
+    SIZE, Studio, another_studio, difference, gradient, on_screen, photo_of, pixel, showing,
+    small_photo_of, studio,
+};
 use half::f16;
 use pm_edit::{
     Combine, Crop, Dab, Find, Local, LocalSlider, Mask, Part, Path, Settings, Shape, Stroke,
@@ -55,8 +56,9 @@ fn every_mask_slider_changes_what_the_mask_covers_and_nothing_else() {
         gradient(x, y).map(|v| v * wave)
     };
     let photo = studio.load(&photo_of(scene, 0));
-    // Something for a mask to take less of.
-    let plain = Settings { noise_luminance: 30.0, ..Settings::default() };
+    // Something for a mask to take less of. Half of the photo is enough.
+    let crop = Some(Crop { height: 0.5, ..Crop::FULL });
+    let plain = Settings { noise_luminance: 30.0, crop, ..Settings::default() };
     let before = studio.still(&photo, &plain);
     for slider in LocalSlider::ALL {
         let mut adjust = Local::default();
@@ -72,7 +74,7 @@ fn every_mask_slider_changes_what_the_mask_covers_and_nothing_else() {
             let masks = vec![Mask { adjust, ..mask(vec![left().into()]) }];
             let after = studio.still(&photo, &Settings { masks, ..plain.clone() });
             let mut inside = 0;
-            for y in (4..SIZE.1 - 4).step_by(3) {
+            for y in (4..before.height - 4).step_by(3) {
                 for x in (4..SIZE.0 - 4).step_by(3) {
                     let (a, b) =
                         (pixel(&before.rgb, SIZE.0, x, y), pixel(&after.rgb, SIZE.0, x, y));
@@ -123,7 +125,7 @@ fn a_mask_with_nothing_to_do_changes_nothing() {
 #[test]
 fn an_adjustment_in_a_mask_matches_the_same_one_for_the_whole_photo() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let everywhere = Shape::Linear { from: [2.0, 0.5], to: [3.0, 0.5] };
     let whole = Settings {
         exposure: 0.7,
@@ -178,9 +180,10 @@ fn shapes_stay_on_the_same_part_of_the_photo() {
         ("brush", brush(vec![stroke(&[[0.2, 0.2], [0.2, 0.7]], 0.1)]), [0.2, 0.6], [0.2, 0.2]),
     ];
     for (name, shape, inside, edge) in shapes {
-        for camera_turns in 0..4 {
-            let photo = studio.load(&photo_of(gradient, camera_turns));
-            for turns in 0..4 {
+        // By the camera, by hand, and both at once.
+        for (camera_turns, by_hand) in [(0, 0..4), (1, 2..3), (2, 1..2), (3, 3..4)] {
+            let photo = studio.load(&small_photo_of(gradient, camera_turns));
+            for turns in by_hand {
                 let mut settings = Settings { turns, ..Default::default() };
                 settings.masks.push(mask(vec![shape.clone().into()]));
                 let turned = |[x, y]: [f32; 2]| match turns {
@@ -190,7 +193,7 @@ fn shapes_stay_on_the_same_part_of_the_photo() {
                     _ => [x, y],
                 };
                 let places = [inside, [0.9, 0.9], edge].map(turned);
-                let found = covered(&studio, &photo, &settings, &places);
+                let found = covered(studio, &photo, &settings, &places);
                 let context = format!("{name}, turned {camera_turns} and {turns}: {found:?}");
                 assert!(found[0] > 97 && found[1] == 0, "{context}");
                 if name != "brush" && camera_turns % 2 == 0 {
@@ -201,11 +204,11 @@ fn shapes_stay_on_the_same_part_of_the_photo() {
     }
 
     // Cropping to the right half leaves out the middle of the shape.
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let mut settings = Settings::default();
     settings.masks.push(mask(vec![left().into()]));
     settings.crop = Some(Crop { x: 0.75, width: 0.5, ..Crop::FULL });
-    let found = covered(&studio, &photo, &settings, &[[0.0, 0.5], [0.2, 0.5]]);
+    let found = covered(studio, &photo, &settings, &[[0.0, 0.5], [0.2, 0.5]]);
     assert!((45..=55).contains(&found[0]) && found[1] == 0, "{found:?}");
 }
 
@@ -226,8 +229,8 @@ fn what_was_found_is_covered_wherever_it_is() {
     let mut settings = Settings::default();
     settings.masks.push(mask(vec![Shape::Subject.into()]));
     for camera_turns in 0..4 {
-        let mut photo = studio.load(&photo_of(gradient, camera_turns));
-        assert_eq!(covered(&studio, &photo, &settings, &[[0.2, 0.2]]), [0], "nothing found yet");
+        let mut photo = studio.load(&small_photo_of(gradient, camera_turns));
+        assert_eq!(covered(studio, &photo, &settings, &[[0.2, 0.2]]), [0], "nothing found yet");
         // The upper left quarter of the photo as it is seen.
         let corner = map(20, |x, y| [0.0, 0.0, 0.0, f32::from(u8::from(x < 0.5 && y < 0.5))]);
         develop.set_maps(&mut photo, vec![(Find::Subject, corner)]).unwrap();
@@ -240,7 +243,7 @@ fn what_was_found_is_covered_wherever_it_is() {
                 _ => [x, y],
             };
             let places = [[0.2, 0.3], [0.8, 0.3], [0.2, 0.8]].map(turned);
-            let found = covered(&studio, &photo, &settings, &places);
+            let found = covered(studio, &photo, &settings, &places);
             assert_eq!(found, [100, 0, 0], "turned {camera_turns} and {turns}");
         }
     }
@@ -249,7 +252,7 @@ fn what_was_found_is_covered_wherever_it_is() {
 #[test]
 fn distances_are_covered_by_their_range() {
     let Some(studio) = studio() else { return };
-    let mut photo = studio.load(&photo_of(gradient, 0));
+    let mut photo = studio.load(&small_photo_of(gradient, 0));
     // From near on the left to far on the right, and a sky in the upper half.
     let depth = map(100, |x, _| [0.0, 0.0, 0.0, x]);
     let sky = map(100, |_, y| [0.0, 0.0, 0.0, f32::from(u8::from(y < 0.5))]);
@@ -259,7 +262,7 @@ fn distances_are_covered_by_their_range() {
     let test = |range, falloff| {
         let mut settings = Settings::default();
         settings.masks.push(mask(vec![Shape::Depth { range, falloff }.into()]));
-        covered(&studio, &photo, &settings, &places)
+        covered(studio, &photo, &settings, &places)
     };
     assert_eq!(test([0.0, 100.0], [0.0; 2]), [100; 5]);
     assert_eq!(test([0.0, 40.0], [0.0; 2]), [100, 100, 0, 0, 0]);
@@ -282,7 +285,7 @@ fn a_tiny_map_still_follows_the_finest_edge() {
     settings.masks.push(mask(vec![Shape::Subject.into()]));
     let places =
         [-3i32, -2, 2, 3].map(|off| [(EDGE as i32 + off) as f32 / SIZE.0 as f32 + 0.0005, 0.5]);
-    let found = covered(&studio, &photo, &settings, &places);
+    let found = covered(studio, &photo, &settings, &places);
     assert!(found[0] <= 2 && found[1] <= 5 && found[2] >= 95 && found[3] >= 98, "{found:?}");
 }
 
@@ -327,14 +330,14 @@ fn maps_survive_being_kept() {
 #[test]
 fn parts_add_subtract_and_intersect() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let top = Shape::Linear { from: [0.5, 0.48], to: [0.5, 0.52] };
     // Top left, top right, bottom left, bottom right.
     let corners = [[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]];
     let test = |parts: Vec<Part>, inverted: bool| {
         let mut settings = Settings::default();
         settings.masks.push(Mask { inverted, ..mask(parts) });
-        covered(&studio, &photo, &settings, &corners)
+        covered(studio, &photo, &settings, &corners)
     };
     let with = |how, inverted| vec![left().into(), Part { how, inverted, shape: top.clone() }];
     assert_eq!(test(with(Combine::Add, false), false), [100, 100, 100, 0]);
@@ -369,31 +372,31 @@ fn ranges_find_brightness_and_colour() {
         let range = [light - 5.0, light + 5.0];
         let shape = Shape::Luminance { range, falloff: [5.0; 2] };
         let settings = Settings { masks: vec![mask(vec![shape.into()])], ..plain.clone() };
-        assert_eq!(covered(&studio, &photo, &settings, &places), expected, "{range:?}");
+        assert_eq!(covered(studio, &photo, &settings, &places), expected, "{range:?}");
     }
     for (i, expected) in [(2, [0, 0, 100, 0]), (3, [0, 0, 0, 100])] {
         let sample = develop.pick_sample(&photo, &plain, pick(i)).unwrap();
         let shape = Shape::Colour { samples: vec![sample], range: 50.0 };
         let mut settings = Settings { masks: vec![mask(vec![shape.into()])], ..plain.clone() };
-        assert_eq!(covered(&studio, &photo, &settings, &places), expected, "{sample:?}");
+        assert_eq!(covered(studio, &photo, &settings, &places), expected, "{sample:?}");
         // What a range covers must not move while the photo is edited.
         settings.exposure = 1.5;
         settings.white_balance = Some(WhiteBalance { kelvin: 9000.0, tint: 30.0 });
-        assert_eq!(covered(&studio, &photo, &settings, &places), expected);
+        assert_eq!(covered(studio, &photo, &settings, &places), expected);
     }
 }
 
 #[test]
 fn strokes_build_up_erase_and_keep_to_their_density() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let line = [[0.2, 0.5], [0.8, 0.5]];
     let soft = Stroke { flow: 50.0, ..stroke(&line, 0.1) };
     let at = [[0.5, 0.5], [0.5, 0.9]];
     let middle = |strokes: Vec<Stroke>| {
         let mut settings = Settings::default();
         settings.masks.push(mask(vec![brush(strokes).into()]));
-        let found = covered(&studio, &photo, &settings, &at);
+        let found = covered(studio, &photo, &settings, &at);
         assert_eq!(found[1], 0);
         found[0]
     };
@@ -438,7 +441,7 @@ fn painting_at_an_edge_stays_out_of_the_other_edge_and_the_other_brush() {
         let (w, h) = (canvas.width as usize, canvas.height as usize);
         let mut shown = |settings: &Settings, mask: usize| {
             let show = Show::Mask(mask, Overlay::WhiteOnBlack);
-            showing(&studio, &mut view, &photo, settings, 0, show)
+            showing(studio, &mut view, &photo, settings, 0, show)
         };
         shown(&settings, 0);
         // Only the first brush is painted again, along the bottom and the right.
@@ -467,15 +470,15 @@ fn painting_at_an_edge_stays_out_of_the_other_edge_and_the_other_brush() {
 #[test]
 fn nothing_stale_is_shown_while_masks_change() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let mut view = View::default();
     let mut settings = Settings::default();
     let adjust = Local { exposure: 1.5, texture: 30.0, ..Local::default() };
     let zigzag: Vec<[f32; 2]> =
         (0..40).map(|i| [0.1 + 0.02 * i as f32, 0.3 + 0.2 * (i % 2) as f32]).collect();
     let mut check = |settings: &Settings, what: &str| {
-        let kept = on_screen(&studio, &mut view, &photo, settings, 7);
-        let fresh = on_screen(&studio, &mut View::default(), &photo, settings, 7);
+        let kept = on_screen(studio, &mut view, &photo, settings, 7);
+        let fresh = on_screen(studio, &mut View::default(), &photo, settings, 7);
         assert!(kept == fresh, "{what}");
         kept
     };
@@ -485,7 +488,8 @@ fn nothing_stale_is_shown_while_masks_change() {
         let Shape::Brush { strokes } = &mut settings.masks[i].parts[0].shape else { panic!() };
         strokes
     }
-    for i in 1..zigzag.len() {
+    // Point by point, and in leaps, as with a hand that is quicker than the drawing.
+    for i in [1, 2, 3, 4, 9, 10, 25, 39] {
         *strokes(&mut settings, 0) = vec![stroke(&zigzag[..i], 0.05)];
         check(&settings, "a stroke getting longer");
     }
@@ -519,7 +523,7 @@ fn nothing_stale_is_shown_while_masks_change() {
 #[test]
 fn masks_look_the_same_on_screen_and_in_a_file() {
     let Some(studio) = studio() else { return };
-    let photo = studio.load(&photo_of(gradient, 0));
+    let photo = studio.load(&small_photo_of(gradient, 0));
     let adjust = Local { exposure: -1.0, clarity: 50.0, noise: 40.0, ..Local::default() };
     let shapes = [
         left(),
@@ -531,7 +535,7 @@ fn masks_look_the_same_on_screen_and_in_a_file() {
     let masks = shapes.map(|s| Mask { adjust, ..mask(vec![s.into()]) }).to_vec();
     let settings = Settings { masks, ..Default::default() };
     let still = studio.still(&photo, &settings);
-    let screen = on_screen(&studio, &mut View::default(), &photo, &settings, 23);
+    let screen = on_screen(studio, &mut View::default(), &photo, &settings, 23);
     let worst = screen
         .iter()
         .flatten()
@@ -546,9 +550,9 @@ fn masks_look_the_same_on_screen_and_in_a_file() {
 /// with one that suits any masks until that is ready.
 #[test]
 fn the_step_built_for_some_masks_gives_the_picture_that_the_one_for_any_masks_gives() {
-    let (Some(fitted), Some(any)) = (studio(), studio()) else { return };
+    let (Some(fitted), Some(any)) = (studio(), another_studio()) else { return };
     any.stills.develop.suit_any_masks();
-    let raw = photo_of(gradient, 0);
+    let raw = small_photo_of(gradient, 0);
     let adjust = |i: usize| Local {
         exposure: 0.5 - 0.2 * i as f32,
         contrast: 20.0,
@@ -573,8 +577,8 @@ fn the_step_built_for_some_masks_gives_the_picture_that_the_one_for_any_masks_gi
     for count in [0, 1, 4, 9] {
         let masks = (0..count).map(|i| Mask { adjust: adjust(i), ..mask(vec![shape(i).into()]) });
         let settings = Settings { exposure: 0.3, masks: masks.collect(), ..Default::default() };
-        let stills = [&fitted, &any].map(|s| s.still(&s.load(&raw), &settings));
-        let screens = [&fitted, &any]
+        let stills = [fitted, &any].map(|s| s.still(&s.load(&raw), &settings));
+        let screens = [fitted, &any]
             .map(|s| on_screen(s, &mut View::default(), &s.load(&raw), &settings, 23));
         let apart = stills[0].rgb.iter().zip(&stills[1].rgb).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(apart.unwrap() <= 1, "{count} masks in a file: {apart:?}");

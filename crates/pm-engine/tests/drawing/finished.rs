@@ -1,8 +1,6 @@
 //! Photos that are not mosaics: finished pictures and merged light.
 
-mod common;
-
-use common::{photo_of, pixel, studio};
+use crate::common::{Studio, photo_of, pixel, studio};
 use half::f16;
 use pm_edit::Settings;
 use pm_raw::{Finished, Pixels, RawPhoto};
@@ -67,11 +65,11 @@ fn sliders_work_on_a_finished_picture() {
     let darker = at(&Settings { exposure: -1.0, ..Settings::untouched() });
     assert!(brighter[1] > plain[1] + 25 && darker[1] < plain[1] - 25, "{plain:?}");
     // White comes down to grey rather than staying stuck.
-    let white = photo_white(&studio, -1.0);
+    let white = photo_white(studio, -1.0);
     assert!((150..250).contains(&white), "{white}");
 }
 
-fn photo_white(studio: &common::Studio, exposure: f32) -> i32 {
+fn photo_white(studio: &Studio, exposure: f32) -> i32 {
     let pixels = vec![[255; 4]; (SIZE.0 * SIZE.1) as usize];
     let photo = studio.load(&photo(Pixels::Finished(Finished::Eight { pixels, srgb: true })));
     let still = studio.still(&photo, &Settings { exposure, ..Settings::untouched() });

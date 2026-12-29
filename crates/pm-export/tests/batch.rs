@@ -1,9 +1,9 @@
 //! Whole exports of made-up photos, from the RAW file to the finished one.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use pm_edit::Settings;
 use pm_engine::{Develop, Gpu};
@@ -21,17 +21,26 @@ struct Batch {
     outcomes: Receiver<Outcome>,
 }
 
+/// Built once for all tests, as the app does it. `None` on a computer without a GPU.
+fn shared() -> Option<&'static (Gpu, Arc<Develop>)> {
+    static SHARED: OnceLock<Option<(Gpu, Arc<Develop>)>> = OnceLock::new();
+    let build = || {
+        let gpu = Gpu::for_tests()?;
+        let develop = Arc::new(Develop::new(&gpu, Arc::new(ProfileLibrary::builtin())));
+        Some((gpu, develop))
+    };
+    SHARED.get_or_init(build).as_ref()
+}
+
 impl Batch {
     /// `None` on a computer without a GPU.
     fn new(name: &str) -> Option<Self> {
-        let gpu = Gpu::for_tests()?;
+        let (gpu, develop) = shared()?;
         let folder = std::env::temp_dir().join(format!("pm-batch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let profiles = Arc::new(ProfileLibrary::open(folder.join("profiles")));
-        let develop = Arc::new(Develop::new(&gpu, profiles));
         let (send, outcomes) = channel();
-        let exporter = Exporter::new(&gpu, develop, move |o| send.send(o).unwrap());
+        let exporter = Exporter::new(gpu, develop.clone(), move |o| send.send(o).unwrap());
         Some(Self { folder, exporter, outcomes })
     }
 
@@ -156,27 +165,29 @@ fn a_photo_that_was_read_ahead_waits_and_can_be_dropped() {
     let Some(batch) = Batch::new("ahead") else { return };
     let photo = batch.sample("one", 4);
     let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    let start = Instant::now();
     for name in names {
         batch.add(&photo, vec![output(name, batch.options())]);
     }
     assert!(batch.next().result.is_ok());
     batch.exporter.pause(true);
     // What had begun is finished. The photo after it has been read by then, and
-    // has to wait like those that have not. Without a graphics card, each takes
-    // seconds, and the first longer than the others.
-    let quiet = (2 * start.elapsed()).max(Duration::from_millis(600));
-    let begun = 1 + std::iter::from_fn(|| batch.outcomes.recv_timeout(quiet).ok()).count();
-    assert!(begun < names.len(), "it was to wait");
+    // has to wait like those that have not.
+    let quiet = Duration::from_millis(600);
+    let mut begun = 1 + std::iter::from_fn(|| batch.outcomes.recv_timeout(quiet).ok()).count();
     let dropped = batch.exporter.cancel_waiting();
+    assert!(dropped > 0, "it was to wait");
     batch.exporter.pause(false);
-    assert!(batch.outcomes.recv_timeout(quiet).is_err(), "nothing that was dropped is made");
-    assert_eq!(begun + dropped, names.len());
-    let made = std::fs::read_dir(batch.folder.join("out")).unwrap().count();
-    assert_eq!(made, begun);
+    // Without a graphics card, what had begun can take longer than that.
+    while begun + dropped < names.len() {
+        assert!(batch.next().result.is_ok());
+        begun += 1;
+    }
 
-    // And the queue goes on as before.
+    // The queue goes on as before, with nothing that was dropped before what comes next.
     batch.add(&photo, vec![output("later", batch.options())]);
-    assert!(matches!(batch.next().result.unwrap(), Made::File(_)));
+    let Made::File(path) = batch.next().result.unwrap() else { panic!("there was no such file") };
+    assert_eq!(path.file_stem().unwrap(), "later");
+    let made = std::fs::read_dir(batch.folder.join("out")).unwrap().count();
+    assert_eq!(made, begun + 1);
     assert_eq!(batch.exporter.cancel_waiting(), 0);
 }
