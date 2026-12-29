@@ -100,3 +100,20 @@ lto = "thin"
 codegen-units = 4
 # The names of functions stay, so that crash reports say where it happened.
 strip = "debuginfo"
+
+# For the tests on GitHub, where our own crates are built from scratch each time: `dev`
+# without what only a debugger reads. Only what works on pixels is optimised, as its
+# tests save more time by that than it takes, and with it all that it is made of: what is
+# generic is built only once, by the first crate that needs it.
+[profile.ci]
+inherits = "dev"
+debug = false
+opt-level = 0
+[profile.ci.package]
+pm-avif.opt-level = 1
+pm-edit.opt-level = 1
+pm-engine.opt-level = 1
+pm-merge.opt-level = 1
+pm-profile.opt-level = 1
+pm-raw.opt-level = 1
+pm-resize.opt-level = 1

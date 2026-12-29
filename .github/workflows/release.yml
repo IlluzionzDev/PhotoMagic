@@ -14,6 +14,13 @@ permissions:
   contents: read
 
 jobs:
+  # Started by hand, it is for a commit that has been tested when it was pushed.
+  test:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
+  # Only drawing is tried again here, with the code and the steps for the graphics card
+  # exactly as they are shipped: the other tests leave out what makes both quick.
   package:
     strategy:
       fail-fast: false
@@ -29,10 +36,10 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - if: runner.os == 'Windows'
         run: .github/renderer.ps1
-      - run: cargo test --release --locked --workspace
+      - run: cargo run --release --locked -p pm-pack
+      - run: cargo test --profile dist --locked -p pm-app -p pm-engine --test drawing
         env:
           PHOTOMAGIC_DRAWS: 1
-      - run: cargo run --release --locked -p pm-pack
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -57,7 +64,8 @@ jobs:
       - run: |
           mkdir build
           docker run --rm -e PHOTOMAGIC_DRAWS=1 -v "$PWD":/src:ro -v "$PWD/build":/build photomagic-linux \
-            sh -c 'cargo test --release --locked --workspace && cargo run --release --locked -p pm-pack'
+            sh -c 'cargo run --release --locked -p pm-pack &&
+              cargo test --profile dist --locked -p pm-app -p pm-engine --test drawing'
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -68,7 +76,7 @@ jobs:
 
   draft:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [package, linux]
+    needs: [test, package, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

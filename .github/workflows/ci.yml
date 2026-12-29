@@ -6,6 +6,8 @@ on:
     # Nothing that is built or tested reads these.
     paths-ignore: [README.md, "docs/**"]
   pull_request:
+  # For the packages of a new version.
+  workflow_call:
 
 permissions:
   contents: read
@@ -22,32 +24,73 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo fmt --all --check
 
-  # Side by side, as both take their time. A new Rust often finds something new to
-  # complain about, and the tests count all the same.
+  # Side by side, as all of them take their time. A new Rust often finds something new to
+  # complain about, and the tests count all the same. GitHub has so few Macs that asking
+  # for two takes longer than doing one after the other.
   build:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
-        task: [lint, test]
+        include:
+          - { os: ubuntu-latest, task: lint }
+          - { os: ubuntu-latest, task: test, tests: --workspace, draws: 1 }
+          - { os: macos-latest, task: lint and test, tests: --workspace, draws: 1 }
+          - { os: windows-latest, task: lint }
+          # Without a graphics card, drawing takes Windows longer than everything else.
+          - { os: windows-latest, task: test, tests: --workspace, draws: 0 }
+          - os: windows-latest
+            task: draw
+            tests: "-p pm-engine --test drawing -- changes:: render::"
+            draws: 1
+          - os: windows-latest
+            task: draw the rest
+            tests: "-p pm-engine -p pm-export -- --skip changes:: --skip render::"
+            draws: 1
     name: ${{ matrix.task }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy
+      # The newest one, which has the most to say. The tests take the one that is there.
+      - if: contains(matrix.task, 'lint')
+        run: rustup toolchain install stable --profile minimal --component clippy
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+          sudo apt-get install -y libfontconfig-dev libxkbcommon-dev libwayland-dev \
+            ${{ matrix.draws && 'mesa-vulkan-drivers' || '' }}
+          # Newer than the cache, these would have half of the interface's library built again.
+          sudo find /usr/lib/x86_64-linux-gnu -newermt 2026-01-01 -exec touch -hd 2026-01-01 {} +
+      # Unpacking what we use takes the other disk half a minute.
+      - if: runner.os == 'Windows'
+        run: '"CARGO_HOME=D:\cargo" >> $env:GITHUB_ENV'
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.task }}
-          cache-on-failure: true
-      - if: matrix.task == 'lint'
-        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
-      - if: matrix.task == 'test' && runner.os == 'Windows'
+
+      # These take longer to build than the rest of our own code together, and seldom
+      # change. What was built of exactly the same files is used again. Cargo goes by
+      # dates, so these files have to look old.
+      - if: contains(matrix.tests, 'workspace') || contains(matrix.tests, 'pm-export')
+        id: ours
+        shell: bash
+        run: |
+          find assets crates/pm-avif crates/pm-resize crates/pm-ui -exec touch -t 202601010000 {} +
+          echo "rust=$(rustc -V)" >> $GITHUB_OUTPUT
+      - if: steps.ours.outputs.rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/ci/build/pm-avif
+            target/ci/build/pm-resize
+            target/ci/build/pm-ui
+          key: ours-${{ runner.os }}-${{ matrix.task }}-${{ steps.ours.outputs.rust }}-${{ hashFiles('Cargo.*', 'assets/**', 'crates/pm-avif/**', 'crates/pm-resize/**', 'crates/pm-ui/**') }}
+
+      - if: matrix.draws && runner.os == 'Windows'
         run: .github/renderer.ps1
-      - if: matrix.task == 'test'
-        run: cargo test --workspace --no-fail-fast
+      - if: matrix.tests
+        run: cargo test --profile ci --no-fail-fast ${{ matrix.tests }}
         env:
-          PHOTOMAGIC_DRAWS: 1
+          PHOTOMAGIC_DRAWS: ${{ matrix.draws }}
+      # The tests themselves are the same everywhere, and looked at on quicker computers.
+      - if: contains(matrix.task, 'lint') && !cancelled()
+        run: cargo clippy --workspace ${{ runner.os != 'macOS' && '--all-targets' || '' }} --keep-going -- -D warnings
