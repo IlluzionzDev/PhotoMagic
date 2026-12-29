@@ -3,7 +3,7 @@
 use pm_edit::{LocalSlider, SpotKind};
 
 use super::*;
-use crate::model::Row;
+use crate::model::{Row, ShapeKind};
 
 /// A place in the photo area, from 0 to 1 on both axes.
 fn spot(app: &App, x: f32, y: f32) -> (f32, f32) {
@@ -51,7 +51,8 @@ fn masks(app: &mut App, folder: &Path) -> Result<()> {
     drag_over(app, (0.5, 0.15), (0.52, 0.5))?;
     ensure!(settings(app).masks.len() == 2, "dragging made no gradient");
     set(app, LocalSlider::Exposure, "-1.2");
-    app.ui.global::<ui::Retouch>().invoke_join_shape(3, 2);
+    let brightness = ShapeKind::LISTED.iter().position(|k| *k == ShapeKind::Luminance);
+    app.ui.global::<ui::Retouch>().invoke_join_shape(brightness.unwrap() as i32, 2);
     settle(app)?;
     click_on(app, 0.5, 0.2)?;
     let parts = settings(app).masks[1].parts.len();
