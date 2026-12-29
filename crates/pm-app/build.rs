@@ -1,9 +1,6 @@
 use std::path::Path;
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent-dark".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("the interface must compile");
-
     let icon = "../../assets/icon/photomagic.ico";
     println!("cargo:rerun-if-changed={icon}");
     let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);

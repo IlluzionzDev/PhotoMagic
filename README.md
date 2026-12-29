@@ -134,13 +134,13 @@ cargo run --release -p pm-cli                           # export and measure wit
 
 | Folder | What is in it |
 |---|---|
-| [`crates/pm-app`](crates/pm-app) | The app, with its interface in [Slint](https://slint.dev) |
+| [`crates/pm-app`](crates/pm-app), [`pm-ui`](crates/pm-ui) | The app, and its interface in [Slint](https://slint.dev) |
 | [`crates/pm-engine`](crates/pm-engine) | Develops photos on the graphics chip, with [wgpu](https://wgpu.rs) |
 | [`crates/pm-raw`](crates/pm-raw), [`pm-crx`](crates/pm-crx) | Read RAW files |
 | [`crates/pm-catalog`](crates/pm-catalog) | The library, in SQLite |
 | [`crates/pm-edit`](crates/pm-edit), [`pm-preset`](crates/pm-preset), [`pm-profile`](crates/pm-profile) | Edits, presets and profiles |
 | [`crates/pm-ai`](crates/pm-ai) | Masks, noise and everything else that needs a trained model |
-| [`crates/pm-merge`](crates/pm-merge), [`pm-export`](crates/pm-export) | HDR and panoramas, and files to share |
+| [`crates/pm-merge`](crates/pm-merge), [`pm-export`](crates/pm-export), [`pm-avif`](crates/pm-avif), [`pm-resize`](crates/pm-resize) | HDR and panoramas, files to share, AVIF files, and other sizes |
 | [`crates/pm-cli`](crates/pm-cli), [`pm-pack`](crates/pm-pack) | The command line, and the packages |
 
 [DESIGN.md](docs/DESIGN.md) has the rules behind the interface, and [PLAN.md](docs/PLAN.md) how everything is built and why.

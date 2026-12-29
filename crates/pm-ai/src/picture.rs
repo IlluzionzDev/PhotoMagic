@@ -1,11 +1,10 @@
 //! Photos the way models want them: small, upright, and about as bright as the
 //! pictures they were trained with.
 
-use anyhow::{Result, anyhow};
-use fast_image_resize as resize;
+use anyhow::Result;
 use pm_engine::Small;
+use pm_resize::{Filter, How};
 use rayon::prelude::*;
-use resize::{PixelType, images::Image};
 
 /// The long side of the maps that are made, and of the picture behind them.
 pub(crate) const LONG_SIDE: usize = 1024;
@@ -111,7 +110,8 @@ pub(crate) fn scaled(
     area: Area,
     to: (usize, usize),
 ) -> Result<Vec<[f32; 3]>> {
-    let flat = resized(bytemuck::cast_slice(pixels), PixelType::F32x3, from, area, to)?;
+    let (from, how, to) = resizing(from, area, to);
+    let flat = pm_resize::light(pixels.as_flattened(), from, to, how)?;
     Ok(flat.as_chunks::<3>().0.to_vec())
 }
 
@@ -121,30 +121,20 @@ pub(crate) fn scaled_plane(
     from: (usize, usize),
     to: (usize, usize),
 ) -> Result<Vec<f32>> {
-    resized(bytemuck::cast_slice(values), PixelType::F32, from, ALL, to)
+    let (from, how, to) = resizing(from, ALL, to);
+    pm_resize::plane(values, from, to, how)
 }
 
-fn resized(
-    bytes: &[u8],
-    kind: PixelType,
+fn resizing(
     from: (usize, usize),
     [left, top, right, bottom]: Area,
     to: (usize, usize),
-) -> Result<Vec<f32>> {
-    let failed = |e: &dyn std::fmt::Display| anyhow!("the picture could not be resized: {e}");
-    let source = Image::from_vec_u8(from.0 as u32, from.1 as u32, bytes.to_vec(), kind)
-        .map_err(|e| failed(&e))?;
-    let mut target = Image::new(to.0 as u32, to.1 as u32, kind);
+) -> (pm_resize::Size, How, pm_resize::Size) {
     let (w, h) = (from.0 as f64, from.1 as f64);
     let (left, top) = (f64::from(left) * w, f64::from(top) * h);
     let size = (f64::from(right) * w - left, f64::from(bottom) * h - top);
-    let options = resize::ResizeOptions::new()
-        .resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Bilinear))
-        .crop(left, top, size.0.min(w - left), size.1.min(h - top))
-        .use_alpha(false);
-    resize::Resizer::new().resize(&source, &mut target, &options).map_err(|e| failed(&e))?;
-    let read = |b: &[u8; 4]| f32::from_ne_bytes(*b);
-    Ok(target.buffer().as_chunks::<4>().0.iter().map(read).collect())
+    let part = [left, top, size.0.min(w - left), size.1.min(h - top)];
+    ((from.0 as u32, from.1 as u32), How::part(Filter::Bilinear, part), (to.0 as u32, to.1 as u32))
 }
 
 #[cfg(test)]

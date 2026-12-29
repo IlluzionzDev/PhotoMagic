@@ -14,6 +14,7 @@ repository = "https://github.com/IlluzionzDev/PhotoMagic"
 
 [workspace.dependencies]
 pm-ai = { path = "crates/pm-ai" }
+pm-avif = { path = "crates/pm-avif" }
 pm-catalog = { path = "crates/pm-catalog" }
 pm-crx = { path = "crates/pm-crx" }
 pm-edit = { path = "crates/pm-edit" }
@@ -23,6 +24,8 @@ pm-merge = { path = "crates/pm-merge" }
 pm-preset = { path = "crates/pm-preset" }
 pm-profile = { path = "crates/pm-profile" }
 pm-raw = { path = "crates/pm-raw" }
+pm-resize = { path = "crates/pm-resize" }
+pm-ui = { path = "crates/pm-ui" }
 
 anyhow = "1"
 arboard = { version = "3.7", default-features = false }

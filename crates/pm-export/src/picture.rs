@@ -4,11 +4,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, ensure};
-use fast_image_resize as resize;
-use fast_image_resize::PixelType;
-use fast_image_resize::images::Image;
 use moxcms::{ColorProfile, DataColorSpace};
 use pm_engine::{Output, Still};
+use pm_resize::{Filter, How};
 use rayon::prelude::*;
 
 use crate::formats::gain::OFFSET;
@@ -28,60 +26,40 @@ pub(crate) fn resized(
     if (width, height) == (picture.width, picture.height) {
         return Ok(picture);
     }
-    let method = resize::ResizeAlg::Convolution(resize::FilterType::Lanczos3);
-    let options = resize::ResizeOptions::new().resize_alg(method);
+    let (from, to, how) =
+        ((picture.width, picture.height), (width, height), How::all(Filter::Lanczos));
+    let mut rgb = picture.rgb;
     // Dark parts of light need more than 16 bits, unless 8 are left in the end.
     if deep {
-        let mut light = Image::new(picture.width, picture.height, PixelType::F32x3);
         let decode = decoder();
-        let out = light.buffer_mut().par_chunks_exact_mut(4).zip(&picture.rgb);
-        out.for_each(|(out, v)| out.copy_from_slice(&decode[usize::from(*v)].to_ne_bytes()));
-        drop(picture);
-        let mut small = Image::new(width, height, PixelType::F32x3);
-        resize::Resizer::new().resize(&light, &mut small, &options)?;
+        let light: Vec<f32> = rgb.par_iter().map(|v| decode[usize::from(*v)]).collect();
+        drop(rgb);
+        let small = pm_resize::light(&light, from, to, how)?;
         drop(light);
-        let number = |v: &[u8]| {
-            let v = f32::from_ne_bytes(v.try_into().expect("four bytes")).clamp(0.0, 1.0);
-            (encode(v) * 65535.0).round() as u16
-        };
-        let rgb = small.buffer().par_chunks_exact(4).map(number).collect();
-        return Ok(Picture { width, height, rgb });
+        let number = |v: &f32| (encode(v.clamp(0.0, 1.0)) * 65535.0).round() as u16;
+        return Ok(Picture { width, height, rgb: small.par_iter().map(number).collect() });
     }
     // Where it is, with no copy of anything this large.
-    let Picture { width: wide, height: high, rgb: mut light } = picture;
-    mapped(&mut light, wide, |part| srgb().forward_map_inplace(part))?;
-    let from = Image::from_slice_u8(wide, high, bytemuck::cast_slice_mut(&mut light), THREE)?;
-    let mut small = Image::new(width, height, THREE);
-    resize::Resizer::new().resize(&from, &mut small, &options)?;
-    drop(light);
-    let mut rgb: Vec<u16> = bytemuck::pod_collect_to_vec(small.buffer());
-    mapped(&mut rgb, width, |part| srgb().backward_map_inplace(part))?;
-    Ok(Picture { width, height, rgb })
+    let [to_light, from_light] = tables();
+    let look_up = |table: &[u16], rgb: &mut [u16]| {
+        rgb.par_iter_mut().with_min_len(1 << 14).for_each(|v| *v = table[usize::from(*v)]);
+    };
+    look_up(to_light, &mut rgb);
+    let mut small = pm_resize::rgb16(&rgb, from, to, how)?;
+    drop(rgb);
+    look_up(from_light, &mut small);
+    Ok(Picture { width, height, rgb: small })
 }
 
-/// Three numbers of 16 bits for a pixel.
-const THREE: PixelType = PixelType::U16x3;
-
-/// Between numbers encoded like sRGB and light. Making the tables takes a
-/// while, so they are made once.
-fn srgb() -> &'static resize::PixelComponentMapper {
-    static TABLES: OnceLock<resize::PixelComponentMapper> = OnceLock::new();
-    TABLES.get_or_init(resize::create_srgb_mapper)
-}
-
-/// Changes all numbers of a picture, a few rows on each processor core.
-fn mapped(
-    numbers: &mut [u16],
-    width: u32,
-    change: impl Fn(&mut Image<'_>) -> Result<(), resize::MappingError> + Sync,
-) -> Result<()> {
-    const ROWS: usize = 32;
-    let row = width as usize * 3;
-    numbers.par_chunks_mut(row * ROWS).try_for_each(|part| {
-        let rows = (part.len() / row) as u32;
-        let mut part = Image::from_slice_u8(width, rows, bytemuck::cast_slice_mut(part), THREE)?;
-        Ok(change(&mut part)?)
-    })
+/// Every number of 16 bits that is encoded like sRGB as light, and the other way round.
+/// Making the tables takes a while, so they are made once.
+fn tables() -> &'static [Vec<u16>; 2] {
+    static TABLES: OnceLock<[Vec<u16>; 2]> = OnceLock::new();
+    let table = |change: fn(f32) -> f32| {
+        let all = 0..=u16::MAX;
+        all.map(|v| (change(f32::from(v) / 65535.0) * 65535.0).round() as u16).collect()
+    };
+    TABLES.get_or_init(|| [table(decode), table(encode)])
 }
 
 pub(crate) fn decode(v: f32) -> f32 {

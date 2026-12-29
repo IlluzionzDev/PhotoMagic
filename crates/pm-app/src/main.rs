@@ -45,11 +45,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::WindowId;
 
 use app::App;
-
-/// The interface, made from `ui/app.slint`.
-mod ui {
-    slint::include_modules!();
-}
+use pm_ui as ui;
 
 /// Things that wake the event loop from outside.
 pub enum Wake {

@@ -1,0 +1,18 @@
+[package]
+name = "pm-resize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pictures in another size. No GPU."
+
+# Its tests are beside it: inside, all of it would be built a second time for them.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+fast_image_resize.workspace = true

@@ -1,11 +1,10 @@
 //! Judges photos to help with choosing between them: whether the subject is
 //! sharp, whether eyes are open, and how much two photos look alike.
 
-use anyhow::{Result, anyhow, ensure};
-use fast_image_resize as resize;
+use anyhow::{Result, ensure};
 use pm_raw::Large;
+use pm_resize::{Filter, How};
 use rayon::prelude::*;
-use resize::{PixelType, images::Image};
 
 use crate::net::{Runtime, Tensor};
 use crate::picture::{Area, fitted};
@@ -62,17 +61,11 @@ impl Seen {
     fn new(picture: &Large, quarter_turns: u32) -> Result<Self> {
         let from = (picture.width as usize, picture.height as usize);
         let to = fitted(from, LONG_SIDE);
-        let failed = |e: &dyn std::fmt::Display| anyhow!("the picture could not be resized: {e}");
-        let (w, h) = (picture.width, picture.height);
-        let source = resize::images::ImageRef::new(w, h, &picture.rgb, PixelType::U8x3);
-        let source = source.map_err(|e| failed(&e))?;
-        let mut target = Image::new(to.0 as u32, to.1 as u32, PixelType::U8x3);
-        let options = resize::ResizeOptions::new()
-            .resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Bilinear));
-        resize::Resizer::new().resize(&source, &mut target, &options).map_err(|e| failed(&e))?;
+        let (large, size) = ((picture.width, picture.height), (to.0 as u32, to.1 as u32));
+        let small = pm_resize::rgb8(&picture.rgb, large, size, How::all(Filter::Bilinear))?;
         // The fourth number for each pixel only now, where there are far fewer.
         let mut pixels = vec![255; to.0 * to.1 * 4];
-        let both = pixels.par_chunks_exact_mut(4).zip(target.buffer().par_chunks_exact(3));
+        let both = pixels.par_chunks_exact_mut(4).zip(small.par_chunks_exact(3));
         both.for_each(|(to, from)| to[..3].copy_from_slice(from));
         Ok(Self { width: to.0, height: to.1, pixels }.turned(quarter_turns))
     }
@@ -82,23 +75,10 @@ impl Seen {
         self.cut_from(&self.pixels, area, to)
     }
 
-    fn cut_from(
-        &self,
-        pixels: &[u8],
-        [x, y, width, height]: [f64; 4],
-        to: (usize, usize),
-    ) -> Result<Self> {
-        let failed = |e: &dyn std::fmt::Display| anyhow!("the picture could not be resized: {e}");
-        let (w, h) = (self.width as u32, self.height as u32);
-        let source = resize::images::ImageRef::new(w, h, pixels, PixelType::U8x4);
-        let source = source.map_err(|e| failed(&e))?;
-        let mut target = Image::new(to.0 as u32, to.1 as u32, PixelType::U8x4);
-        let options = resize::ResizeOptions::new()
-            .resize_alg(resize::ResizeAlg::Convolution(resize::FilterType::Bilinear))
-            .crop(x, y, width, height)
-            .use_alpha(false);
-        resize::Resizer::new().resize(&source, &mut target, &options).map_err(|e| failed(&e))?;
-        Ok(Self { width: to.0, height: to.1, pixels: target.into_vec() })
+    fn cut_from(&self, pixels: &[u8], area: [f64; 4], to: (usize, usize)) -> Result<Self> {
+        let (from, size) = ((self.width as u32, self.height as u32), (to.0 as u32, to.1 as u32));
+        let pixels = pm_resize::rgbx8(pixels, from, size, How::part(Filter::Bilinear, area))?;
+        Ok(Self { width: to.0, height: to.1, pixels })
     }
 
     fn turned(self, quarter_turns: u32) -> Self {

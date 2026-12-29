@@ -12,6 +12,7 @@ use half::f16;
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use pm_raw::{Capture, Finished, Mosaic, PhotoInfo, Pixels, RawPhoto};
+use pm_resize::{Filter, How};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -149,8 +150,6 @@ fn weights(from: usize, to: usize, offset: usize) -> Vec<(usize, Vec<f32>)> {
 
 /// The colours of a photo that is no mosaic, smaller and as a JPEG.
 fn pack_colour(raw: &RawPhoto) -> Result<(Vec<u8>, (u32, u32), Colour)> {
-    use fast_image_resize as resize;
-    use resize::{PixelType, images::Image};
     let decode = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     let encode =
         |v: f32| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
@@ -176,21 +175,16 @@ fn pack_colour(raw: &RawPhoto) -> Result<(Vec<u8>, (u32, u32), Colour)> {
     let scale = (raw.width.max(raw.height) as f32 / LONG_SIDE as f32).max(1.0);
     let side = |v: u32| ((v as f32 / scale).round() as u32).max(16);
     let (width, height) = (side(raw.width), side(raw.height));
-    let bytes = light.into_iter().flat_map(f32::to_ne_bytes).collect();
-    let source = Image::from_vec_u8(raw.width, raw.height, bytes, PixelType::F32x3)?;
-    let mut small = Image::new(width, height, PixelType::F32x3);
-    let method = resize::ResizeAlg::Convolution(resize::FilterType::Bilinear);
-    let options = resize::ResizeOptions::new().resize_alg(method);
-    resize::Resizer::new().resize(&source, &mut small, &options)?;
-    let code = |v: &[u8; 4]| {
-        let v = f32::from_ne_bytes(*v);
+    let how = How::all(Filter::Bilinear);
+    let small = pm_resize::light(&light, (raw.width, raw.height), (width, height), how)?;
+    let code = |v: &f32| {
         let v = match colour {
             Colour::Finished { .. } => encode(v.clamp(0.0, 1.0)),
             Colour::Light { peak } => (v / peak).clamp(0.0, 1.0).powf(1.0 / ROOT),
         };
         (v * 255.0).round() as u8
     };
-    let codes: Vec<u8> = small.buffer().as_chunks::<4>().0.par_iter().map(code).collect();
+    let codes: Vec<u8> = small.par_iter().map(code).collect();
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, QUALITY + 4).write_image(
         &codes,

@@ -15,12 +15,12 @@ runtime = ["dep:ort"]
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
-fast_image_resize.workspace = true
 flate2.workspace = true
 half.workspace = true
 pm-edit.workspace = true
 pm-engine.workspace = true
 pm-raw.workspace = true
+pm-resize.workspace = true
 rayon.workspace = true
 sha2.workspace = true
 

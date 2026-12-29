@@ -32,6 +32,7 @@ pm-merge.workspace = true
 pm-preset.workspace = true
 pm-profile.workspace = true
 pm-raw.workspace = true
+pm-ui.workspace = true
 rayon.workspace = true
 rfd.workspace = true
 serde.workspace = true
@@ -49,6 +50,3 @@ objc2-foundation.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
-
-[build-dependencies]
-slint-build.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "pm-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The interface of PhotoMagic, made from its Slint files"
+
+# Nothing to test here, and it would all be built a second time for that.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

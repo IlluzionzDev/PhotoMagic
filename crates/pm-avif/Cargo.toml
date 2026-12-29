@@ -1,0 +1,25 @@
+[package]
+name = "pm-avif"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Writes AVIF files. No GPU."
+
+# `pm-export` tests what comes out. Here, all of it would be built a second time for that.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+avif-serialize.workspace = true
+bytemuck.workspace = true
+rav1e.workspace = true
+rayon.workspace = true
+
+# Hand-written code for these processors makes AVIF several times faster. The one
+# for Intel and AMD needs an extra tool to build, so it is left out.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+rav1e = { workspace = true, features = ["asm"] }

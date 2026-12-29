@@ -1,6 +1,6 @@
 # How PhotoMagic looks and works
 
-The rules behind the interface, and how it was judged. The values live in [`theme.slint`](../crates/pm-app/ui/theme.slint), the parts in [`controls.slint`](../crates/pm-app/ui/controls.slint) and the icons in [`icons.slint`](../crates/pm-app/ui/icons.slint).
+The rules behind the interface, and how it was judged. The values live in [`theme.slint`](../crates/pm-ui/ui/theme.slint), the parts in [`controls.slint`](../crates/pm-ui/ui/controls.slint) and the icons in [`icons.slint`](../crates/pm-ui/ui/icons.slint).
 
 ## Principles
 

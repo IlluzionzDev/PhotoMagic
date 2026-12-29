@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn text_can_be_read() {
-        let theme = include_str!("../ui/theme.slint");
+        let theme = include_str!("../../pm-ui/ui/theme.slint");
         let colour = |name: &str, light: bool| {
             let line = theme.lines().find(|l| l.contains(&format!("<color> {name}:"))).unwrap();
             let (first, second) = line.split_once("light ? ").unwrap().1.split_once(" : ").unwrap();
